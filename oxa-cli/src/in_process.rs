@@ -565,7 +565,7 @@ fn recommended_routes(
     local_models: Option<&Value>,
 ) -> Result<Vec<(Model, Price)>, OxaError> {
     let catalog: serde_json::Map<String, Value> =
-        serde_json::from_str(include_str!("../../../oxc/docs/cloud-models.json")).map_err(|_| invalid())?;
+        serde_json::from_str(include_str!("../../data/cloud-models.json")).map_err(|_| invalid())?;
     let mut routes = Vec::new();
     for (alias, mut value) in catalog {
         if overrides.contains_key(&alias)
