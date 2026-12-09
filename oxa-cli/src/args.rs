@@ -336,7 +336,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "oxa report-issue <draft|submit>",
-        "Draft a scrubbed ox-llm issue; submit posts it only after you type yes",
+        "Draft a scrubbed Oxa issue; submit posts it only after you type yes",
     ),
     (
         "oxa work <taskfile> [--rerun] [--publish] [--report-problems] | --issue N --model MODEL | --pr N --model MODEL | --status | board --shadow --repo OWNER/REPO --once",
@@ -526,7 +526,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--sandbox",
-        "Run bash in the OS sandbox (bwrap) for this interactive run; hooks are always sandboxed; default: no OS sandbox",
+        "Run bash in the OS sandbox (bwrap) for this session",
     ),
     (
         "--                ",

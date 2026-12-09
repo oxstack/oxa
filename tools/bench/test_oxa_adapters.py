@@ -27,7 +27,6 @@ FAKE_OXA = """#!/bin/sh
 # fake oxa: record argv, write the fixture usage log, print an oxa_result line, exit as told
 [ "$1" = "--version" ] && { echo "oxa 0.0.0-fake"; exit 0; }
 printf '%s\\n' "$@" > "$FAKE_ARGV_FILE"
-env | grep -c 'OXA_ALLOW_HOME_CWD=1' > "$FAKE_ARGV_FILE.env" || true
 [ "${FAKE_OXA_STARTUP_FAILURE:-0}" = 1 ] && exit "${FAKE_OXA_EXIT:-1}"
 while [ $# -gt 0 ]; do
   [ "$1" = "--usage-log" ] && cp "$FAKE_USAGE_FIXTURE" "$2"
@@ -296,12 +295,6 @@ class AdapterTests(unittest.TestCase):
                 with self.assertRaises(RuntimeError):
                     self._run(module, exit_code=1, startup_failure=True)
                 self.assertFalse((self.root / "logs/agent/oxa-usage.jsonl").exists())
-
-    def test_home_cwd_override_is_opt_in(self):
-        self._run(self.harbor)
-        self.assertEqual(Path(str(self.argv_file) + ".env").read_text().strip(), "0")
-        self._run(self.harbor, allow_home_cwd=True)
-        self.assertEqual(Path(str(self.argv_file) + ".env").read_text().strip(), "1")
 
     def test_pier_allowlist_names_only_the_proxy_host(self):
         agent = self._agent(self.pier)

@@ -125,7 +125,7 @@ Commands take the place of the message. They do not start a session.
 | `oxa share serve --model ALIAS` | start the authenticated streaming OpenAI-compatible listener for explicitly selected native local models in a build with the `share` feature |
 | `oxa share key <add\|list\|revoke>` | owner-only guest key and daily limit management, in a build compiled with the `share` feature |
 
-| `oxa report-issue <draft\|submit>` | draft a scrubbed issue for the ox-llm repository, or post a draft after confirmation |
+| `oxa report-issue <draft\|submit>` | draft a scrubbed issue for the Oxa repository, or post a draft after confirmation |
 | `oxa wipe --session <id> \| --all [--yes] [--engine]` | remove the stored session files and spill files of one session or of all sessions. See [sessions.md](sessions.md#what-oxa-stores-and-how-to-remove-it) |
 
 `oxa work board` keeps a snapshot usable when one pull request exceeds a 100-item GitHub
@@ -318,7 +318,7 @@ See [tools.md](tools.md) for the tool names.
 | `--share-model <alias>` | share one native local model during the interactive owner session in a build with the `share` feature, repeat to select more aliases |
 | `--share-bind <address>` | set an explicit bind address for `--share-model`. Sharing uses the Tailscale interface by default |
 | `--offline` | offline mode: oxa's own non-local connections are refused, bash has no network, `web_search` is off, and `!cmd` and stdio MCP servers run without network. What it does not cover is in [security.md](security.md#offline-mode) |
-| `--sandbox` | run bash and hooks in the OS sandbox (bubblewrap) for this interactive run, as `oxa.sandbox.interactive` does. Without it an interactive run has no OS sandbox: bash runs with your rights. Unattended runs (subagents, workers, `oxa work`, headless goals) keep the sandbox |
+| `--sandbox` | run bash in the OS sandbox for this session, including when the user setting for unattended runs is off. See [modes.md](modes.md) for the relationship between yolo and sandboxing |
 
 See [security.md](security.md).
 

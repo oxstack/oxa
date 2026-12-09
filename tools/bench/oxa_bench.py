@@ -172,11 +172,6 @@ def run_script(argv):
     )
 
 
-def run_env(allow_home_cwd=False):
-    """Extra env for the run. Only what is needed; no key of any kind."""
-    return {"OXA_ALLOW_HOME_CWD": "1"} if allow_home_cwd else {}
-
-
 def sha256_file(path):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:

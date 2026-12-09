@@ -1,7 +1,7 @@
 //! #1512 S3: who is at the keyboard decides the OS sandbox.
 //!
 //! * [`RunKind::Unattended`]: no person watches the run (a subagent child, a lead worker, an
-//!   `oxa work` run, a runner-owned task, a headless goal). The OS sandbox (bubblewrap) stays on
+//!   `oxa work` run, a runner-owned task, an ownerless RPC host). The OS sandbox (bubblewrap) stays on
 //!   by default, owner setting `oxa.sandbox.unattended`.
 //! * [`RunKind::Attended`]: the TUI, a person's `oxa -p` and the lead chat. No OS sandbox by
 //!   default. `--sandbox` or `oxa.sandbox.interactive` turns it on.
@@ -28,17 +28,15 @@ pub(crate) enum RunKind {
 /// Unattended when ANY of these holds (fail closed); everything else is attended: a subagent
 /// child (`child.nested()`), `OXA_WORKER_DEPTH` (lead workers), `OXA_UNATTENDED=1` (every
 /// spawner sets it), the worktree trust source of `oxa work`, `OXA_RUNNER_OWNS_GITHUB=1`
-/// (runner-owned tasks), an ownerless RPC host, or a headless goal requested at startup.
-/// Restored goals are checked after session open. RPC is attended only when its host
-/// explicitly declares an owner.
-pub(crate) fn run_kind(a: &Args, env: &Env, child: &ChildIdentity, mode: RunMode) -> RunKind {
+/// (runner-owned tasks), or an ownerless RPC host. A direct CLI run keeps its sandbox policy
+/// when it starts or resumes a goal.
+pub(crate) fn run_kind(env: &Env, child: &ChildIdentity, mode: RunMode) -> RunKind {
     let unattended = child.nested()
         || env.get(ENV_WORKER_DEPTH).is_some()
         || env.get(oxa_proto::names::ENV_UNATTENDED) == Some("1")
         || env.get(oxa_work::WORKTREE_TRUST_SOURCE_ENV).is_some()
         || env.get(oxa_work::RUNNER_GITHUB_ENV) == Some("1")
-        || (mode == RunMode::Rpc && env.get("OXA_RPC_OWNER_PRESENT") != Some("1"))
-        || (a.goal.is_some() && mode != RunMode::Interactive);
+        || (mode == RunMode::Rpc && env.get("OXA_RPC_OWNER_PRESENT") != Some("1"));
     if unattended {
         RunKind::Unattended
     } else {
@@ -65,10 +63,11 @@ pub(crate) fn run_kind(a: &Args, env: &Env, child: &ChildIdentity, mode: RunMode
 /// sets either key. Plan mode is not a parameter: plan always delegates to the wrapped sandbox
 /// and therefore fails closed when bwrap is missing.
 pub(crate) fn os_sandbox_wanted(kind: RunKind, a: &Args, user: &Settings) -> bool {
-    match kind {
-        RunKind::Attended => a.sandbox || user.bool(SETTING_INTERACTIVE, false),
-        RunKind::Unattended => unattended_os_sandbox(user),
-    }
+    a.sandbox
+        || match kind {
+            RunKind::Attended => user.bool(SETTING_INTERACTIVE, false),
+            RunKind::Unattended => unattended_os_sandbox(user),
+        }
 }
 
 /// Whether the configured policy can result in an OS sandbox on this platform.
@@ -79,8 +78,8 @@ pub(crate) const fn os_sandbox_active(wanted: bool, platform_supported: bool) ->
     wanted && platform_supported
 }
 
-/// The owner’s unattended policy, including after a stored goal has been restored.
-pub(crate) fn unattended_os_sandbox(settings: &Settings) -> bool {
+/// The owner’s unattended policy.
+fn unattended_os_sandbox(settings: &Settings) -> bool {
     settings
         .user_value(SETTING_UNATTENDED)
         .and_then(serde_json::Value::as_bool)
@@ -139,7 +138,7 @@ mod tests {
     }
 
     #[test]
-    fn restored_goal_uses_the_owners_unattended_sandbox_setting() {
+    fn unattended_sandbox_setting_is_user_only() {
         let project_off = json!({"oxa": {"sandbox": {"unattended": false}}});
         assert!(unattended_os_sandbox(&Settings::from_values(
             json!({}),
@@ -159,14 +158,9 @@ mod tests {
             depth: 1,
             ..ChildIdentity::default()
         };
-        let goal = Args {
-            goal: Some("goal.md".into()),
-            ..Args::default()
-        };
-        let rows: Vec<(&str, Args, Env, ChildIdentity, RunMode, RunKind)> = vec![
+        let rows = [
             (
                 "tui_attended",
-                args(),
                 no_env(),
                 none.clone(),
                 RunMode::Interactive,
@@ -174,7 +168,6 @@ mod tests {
             ),
             (
                 "print_by_person_attended",
-                args(),
                 no_env(),
                 none.clone(),
                 RunMode::Print,
@@ -182,7 +175,6 @@ mod tests {
             ),
             (
                 "lead_chat_attended",
-                args(),
                 no_env(),
                 none.clone(),
                 RunMode::Interactive,
@@ -190,7 +182,6 @@ mod tests {
             ),
             (
                 "subagent_depth_unattended",
-                args(),
                 no_env(),
                 nested,
                 RunMode::Print,
@@ -198,7 +189,6 @@ mod tests {
             ),
             (
                 "worker_depth_unattended",
-                args(),
                 Env::from_pairs(&[(ENV_WORKER_DEPTH, "1")]),
                 none.clone(),
                 RunMode::Print,
@@ -206,7 +196,6 @@ mod tests {
             ),
             (
                 "oxa_unattended_env_unattended",
-                args(),
                 Env::from_pairs(&[(oxa_proto::names::ENV_UNATTENDED, "1")]),
                 none.clone(),
                 RunMode::Print,
@@ -214,7 +203,6 @@ mod tests {
             ),
             (
                 "worktree_trust_source_unattended",
-                args(),
                 Env::from_pairs(&[(oxa_work::WORKTREE_TRUST_SOURCE_ENV, "/w")]),
                 none.clone(),
                 RunMode::Json,
@@ -222,7 +210,6 @@ mod tests {
             ),
             (
                 "runner_owns_github_unattended",
-                args(),
                 Env::from_pairs(&[(oxa_work::RUNNER_GITHUB_ENV, "1")]),
                 none.clone(),
                 RunMode::Print,
@@ -230,7 +217,6 @@ mod tests {
             ),
             (
                 "ownerless_rpc_unattended",
-                args(),
                 no_env(),
                 none.clone(),
                 RunMode::Rpc,
@@ -238,31 +224,14 @@ mod tests {
             ),
             (
                 "owner_present_rpc_attended",
-                args(),
                 Env::from_pairs(&[("OXA_RPC_OWNER_PRESENT", "1")]),
                 none.clone(),
                 RunMode::Rpc,
                 RunKind::Attended,
             ),
-            (
-                "json_goal_unattended",
-                goal.clone(),
-                no_env(),
-                none.clone(),
-                RunMode::Json,
-                RunKind::Unattended,
-            ),
-            (
-                "interactive_goal_attended",
-                goal,
-                no_env(),
-                none,
-                RunMode::Interactive,
-                RunKind::Attended,
-            ),
         ];
-        for (name, a, env, child, mode, want) in rows {
-            assert_eq!(run_kind(&a, &env, &child, mode), want, "row {name}");
+        for (name, env, child, mode, want) in rows {
+            assert_eq!(run_kind(&env, &child, mode), want, "row {name}");
         }
     }
 
@@ -291,6 +260,16 @@ mod tests {
     fn os_sandbox_wanted_unattended_setting_off_is_off() {
         let off = user(json!({"oxa": {"sandbox": {"unattended": false}}}));
         assert!(!os_sandbox_wanted(RunKind::Unattended, &args(), &off));
+    }
+
+    #[test]
+    fn explicit_sandbox_wins_over_an_unattended_default_of_off() {
+        let a = Args {
+            sandbox: true,
+            ..Args::default()
+        };
+        let off = user(json!({"oxa":{"sandbox":{"unattended":false}}}));
+        assert!(os_sandbox_wanted(RunKind::Unattended, &a, &off));
     }
 
     #[test]

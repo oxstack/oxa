@@ -4,7 +4,7 @@
 
 ## Quickstart
 
-Install a release or a dev build with [install.md](pages/install.md), then choose a model with [quickstart.md](pages/quickstart.md): a provider key for a cloud model, or `oxa local add` for a GGUF file on your disk. When working from source, build from the `oxa/` directory of the checkout:
+Follow [the installation guide](pages/install.md) and [quickstart](pages/quickstart.md) to build Oxa and choose a model. Build from the repository root.
 
 ```console
 $ cargo build --release --locked -p oxa-cli

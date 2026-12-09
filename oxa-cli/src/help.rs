@@ -200,7 +200,7 @@ const BASE: &[Entry] = &[
     },
     Entry {
         path: &["report-issue"],
-        summary: "Draft a scrubbed ox-llm issue; submit posts it only after you type yes",
+        summary: "Draft a scrubbed Oxa issue; submit posts it only after you type yes",
         usage: &["oxa report-issue <draft|submit>"],
         example: "oxa report-issue draft --title \"Crash on start\" --notes \"steps to reproduce\"",
     },

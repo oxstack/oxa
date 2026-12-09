@@ -220,7 +220,7 @@ fn submit_is_off_when_the_repository_setting_is_not_a_repository() {
     assert!(text.contains(REPORT_DISABLED) && text.contains(&draft.display().to_string()));
     assert!(draft.exists(), "the draft stays");
     // Unset means oxa's own repository; an invalid value turns reporting off.
-    assert_eq!(oxa_cli::DEFAULT_REPORT_REPO, "oxstack/ox-llm");
+    assert_eq!(oxa_cli::DEFAULT_REPORT_REPO, "oxstack/oxa");
     assert_eq!(report_repo(&repo_settings(Some("not a repo"))), None);
     assert_eq!(
         report_repo(&repo_settings(Some("owner/ox-llm"))).as_deref(),

@@ -352,7 +352,8 @@ impl LeadOwnerBinding {
         let store = self.lock_store()?;
         // The serving process owns the normal startup policy. Refuse a mismatch
         // before provider preparation, without changing policy for other requests.
-        let (offline, remote) = crate::netguard::policy_from(false, env, &Settings::load(dirs, cwd, false));
+        let user_settings = Settings::load(dirs, cwd, false);
+        let (offline, remote) = crate::netguard::policy_from(false, env, &user_settings);
         if offline && !oxa_proto::offline() {
             return Err(oxa_proto::offline_error("Lead chat"));
         }
@@ -379,6 +380,7 @@ impl LeadOwnerBinding {
             env,
             dirs,
             cwd,
+            &user_settings,
             mode,
             interactive,
             interactive,

@@ -32,8 +32,7 @@ decides. These principles come from [OX's agent guidance](https://github.com/oxs
   beyond a grant as defects. Follow [the security policy](SECURITY.md) for scope.
 - Keep the memory store's directory owner-only (`0700`) and its files `0600`.
   Preserve the next-save behavior that tightens existing loose directory permissions.
-- Push each finished step once. Check current `main` for overlapping
-  changes and reconcile them before handing off. Merge, release and repository
+- Group related changes and check current `main` for overlap before handing off. Merge, release and repository
   settings changes require the maintainer's direction.
 
 ## Local checks

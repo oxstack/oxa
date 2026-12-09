@@ -476,13 +476,14 @@ pub(crate) fn policy_from(flag_offline: bool, env: &Env, user: &Settings) -> (bo
 }
 
 /// Install the process network policy (`oxa_proto::set_net_policy`) before anything connects.
-pub(crate) fn install(flag_offline: bool, env: &Env, session_dir: Option<&Path>, cwd: &Path) {
+pub(crate) fn install(flag_offline: bool, env: &Env, session_dir: Option<&Path>, cwd: &Path) -> Settings {
     let user = match dirs_from_env(env, session_dir) {
         Ok(dirs) => Settings::load(&dirs, cwd, false),
         Err(_) => Settings::default(),
     };
     let (offline, allow_remote) = policy_from(flag_offline, env, &user);
     oxa_proto::set_net_policy(offline, allow_remote);
+    user
 }
 
 /// P3 at startup: the engine endpoint must be loopback unless `oxa.engine.allowRemote` (and

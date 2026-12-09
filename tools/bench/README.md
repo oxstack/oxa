@@ -42,7 +42,6 @@ Agent kwargs (`--ak key=value` in Harbor, `--agent-kwarg` in Pier) win over the 
 | `proxy_url` | `OXA_BENCH_PROXY_URL` | required: `https://<proxy-host>:<port>` (or HTTP loopback) of the key-injecting proxy; the adapter refuses URLs the native transport would reject and refuses `opencode.ai` |
 | `agent_timeout_sec` | `OXA_BENCH_AGENT_TIMEOUT_SEC` | 3600; set it to the task's agent limit |
 | `margin_sec` | `OXA_BENCH_MARGIN_SEC` | 120; `--max-time` is the timeout minus this |
-| `allow_home_cwd` | `OXA_BENCH_ALLOW_HOME_CWD` | off; sets `OXA_ALLOW_HOME_CWD=1` (record it if used) |
 | `proxy_trial_prefix` | `OXA_BENCH_PROXY_TRIAL_PREFIX` | off; appends `/<trial dir name>` to the base URL so the proxy can tag usage per trial |
 | model (`-m`) | `OXA_BENCH_MODEL` | `opencode/kimi-k3` |
 

@@ -20,6 +20,7 @@ pub(crate) fn trusted(cwd: &Path, env: &Env, dirs: &Dirs) -> Result<bool, String
         env,
         dirs,
         cwd,
+        &Settings::load(dirs, cwd, false),
         &oxa_perm::gated_resources(cwd),
         false,
         &mut vec![],

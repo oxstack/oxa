@@ -74,6 +74,65 @@ fn goal_file_needs_no_positional_prompt_and_reports_terminal_evidence() {
         assert!(requests[0].system.contains("Finish synthetic work."));
     }
 }
+#[cfg(target_os = "linux")]
+#[test]
+fn direct_goals_keep_the_selected_shell_access_at_start_and_resume() {
+    for sandbox in [false, true] {
+        let env = TestEnv::new();
+        env.write("work/goal.txt", "Run the shell fixture.");
+        let first_marker = env.root().join("goal-start-marker");
+        let second_marker = env.root().join("goal-resume-marker");
+        let marker_call = |id, path: &std::path::Path| {
+            let quoted = oxa_proto::sh_quote(&path.to_string_lossy());
+            let args = serde_json::json!({"command": format!("printf fixture > {quoted}")});
+            ScriptTurn::tool(id, "bash", &args.to_string())
+        };
+        let first = FakeServer::start(
+            vec![
+                marker_call("start", &first_marker),
+                ScriptTurn::fault(Fault::Http {
+                    status: 400,
+                    body: "synthetic failure before goal completion".into(),
+                }),
+            ],
+            FakeOpts::default(),
+        )
+        .unwrap();
+        let mut args = vec!["--tools", "bash,goal_done", "--goal", "goal.txt"];
+        if sandbox {
+            args.push("--sandbox");
+        }
+        let start = result(&run(&env, &first, &args));
+        assert_eq!(start["goal"]["status"], "pursuing");
+        assert_eq!(first_marker.exists(), !sandbox);
+
+        let second = FakeServer::start(
+            vec![
+                marker_call("resume", &second_marker),
+                ScriptTurn::tool(
+                    "done",
+                    "goal_done",
+                    r#"{"status":"complete","evidence":"Fixture finished."}"#,
+                ),
+            ],
+            FakeOpts::default(),
+        )
+        .unwrap();
+        args = vec![
+            "--tools",
+            "bash,goal_done",
+            "--continue",
+            start["session_id"].as_str().unwrap(),
+        ];
+        if sandbox {
+            args.push("--sandbox");
+        }
+        let end = result(&run(&env, &second, &args));
+        assert_eq!(end["goal"]["status"], "done");
+        assert_eq!(second_marker.exists(), !sandbox);
+    }
+}
+
 #[test]
 fn continue_restores_a_pursuing_goal_without_rereading_the_objective_file() {
     let env = TestEnv::new();

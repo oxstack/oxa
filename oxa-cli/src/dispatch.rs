@@ -154,7 +154,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
         return report(&mut *stderr, &e);
     }
 
-    crate::netguard::install(a.offline, env, a.session_dir.as_deref(), &cwd);
+    let user_settings = crate::netguard::install(a.offline, env, a.session_dir.as_deref(), &cwd);
 
     #[cfg(feature = "share")]
     if !a.share_models.is_empty() || a.share_bind.is_some() {
@@ -370,12 +370,12 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             Ok(ep) => with_api_key(ep, &a),
             Err(e) => return report(&mut *stderr, &e),
         };
-        let user = Settings::load(&dirs, &cwd, false);
-        let (engine, catalog_notices) =
-            match crate::in_process::select_catalog(&user, &dirs, || fallback_engine(&models, &endpoint)) {
-                Ok(e) => e,
-                Err(e) => return report(&mut *stderr, &e),
-            };
+        let (engine, catalog_notices) = match crate::in_process::select_catalog(&user_settings, &dirs, || {
+            fallback_engine(&models, &endpoint)
+        }) {
+            Ok(e) => e,
+            Err(e) => return report(&mut *stderr, &e),
+        };
         write_diagnostics(
             &mut *stderr,
             catalog_notices.into_iter().map(|text| (Level::Info, text)),
@@ -401,7 +401,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
     // stdin (read byte by byte, so piped prompt text after it stays unread).
     let mut a = a;
     // `oxa.a2a.enabled` (user layer only): the local agent channel and control lane.
-    let a2a_enabled = Settings::load(&dirs, &cwd, false).a2a_enabled();
+    let a2a_enabled = user_settings.a2a_enabled();
     #[cfg(target_os = "linux")]
     let managed_steering = match mode {
         RunMode::Json => {
@@ -450,6 +450,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             env,
             &dirs,
             &cwd,
+            &user_settings,
             mode,
             stdin_is_tty,
             stdout_is_tty,
@@ -921,6 +922,7 @@ fn prepare(
     env: &Env,
     dirs: &Dirs,
     cwd: &Path,
+    user_settings: &Settings,
     mode: RunMode,
     stdin_is_tty: bool,
     stdout_is_tty: bool,
@@ -952,17 +954,15 @@ fn prepare(
             .transpose()?
     };
     let mut notices: Vec<(Level, String)> = Vec::new();
-    let user_settings = Settings::load(dirs, cwd, false);
     // #1512 S2: the dangerous-command rules come from the user settings only.
-    let (danger, danger_warnings) = dangerous_rules(&user_settings);
+    let (danger, danger_warnings) = dangerous_rules(user_settings);
     notices.extend(danger_warnings.into_iter().map(|w| (Level::Warning, w)));
     // #1512 S5: the unattended answer (user settings only) and the desk that files requests.
-    let unattended_mode = UnattendedMode::parse(
-        &user_settings
-            .string("oxa.approval.unattended")
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default();
+    let unattended_mode = user_settings
+        .string("oxa.approval.unattended")
+        .as_deref()
+        .and_then(UnattendedMode::parse)
+        .unwrap_or_default();
     let approval_desk = danger
         .as_ref()
         .and_then(|_| ApprovalDesk::open(&dirs.agent_dir).ok())
@@ -986,7 +986,7 @@ fn prepare(
     let endpoint = with_api_key(default_endpoint(&models)?, a);
     // E11: a subagent child sends its requests under the parent's child hint (`child.rs`).
     let child = crate::child::ChildIdentity::from_env(env, &mut notices);
-    if !crate::in_process::cloud_enabled(&user_settings, dirs) {
+    if !crate::in_process::cloud_enabled(user_settings, dirs) {
         notices.extend(crate::netguard::endpoint_notice(&endpoint.base_url));
     }
 
@@ -1012,6 +1012,7 @@ fn prepare(
             env,
             dirs,
             cwd,
+            user_settings,
             &gated,
             mode == RunMode::Interactive && stdin_is_tty && stdout_is_tty,
             &mut notices,
@@ -1086,7 +1087,7 @@ fn prepare(
         )?,
     };
     let continued_go = if a.model.is_none() && a.continue_ && !owner_chat && !child.nested() {
-        continued_go_model(dirs, cwd, &user_settings, store.as_ref(), &mut open)?
+        continued_go_model(dirs, cwd, user_settings, store.as_ref(), &mut open)?
     } else {
         None
     };
@@ -1118,7 +1119,7 @@ fn prepare(
     let sharing = (!a.share_models.is_empty())
         .then(|| {
             crate::share_cmd::prepare_session(
-                &user_settings,
+                user_settings,
                 &settings,
                 dirs,
                 a.share_models.clone(),
@@ -1135,7 +1136,7 @@ fn prepare(
     #[cfg(not(feature = "share"))]
     let shared = crate::in_process::SharedEngines::default();
     let (engine, catalog_notices) = crate::in_process::select_observed(
-        &user_settings,
+        user_settings,
         &settings,
         dirs,
         crate::in_process::ModelSelection {
@@ -1179,28 +1180,6 @@ fn prepare(
             notices.push((Level::Warning, e.message));
         }
     }
-    // O-152, automatic: the identity section is refreshed at every start, before the prefix is
-    // built, from cheap local facts (machine, OS, oxa version) and the engine's model list (a
-    // few loopback requests), so a missed `oxa identity --refresh` or an update never leaves
-    // a stale or generic identity. The file is rewritten only when its bytes change, so the
-    // prefix (and the cache) changes only when a fact did; a running session keeps its epoch's
-    // prefix (W3). When the engine does not answer, an existing file keeps its model list.
-    // Never under test isolation or in a subagent child (its parent just did it); a failure
-    // only keeps the previous text.
-    if !owner_chat && env.get(oxa_proto::names::ENV_TEST_ISOLATION) != Some("1") && !child.nested() {
-        let probe = (!oxa_proto::offline()).then_some(engine.as_ref());
-        let facts = crate::identity_cmd::identity_facts(Path::new("/"), probe);
-        // An old file is kept only when it is in the current format; one written by an older
-        // oxa (old head, cloud model lines) is rewritten with `Models: not known`.
-        let keep_known_models = facts.models.is_empty()
-            && oxa_resources::read_identity(dirs)
-                .is_some_and(|t| t.starts_with(oxa_core::prompt::IDENTITY_HEAD));
-        if !keep_known_models {
-            if let Err(e) = crate::identity_cmd::write_identity(dirs, &facts) {
-                notices.push((Level::Warning, e.message));
-            }
-        }
-    }
     // Resources, package sources included (E10).
     let resources = discover(dirs, cwd, &settings, &opts);
     notices.extend(resources.diagnostics.iter().map(|d| {
@@ -1241,15 +1220,15 @@ fn prepare(
     // #1512 S3: who is at the keyboard decides the OS sandbox (`run_kind.rs`): attended runs
     // have none by default, unattended runs keep bwrap, yolo has none. bwrap is detected either
     // way: plan mode and offline/net-off commands need it.
-    let kind = crate::run_kind::run_kind(a, env, &child, mode);
+    let kind = crate::run_kind::run_kind(env, &child, mode);
     let yolo_level = matches!(level, oxa_proto::PermissionMode::Yolo);
     // Keep the configured policy separate from the live yolo override. If the user leaves
     // startup yolo, FullAccess immediately restores this policy.
-    let os_sandbox = crate::run_kind::os_sandbox_wanted(kind, a, &user_settings);
+    let os_sandbox = crate::run_kind::os_sandbox_wanted(kind, a, user_settings);
     if let Some(text) = crate::run_kind::no_sandbox_notice(kind, os_sandbox, yolo_level) {
         notices.push((Level::Info, text.to_string()));
     }
-    let layout = crate::sandbox_layout::layout(env, dirs, cwd, &mut notices);
+    let layout = crate::sandbox_layout::layout(env, dirs, cwd, user_settings, &mut notices);
     let interactive = mode == RunMode::Interactive
         && kind == crate::run_kind::RunKind::Attended
         && level != oxa_proto::PermissionMode::Plan;
@@ -1283,7 +1262,7 @@ fn prepare(
     // bwrap for network-less host commands is found here, before any model command, and shared
     // with the credential discovery of the network guard.
     let net_off = env.get(oxa_work::RUNNER_GITHUB_ENV) == Some("1")
-        || crate::run_kind::sandbox_net_off(&settings, &user_settings);
+        || crate::run_kind::sandbox_net_off(&settings, user_settings);
     let mut policy = oxa_sandbox::ExecPolicy::new(
         env.get("PATH").unwrap_or(""),
         &dirs.home,
@@ -1363,7 +1342,6 @@ fn prepare(
     }
     let bash_sandbox = Arc::new(
         oxa_sandbox::FullAccess::with_policy(sandbox.clone(), yolo.clone(), dirs.home.clone(), policy)
-            .with_os_sandbox(os_sandbox)
             .with_host_controls(layout, host_net),
     );
     // Exec hooks keep their dedicated sandbox independently of interactive bash.
@@ -1479,13 +1457,13 @@ pub(crate) fn project_trusted(
     env: &Env,
     dirs: &Dirs,
     cwd: &Path,
+    user_settings: &Settings,
     gated: &[String],
     interactive: bool,
     notices: &mut Vec<(Level, String)>,
 ) -> Result<bool, OxaError> {
     // Trust: the user's own settings decide the default; project settings load only when the
     // project is trusted.
-    let user_settings = Settings::load(dirs, cwd, false);
     let default = match user_settings.string("defaultProjectTrust").as_deref() {
         Some("always") => DefaultTrust::Trust,
         Some("never") => DefaultTrust::Untrusted,
@@ -1500,7 +1478,7 @@ pub(crate) fn project_trusted(
     // SEC-003 / EXT-008: the user-level and `-e` extensions answer `project_trust` before the
     // saved decision and the default (pi's `resolveProjectTrusted`).
     let extension = if approve.is_none() && !gated.is_empty() {
-        extension_trust(a, dirs, cwd, &user_settings, &mut trust_store, notices)
+        extension_trust(a, dirs, cwd, user_settings, &mut trust_store, notices)
     } else {
         None
     };
@@ -1894,10 +1872,6 @@ fn run_headless(
     let mut prompts = prompts;
     if let Some(goal) = session.goal() {
         if goal.status == oxa_session::GoalStatus::Pursuing {
-            if crate::run_kind::unattended_os_sandbox(&built.settings) {
-                built.bash_sandbox.require_os_sandbox();
-                notices.retain(|(_, notice)| notice != crate::run_kind::NO_SANDBOX_NOTICE);
-            }
             if starts_goal {
                 let start = oxa_core::prompt::goal_start(&goal.objective);
                 if let Some((text, _parts)) = prompts.first_mut() {

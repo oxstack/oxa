@@ -98,6 +98,7 @@ A project's settings can lower the mode, for example to `standard`. They can nev
 
 ## Workers, subagents and background jobs
 
+- Starting or resuming a goal from the CLI uses the same sandbox policy as an ordinary prompt.
 - A subagent gets the mode its parent has when it starts.
 - A background job keeps the rights it started with. Switching the mode changes the commands that come after, not a process that is already running.
 - An `oxa work` worker runs in the sandbox by default. It runs in yolo only when your own user settings say `permissions.defaultMode` is `yolo`. A project cannot raise it. See [work.md](../work.md).

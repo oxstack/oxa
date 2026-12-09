@@ -2,7 +2,7 @@
 //! skill. `draft` collects a scrubbed digest and saves a draft; `submit` shows the exact text
 //! and posts it with `gh issue create` only after the user typed `yes` on the controlling
 //! terminal, or pressed Approve in the interactive session's approval dialog (#1552, [`PublishTool`]).
-//! Reporting goes to `oxstack/ox-llm` unless `oxa.reportIssue.repo` names another repository (or turns it off).
+//! Reporting goes to `oxstack/oxa` unless `oxa.reportIssue.repo` names another repository (or turns it off).
 //!
 //! What a draft may contain: the user's description (scrubbed, capped, no transcript records),
 //! the identity facts (version, machine, OS, models). No controller is called. Never prompts, transcripts, file contents,
@@ -28,17 +28,16 @@ use std::sync::OnceLock;
 const USAGE: &str =
     "usage: oxa report-issue draft --title TITLE [--notes-file FILE | --notes TEXT] | oxa report-issue submit DRAFT";
 
-/// The setting that names the target repository (`OWNER/NAME`); unset = reporting is off.
+/// The setting that names the target repository (`OWNER/NAME`); unset uses the Oxa repository.
 pub const SETTING_REPORT_REPO: &str = "oxa.reportIssue.repo";
 
 /// Where oxa's own issues go when `oxa.reportIssue.repo` is unset. A value that is not
 /// `OWNER/NAME` (for example `off`) turns reporting off.
-pub const DEFAULT_REPORT_REPO: &str = "oxstack/ox-llm";
+pub const DEFAULT_REPORT_REPO: &str = "oxstack/oxa";
 
 /// What `submit` says while reporting is turned off by the setting.
-pub const REPORT_DISABLED: &str = "Issue reporting is off: the public ox-llm repository does not exist yet. \
-Nothing was posted. The draft stays where it is; you can file it by hand, or set \
-`oxa.reportIssue.repo` (OWNER/NAME) in ~/.oxa/agent/settings.json once the repository exists.";
+pub const REPORT_DISABLED: &str = "Issue reporting is disabled in your settings. The draft remains available. \
+To enable reporting, set `oxa.reportIssue.repo` to `oxstack/oxa` or another OWNER/NAME in ~/.oxa/agent/settings.json.";
 
 /// The longest user description kept in a draft (characters).
 pub const MAX_NOTES_CHARS: usize = 2000;

@@ -6,14 +6,13 @@
 //!
 //! #1512 S3: without the OS sandbox (`os_sandbox: false`, the interactive default on Linux)
 //! bash runs with the user's rights too; the approval floor of the policy
-//! asks about dangerous commands. The owner's `oxa.sandbox.net = off` then holds: such a
+//! can ask about configured command approvals. The owner's `oxa.sandbox.net = off` then holds: such a
 //! command goes through bwrap without network, and is refused without bwrap.
 use crate::{
     run_unsandboxed_capture, run_unsandboxed_stdin, ExecDecision, ExecPolicy, ExecRole, Layout, NetSandbox,
 };
 use oxa_proto::{CancelToken, ExecResult, ExecSpec, OxaError, Sandbox, YoloSwitch};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// The bash tool's sandbox with the full-access bypass of `yolo`. Where a command runs is one
@@ -23,8 +22,6 @@ pub struct FullAccess {
     switch: YoloSwitch,
     home: PathBuf,
     policy: ExecPolicy,
-    /// #1512 S3: the OS sandbox is part of this run's policy (default on).
-    os_sandbox: Arc<AtomicBool>,
     host_layout: Layout,
     host_net: Option<Arc<NetSandbox>>,
 }
@@ -58,7 +55,6 @@ impl FullAccess {
             switch,
             home,
             policy,
-            os_sandbox: Arc::new(AtomicBool::new(true)),
             host_layout: Layout::default(),
             host_net: None,
         }
@@ -66,13 +62,8 @@ impl FullAccess {
 
     /// #1512 S3: `false` runs model bash with the user's rights (no OS sandbox).
     pub fn with_os_sandbox(mut self, on: bool) -> FullAccess {
-        self.os_sandbox = Arc::new(AtomicBool::new(on));
+        self.policy.os_sandbox = on;
         self
-    }
-
-    /// Require the OS sandbox for this run and its already constructed tool views.
-    pub fn require_os_sandbox(&self) {
-        self.os_sandbox.store(true, Ordering::Relaxed);
     }
 
     /// Configure the cleared host shell environment and reuse the session’s output redactor.
@@ -85,7 +76,7 @@ impl FullAccess {
     /// Where a command of `role` runs now.
     pub fn decide(&self, role: ExecRole) -> ExecDecision {
         self.policy
-            .decide(role, self.switch.full(), self.os_sandbox.load(Ordering::Relaxed))
+            .decide(role, self.switch.full(), self.policy.os_sandbox)
     }
 
     fn role_of(s: &ExecSpec) -> ExecRole {
@@ -128,7 +119,6 @@ impl FullAccess {
             switch: self.switch.clone(),
             home: self.home.clone(),
             policy: self.policy.clone(),
-            os_sandbox: self.os_sandbox.clone(),
             host_layout: self.host_layout.clone(),
             host_net: self.host_net.clone(),
         }
@@ -149,7 +139,7 @@ impl FullAccess {
         Arc::new(FileView {
             inner,
             switch: self.switch.clone(),
-            os_sandbox: self.os_sandbox.clone(),
+            os_sandbox: self.policy.os_sandbox,
         })
     }
 
@@ -350,7 +340,7 @@ impl Sandbox for HookView {
 struct FileView {
     inner: Arc<dyn Sandbox>,
     switch: YoloSwitch,
-    os_sandbox: Arc<AtomicBool>,
+    os_sandbox: bool,
 }
 
 impl Sandbox for FileView {
@@ -373,7 +363,7 @@ impl Sandbox for FileView {
         self.inner.scratch_dir()
     }
     fn file_scratch_dir(&self, mode: oxa_proto::Mode) -> Option<&std::path::Path> {
-        if (self.switch.full() || !self.os_sandbox.load(Ordering::Relaxed)) && mode != oxa_proto::Mode::Plan {
+        if (self.switch.full() || !self.os_sandbox) && mode != oxa_proto::Mode::Plan {
             None
         } else {
             self.inner.file_scratch_dir(mode)
@@ -387,7 +377,7 @@ impl Sandbox for FileView {
             Arc::new(FileView {
                 inner,
                 switch: self.switch.clone(),
-                os_sandbox: self.os_sandbox.clone(),
+                os_sandbox: self.os_sandbox,
             }) as Arc<dyn Sandbox>
         })
     }
