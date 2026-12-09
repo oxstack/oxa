@@ -163,16 +163,10 @@ fn started_in_home_bash_gets_no_writable_directory() {
     if !bwrap_usable(&env) {
         return;
     }
-    // Item 3 (sec-prod): a start in home is refused unless the user opted in; this test is about
-    // the sandbox's warning in that case, so it opts in through the user settings.
-    env.write(
-        "home/.oxa/agent/settings.json",
-        r#"{"oxa":{"allowHomeCwd":true}}"#,
-    );
     let (code, err) = go(&env, env.home(), &["-p", "hi"], vec![ScriptTurn::text("ok")]);
     assert_eq!(code, 0, "{err}");
     assert!(
-        err.contains("Bash has no writable directory: oxa was started in")
+        err.contains("Sandboxed bash has no writable directory: oxa was started in")
             && err.contains(
                 "Fix: start oxa in a project directory, or set \"oxa.sandbox.allowHomeWrite\": true"
             ),
@@ -181,11 +175,11 @@ fn started_in_home_bash_gets_no_writable_directory() {
     // The setting (user file) turns the warning off.
     env.write(
         "home/.oxa/agent/settings.json",
-        r#"{"oxa":{"allowHomeCwd":true,"sandbox":{"allowHomeWrite":true}}}"#,
+        r#"{"oxa":{"sandbox":{"allowHomeWrite":true}}}"#,
     );
     let (code, err) = go(&env, env.home(), &["-p", "hi"], vec![ScriptTurn::text("ok")]);
     assert_eq!(code, 0, "{err}");
-    assert!(!err.contains("Bash has no writable directory"), "{err}");
+    assert!(!err.contains("Sandboxed bash has no writable directory"), "{err}");
     // O-199: one clear notice says what the workspace is and what stays protected.
     assert_eq!(err.matches("workspace = your home directory").count(), 1, "{err}");
     assert!(err.contains("(protected: ") && err.contains(".bashrc"), "{err}");
@@ -200,13 +194,14 @@ fn started_above_home_bash_gets_no_writable_directory_even_with_the_setting() {
     }
     env.write(
         "home/.oxa/agent/settings.json",
-        r#"{"oxa":{"allowHomeCwd":true,"sandbox":{"allowHomeWrite":true}}}"#,
+        r#"{"oxa":{"sandbox":{"allowHomeWrite":true}}}"#,
     );
     let parent = env.home().parent().expect("home has a parent").to_path_buf();
     let (code, err) = go(&env, parent, &["-p", "hi"], vec![ScriptTurn::text("ok")]);
     assert_eq!(code, 0, "{err}");
     assert!(
-        err.contains("Bash has no writable directory") && err.contains("a parent of your home directory"),
+        err.contains("Sandboxed bash has no writable directory")
+            && err.contains("a parent of your home directory"),
         "{err}"
     );
     assert!(!err.contains("workspace = your home directory"), "{err}");

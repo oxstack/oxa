@@ -181,27 +181,17 @@ fn headless_adds_the_autonomy_block_after_the_rules_and_only_then() {
 }
 
 #[test]
-fn integrity_rule_only_in_a_headless_diet_session_that_is_not_a_child() {
-    use oxa_core::prompt::RULE_INTEGRITY;
+fn ordinary_headless_work_has_no_benchmark_instructions() {
     let env = TestEnv::new();
-    let on = PrefixOpts {
-        diet_output: true,
-        headless: true,
-        ..Default::default()
-    };
-    let has = |o: PrefixOpts| line_of(&system_opts(&env, o, false), RULE_INTEGRITY).is_some();
-    assert!(has(on));
-    assert!(!has(PrefixOpts {
-        headless: false,
-        ..on
-    }));
-    assert!(!has(PrefixOpts {
-        diet_output: false,
-        ..on
-    }));
-    assert!(!has(PrefixOpts { child: true, ..on }));
-    let lower = RULE_INTEGRITY.to_lowercase();
-    for banned in ["date", "today", "plan mode"] {
-        assert!(!lower.contains(banned), "{banned}");
-    }
+    let prompt = system_opts(
+        &env,
+        PrefixOpts {
+            diet_output: true,
+            headless: true,
+            ..Default::default()
+        },
+        false,
+    );
+    assert!(!prompt.contains("ready-made solution"));
+    assert!(!prompt.contains("verifier, grader or hidden-test files"));
 }

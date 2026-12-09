@@ -1,6 +1,6 @@
 # oxa documentation
 
-`oxa` is the terminal coding agent and the front door of the ox suite. It runs cloud models through its own gateway and local models through the `oxe` engine, which it starts itself. Its tools may use the network, and bash has network access by default; [security.md](pages/security.md) says what each part can reach. oxa runs bash in a sandbox on Linux, keeps sessions as trees, and can be extended with JavaScript, skills, prompt templates and MCP servers. These pages are for people who use it from a terminal.
+`oxa` is the terminal coding agent and the front door of the ox suite. It runs cloud models through its own gateway and local models through the `oxe` engine, which it starts itself. Its tools may use the network, and bash has network access by default; [security.md](pages/security.md) says what each part can reach. oxa supports sandboxed bash on Linux, keeps sessions as trees, and can be extended with JavaScript, skills, prompt templates and MCP servers. These pages are for people who use it from a terminal.
 
 ## Quickstart
 
@@ -19,7 +19,7 @@ Type a request in the editor and press Enter. Escape stops a turn, Ctrl+C clears
 $ oxa -p --tools read,ls "List the files"
 ```
 
-The default permission mode is `auto`: oxa does not stop to ask, bash runs in the sandbox, and the file tools still refuse credentials and other protected paths. `--standard` asks before steps that leave the project, `--yolo` is full access without the sandbox, and `--permission-mode plan` is read-only. [modes.md](pages/modes.md) explains each one. `--offline` refuses oxa's own network connections and takes the network from bash; the programs you start with `!cmd` or as stdio MCP servers run without network, but they are not otherwise sandboxed. See [security.md](pages/security.md#offline-mode).
+The default permission mode is `auto`. Attended bash runs with your user rights unless you enable the OS sandbox. Unattended runs use the sandbox by default, and the file tools in auto mode refuse credentials and other protected paths. `--standard` asks before steps that leave the project, `--yolo` is full access without the sandbox, and `--permission-mode plan` is read-only. [modes.md](pages/modes.md) explains each one. `--offline` refuses oxa's own network connections and takes the network from bash; the programs you start with `!cmd` or as stdio MCP servers run without network, but they are not otherwise sandboxed. See [security.md](pages/security.md#offline-mode).
 
 User files live in `~/.oxa/agent/`. Project files live in `.oxa/` and load only in a project you trust.
 
@@ -57,5 +57,5 @@ The security summary for the repository is in [SECURITY.md](../SECURITY.md). The
 - `~` is the home directory. `<project>` is the project root, the directory you start oxa in.
 - Paths in the `.oxa/` tree are relative to a project, and paths in `~/.oxa/agent/` are relative to the agent directory.
 - Setting names are written as they appear in JSON. Nested keys are shown with dots, for example `compaction.reserveTokens`.
-- The setting tables in [settings.md](pages/settings.md) are generated from `oxa/oxa-config/src/descriptor/sheet/`; the prose around them is hand-written. Change a row in the sheet and run `python3 tools/ci/settings_table.py --write`.
+- The setting tables in [settings.md](pages/settings.md) are generated from `oxa-config/src/descriptor/sheet/`; the prose around them is hand-written. Change a row in the sheet and run `python3 tools/ci/settings_table.py --write`.
 - A prefix epoch is the part of a session that the engine caches: the system prompt and the tool list. A new prefix epoch starts with a new session, a resumed session, a model switch, or a `/reload` that changes one of them. Until the next epoch, the system prompt and the tool list stay byte-identical, so the engine can reuse its cache.

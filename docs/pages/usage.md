@@ -128,7 +128,7 @@ Type a slash command at the start of the editor and press Enter. Commands with a
 | `/scoped-models` | choose which models Ctrl+P cycles through |
 | `/thinking [level]` | set the thinking level: off, minimal, low, medium, high, xhigh, max |
 | `/mode [standard\|auto\|yolo\|plan\|workspace\|ask] [--save]` | set the permission mode; no argument opens the picker; `--save` makes it the default |
-| `/auto` | permission mode auto: no prompts; the sandbox and the deny-list stay on |
+| `/auto` | permission mode auto: allow routine operations and keep protected paths |
 | `/yolo [on\|off]` | toggle yolo, full access: no prompts, bash without the sandbox, no deny-list or protected paths for file tools |
 | `/settings` | open the settings selector |
 | `/theme [name]` | choose a theme |

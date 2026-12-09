@@ -4,7 +4,7 @@ oxa is a local agent. The model reads your project, runs commands and writes fil
 
 The short threat model is in [SECURITY.md](../../SECURITY.md) at the repository root.
 
-Execution context matters independently of the permission mode. Interactive CLI sessions do not use an OS sandbox by default; dangerous commands ask for your approval. Unattended runs without yolo keep the Bubblewrap sandbox by default. Yolo never uses an OS sandbox, including for unattended work it starts. In every context, the in-process guards remain: secret masking, private-path denials, user-only settings, and offline mode.
+Execution context matters independently of the permission mode. Interactive CLI sessions do not use an OS sandbox by default. Set `oxa.approval.dangerous` in your user settings to enable extra command approvals. Unattended runs without yolo keep the Bubblewrap sandbox by default. Yolo never uses an OS sandbox, including for unattended work it starts. In every context, the in-process guards remain: secret masking, private-path denials, user-only settings, and offline mode.
 
 ## Permission modes
 
@@ -23,7 +23,7 @@ Every tool call has an access class: `Read`, `Write`, `Exec` (a command), `Net` 
 | MCP tool that its server marks read-only | allow | allow | ask |
 | MCP tool, other | deny | ask | ask |
 
-In `workspace`, bash runs without a routine permission question. Interactive sessions still ask before dangerous commands and run bash without an OS sandbox; unattended non-yolo runs use the sandbox described below;an interactive run can opt into it with `--sandbox` or `oxa.sandbox.interactive`. Bash has network access in `workspace` and `ask` modes by default (see [Network](#network)). An extension `exec` that asks for network is asked for in `workspace` and `ask`, and refused in `plan`.
+In `workspace`, bash runs without a routine permission question. Interactive sessions run bash with your user rights. Unattended non-yolo runs use the sandbox described below. An interactive run can opt into it with `--sandbox` or `oxa.sandbox.interactive`. Bash has network access in `workspace` and `ask` modes by default (see [Network](#network)). An extension `exec` that asks for network is asked for in `workspace` and `ask`, and refused in `plan`.
 
 - When oxa asks, it offers "Allow once", "Allow for this session", and "Deny". A session grant covers the same path directory, command, host or tool for the rest of the run. Grants are kept in memory and never written to disk. A grant never overrides a deny.
 - Plan mode is for reading and planning. It refuses writes, the `subagent` tool, `web_search`, and every command that is not read-only.
@@ -40,12 +40,12 @@ Pasted and dropped images saved as `tmp/paste-<hash>.<image extension>` remain r
 
 | Mode | Prompts | Bash | File tools |
 |---|---|---|---|
-| `standard` | the table above asks you; dangerous commands ask interactively | no OS sandbox interactively; sandboxed when unattended | deny-list and protected paths enforced |
-| `auto` (default) | routine table questions allowed and counted; protected configuration and dangerous commands still ask interactively | no OS sandbox interactively; sandboxed when unattended | deny-list and protected paths enforced |
+| `standard` | the table above asks you | no OS sandbox interactively; sandboxed when unattended | deny-list and protected paths enforced |
+| `auto` (default) | routine table questions allowed and counted; protected configuration still asks | no OS sandbox interactively; sandboxed when unattended | deny-list and protected paths enforced |
 | `yolo` | none | **without the sandbox**, in your own environment | in-process security guards remain |
 | `plan` | as in the table | read-only commands | no writes |
 
-- `auto` is the default of a fresh install. It removes routine prompts, but interactive dangerous commands still require approval. Interactive bash has no OS sandbox; unattended non-yolo bash keeps it. The file tools still refuse `~/.ssh`, `~/.gnupg`, cloud and git credentials, `~/.config/oxc`, browser profiles and the agent directory, `.git/hooks` and `.git/config` are never written, and a write to the project's `.oxa` configuration still asks.
+- `auto` is the default of a fresh install. It allows routine work without a permission question. Interactive bash has no OS sandbox; unattended non-yolo bash keeps it. The file tools still refuse `~/.ssh`, `~/.gnupg`, cloud and git credentials, `~/.config/oxc`, browser profiles and the agent directory, `.git/hooks` and `.git/config` are never written, and a write to the project's `.oxa` configuration still asks.
 - `yolo` removes permission prompts and OS sandboxing. Bash runs as you, with the files, credentials and network available to the process, but the in-process guards listed above remain. It hard-refuses publishing secrets and an OS-breaking wipe; the owner's explicit confirmation passes other dangerous commands. Yolo also applies to every worker, subagent, headless session and unattended run it starts. Use it only on a machine and project you can restore. With `--offline` bash still has no network.
 - Set the mode at start with `--standard`, `--auto`, `--yolo` or `--permission-mode <mode>` (one run), or with the `permissions.defaultMode` setting (`standard`, `auto`, `yolo` or `plan`). `/mode <mode> --save` and "make default" in the `/mode` picker write that setting. A project's settings can lower the mode (for example to `standard`) but never raise it.
 - In a session: `/mode` opens the picker, `/mode <mode>` switches, `/auto` switches to auto, `/yolo [on|off]` or Ctrl+Alt+O toggles yolo (off returns to the mode before it), and Alt+M cycles standard, auto and yolo. `/mode workspace` and `/mode ask` still set the table mode.
@@ -54,7 +54,7 @@ Pasted and dropped images saved as `tmp/paste-<hash>.<image extension>` remain r
 - The auto-approved count records questions answered with allow, once each. A denial bypassed by full access is not an approval and does not increment it (#443).
 - Plan mode and project trust work the same in every mode.
 
-A direct shell script-file command such as `sh scripts/git-push.sh` follows the usual permissions for the mode. The publish check does not treat the script filename as inline `git push` text or inspect the file. Inline commands, mixed lines with an explicit publish command, and dangerous-command checks still follow their own rules.
+A direct shell script-file command such as `sh scripts/git-push.sh` follows the usual permissions for the mode. With command approvals enabled, the publish check does not treat the script filename as inline `git push` text or inspect the file. Inline commands, mixed lines with an explicit publish command, and dangerous-command checks still follow their own rules.
 
 ### Owner yes
 
@@ -70,7 +70,7 @@ $ alias yoxa='oxa --yolo'
 
 ### Dangerous-command rules
 
-Before a command runs in standard or auto mode, oxa reads what it does: the program after launchers (`command`, `env`, `exec`, `nice`), the directory chain of `env -C`, the files it writes and reads, and whether it prints a login token. The built-in rules are approval prompts, not a sandbox, and yolo never asks.
+To opt into extra command approvals, set `"oxa": {"approval": {"dangerous": []}}` in your user settings. An explicit empty list enables the built-in command rules and the shell publish check. When enabled in standard or auto mode, oxa inspects the program after launchers (`command`, `env`, `exec`, `nice`), the directory chain of `env -C`, the files it writes and reads, and whether it prints a login token. The built-in rules are approval prompts, not a sandbox, and yolo never asks.
 
 Two of them cover what a plain write rule missed (#1680):
 
@@ -83,7 +83,7 @@ A saved unattended approval never covers a command whose input can change after 
 
 ## The bash sandbox
 
-On Linux, unattended non-yolo bash runs in a `bubblewrap` (`bwrap`) sandbox. Without a usable `bwrap`, the bash tool is disabled for those runs and oxa says so at start-up. Interactive CLI bash runs without an OS sandbox by design and relies on dangerous-command approval plus the in-process guards; a missing or unusable `bwrap` does not disable model bash for an attended interactive session unless the owner requested the OS sandbox. Oxa warns at start-up; plan commands and non-yolo project hooks still require `bwrap`. Yolo never uses `bwrap`, including for workers, subagents, headless sessions and other unattended work it starts. This includes ownerless RPC and headless runs that start or resume a pursuing goal. An interactive run can opt into it with `--sandbox` or `oxa.sandbox.interactive`. Exec hooks keep their dedicated sandbox and no-network policy except under yolo. Host bash uses a cleared environment with toolchain variables. Network-disabled model bash also masks host runtime IPC.
+On Linux, unattended non-yolo bash runs in a `bubblewrap` (`bwrap`) sandbox. Without a usable `bwrap`, the bash tool is disabled for those runs and oxa says so at start-up. Interactive CLI bash runs without an OS sandbox by design; a missing or unusable `bwrap` does not disable model bash for an attended interactive session unless the owner requested the OS sandbox. Oxa warns at start-up; plan commands and non-yolo project hooks still require `bwrap`. Yolo never uses `bwrap`, including for workers, subagents, headless sessions and other unattended work it starts. This includes ownerless RPC and headless runs that start or resume a pursuing goal. An interactive run can opt into it with `--sandbox` or `oxa.sandbox.interactive`. Exec hooks keep their dedicated sandbox and no-network policy except under yolo. Host bash uses a cleared environment with toolchain variables. Network-disabled model bash also masks host runtime IPC.
 
 When a tool shell runs with host rights (including yolo bash and portable exec hooks), oxa masks exact copies of known GitHub credentials, the configured engine bearer key, and nonempty values from oxa's environment or the command's environment whose variable names contain `KEY`, `SECRET`, `TOKEN`, or `PASSWORD` (case insensitive). This applies to live and captured output even if the variable was not passed to the child. It does not keep a host command from reading or sending data, or detect transformed or unknown secrets.
 
@@ -126,11 +126,11 @@ through the user setting.
 If oxa starts in your home directory, in `/`, or in a parent of your home directory (for example `/home`), the project directory is not a project. The whole directory is then the bash working directory, and:
 
 - a start in `/` or a parent of your home directory is read-only for bash, whatever the settings;
-- a start in your home directory itself is read-only for bash, unless you confirm the interactive question below or the user setting `oxa.sandbox.allowHomeWrite: true` is set. Then your home directory is the workspace: bash can write in its folders and files (for example `~/project`), while the home folder itself (so nothing new appears next to your dotfiles), every dotfile and dot-folder (`.bashrc`, `.profile`, `.zshrc`, `.config`, `.local/bin`, `.ssh`, `.oxa`, `.claude`, `.codex`, ...), symlinks and `~/bin` stay read-only, and the deny-list stays masked. One notice at the start says so ("workspace = your home directory"). Create a new top-level folder with the file tools or outside oxa. The file tools ask before writing the shell startup files, `~/.local/bin`, `~/.config/{systemd,autostart,hypr,omarchy,...}`, `~/bin` and the agents' settings, also in `auto` mode (not in `yolo`). In print, JSON and RPC mode only the setting makes the home writable;
+- a start in your home directory itself is read-only for bash, unless the user setting `oxa.sandbox.allowHomeWrite: true` is set. Then your home directory is the workspace: bash can write in its folders and files (for example `~/project`), while the home folder itself (so nothing new appears next to your dotfiles), every dotfile and dot-folder (`.bashrc`, `.profile`, `.zshrc`, `.config`, `.local/bin`, `.ssh`, `.oxa`, `.claude`, `.codex`, ...), symlinks and `~/bin` stay read-only, and the deny-list stays masked. One notice at the start says so ("workspace = your home directory"). Create a new top-level folder with the file tools or outside oxa. The file tools ask before writing the shell startup files, `~/.local/bin`, `~/.config/{systemd,autostart,hypr,omarchy,...}`, `~/bin` and the agents' settings, also in `auto` mode (not in `yolo`);
 - your home directory is visible to bash, read-only, with the deny-list below still masked. A command can read your shell history, your dot files and your other files there;
 - bash has network access by default, so a command can send what it reads to a host (see [Network](#network)).
 
-oxa refuses such a start in print, JSON and RPC modes. In interactive mode it warns and asks "Start oxa here anyway?", and the default answer is No. The user setting `oxa.allowHomeCwd: true`, or the environment variable `OXA_ALLOW_HOME_CWD=1`, allows the start without the question. An explicit `--yolo` or `--auto` on the command line is the owner's opt-in: the start warns once and goes on in every mode, with no question. Start oxa in a project directory instead.
+All session modes can start from any working directory without a startup confirmation. The limits above apply when bash runs in the OS sandbox. The old `oxa.allowHomeCwd` setting and `OXA_ALLOW_HOME_CWD` variable are no longer needed.
 
 Writable package caches are shared with your own builds. A crate or Go module that the model unpacks there is what your next build reads. Clear a cache after a session you do not trust.
 

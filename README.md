@@ -1,6 +1,6 @@
 # oxa
 
-`oxa` is the terminal coding agent and the front door of the ox suite. It runs cloud models through its own gateway (OpenCode Go, OpenRouter, OpenAI, Anthropic and a ChatGPT plan) and local models through the `oxe` engine, which it starts itself. The model's tools may use the network; see [docs/pages/security.md](docs/pages/security.md). It reads and edits your project with a small set of tools, runs bash in a `bubblewrap` sandbox on Linux, keeps sessions as trees, and compacts its context to fit the window of the model. It has an interactive terminal interface, a print mode, a JSON event stream and an RPC mode, and it can be extended with skills, JavaScript extensions, MCP servers and a `web_search` tool.
+`oxa` is the terminal coding agent and the front door of the ox suite. It runs cloud models through its own gateway (OpenCode Go, OpenRouter, OpenAI, Anthropic and a ChatGPT plan) and local models through the `oxe` engine, which it starts itself. The model's tools may use the network; see [docs/pages/security.md](docs/pages/security.md). It reads and edits your project with a small set of tools, runs bash with optional `bubblewrap` isolation on Linux, keeps sessions as trees, and compacts its context to fit the window of the model. It has an interactive terminal interface, a print mode, a JSON event stream and an RPC mode, and it can be extended with skills, JavaScript extensions, MCP servers and a `web_search` tool.
 
 Status: v0.2.1, part of ox-llm. oxa is a Rust port of the pi coding agent (MIT). See `LICENSE` and `NOTICE` for the licence and the attribution.
 
@@ -67,7 +67,7 @@ Twenty product crates and two test crates. The product crates have no async runt
 
 - `PARITY.md`: oxa’s behavior regression contracts, retaining historical row IDs and pi provenance (P: inherited behavior; A: adapted behavior), with the tests that check them.
 - `docs/fake-script.md`: the script format of the fake engine.
-- [Hosted checks](../.github/workflows/checks.yml) build and test the products. `ci/check_net_surface.py` checks where the code connects to the network.
+- [Historical CI definitions](docs/ci-reference) show the checks previously run in the monorepo. `ci/check_net_surface.py` checks where the code connects to the network.
 
 ## Build and test
 

@@ -2,14 +2,14 @@
 
 The permission mode decides how much the agent may do without asking you. This page says what each mode does and what it does not do. The rules behind the modes (the permission table, the sandbox, the deny-list, project trust) are in [security.md](security.md).
 
-Execution context matters independently of the permission mode. Interactive CLI sessions do not use an OS sandbox by default; dangerous commands ask for your approval. Unattended runs without yolo keep the Bubblewrap sandbox by default. Yolo never uses an OS sandbox, including for unattended work it starts. In every context, the in-process guards remain: secret masking, private-path denials, user-only settings, and offline mode.
+Execution context matters independently of the permission mode. Interactive CLI sessions do not use an OS sandbox by default. Set `oxa.approval.dangerous` in your user settings to enable extra command approvals. Unattended runs without yolo keep the Bubblewrap sandbox by default. Yolo never uses an OS sandbox, including for unattended work it starts. In every context, the in-process guards remain: secret masking, private-path denials, user-only settings, and offline mode.
 
 ## The four modes
 
 | Mode | Asks you | Bash | File tools |
 |---|---|---|---|
 | `standard` | before a write outside the project, a read outside it, and other steps that reach beyond the project | no OS sandbox interactively; sandboxed when unattended | refuse credentials and protected paths |
-| `auto` (default) | no routine questions; protected configuration and dangerous commands still ask | no OS sandbox interactively; sandboxed when unattended | refuse credentials and protected paths |
+| `auto` (default) | no routine questions; protected configuration still asks | no OS sandbox interactively; sandboxed when unattended | refuse credentials and protected paths |
 | `yolo` | never for routine or dangerous commands | **no sandbox**: runs as you | in-process security guards remain |
 | `plan` | as `standard` | read-only commands only | no writes |
 
@@ -17,13 +17,13 @@ The status bar always shows the mode. In print, JSON and RPC mode it is written 
 
 ## standard
 
-Work inside the project runs without a routine question: reading, editing, and bash. In an interactive CLI session, bash runs with your user rights and dangerous commands require approval. In an unattended standard run, bash uses the OS sandbox. oxa also asks before it reads or writes outside the project and before an extension command that wants the network. An extension command that runs in a directory outside the project asks too, like a write there (yolo does not ask). It offers "Allow once", "Allow for this session", "Always allow" and "Deny". A session grant is kept in memory and is gone when the session ends.
+Work inside the project runs without a routine question: reading, editing, and bash. In an interactive CLI session, bash runs with your user rights. In an unattended standard run, bash uses the OS sandbox. oxa also asks before it reads or writes outside the project and before an extension command that wants the network. An extension command that runs in a directory outside the project asks too, like a write there (yolo does not ask). It offers "Allow once", "Allow for this session", "Always allow" and "Deny". A session grant is kept in memory and is gone when the session ends.
 
 Choose it when you want to see each step that leaves the project.
 
 ## auto
 
-`auto` is the default of a fresh install. It removes routine permission questions, but does not bypass dangerous-command approval in an interactive CLI session:
+`auto` is the default of a fresh install. It allows routine work without a permission question:
 
 - interactive bash runs with your user rights; unattended bash keeps the sandbox unless the run is yolo;
 - the file tools still refuse `~/.ssh`, `~/.gnupg`, cloud and git credentials, `~/.config/oxc`, browser profiles and the agent directory;
@@ -65,7 +65,7 @@ On macOS there is no OS sandbox, in any mode. This is the honest picture:
 
 So on macOS a bash command can read any file you can read, in `standard` and `auto` too. The file tools protect your credentials; bash does not. To approve each command yourself, start with `--permission-mode ask`.
 
-On Linux, unattended non-yolo runs require a usable `bwrap`; without it, the bash tool is turned off and oxa says so at start. Interactive non-yolo sessions deliberately run without that OS sandbox and use dangerous-command approvals instead.
+On Linux, unattended non-yolo runs require a usable `bwrap`; without it, the bash tool is turned off and oxa says so at start. Interactive non-yolo sessions deliberately run without that OS sandbox.
 
 ## Choosing and switching
 

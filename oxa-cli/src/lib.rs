@@ -25,7 +25,6 @@ mod dispatch;
 mod gh_probe;
 mod goal_cmd;
 mod help;
-mod home_cwd;
 mod hooks;
 mod identity_cmd;
 mod in_process;

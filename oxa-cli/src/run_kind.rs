@@ -4,7 +4,7 @@
 //!   `oxa work` run, a runner-owned task, a headless goal). The OS sandbox (bubblewrap) stays on
 //!   by default, owner setting `oxa.sandbox.unattended`.
 //! * [`RunKind::Attended`]: the TUI, a person's `oxa -p` and the lead chat. No OS sandbox by
-//!   default; dangerous commands ask. `--sandbox` or `oxa.sandbox.interactive` turns it on.
+//!   default. `--sandbox` or `oxa.sandbox.interactive` turns it on.
 //!
 //! Every test of the decision reads the environment it is given (`Env`), never the process's.
 use crate::args::Args;
@@ -50,7 +50,7 @@ pub(crate) fn run_kind(a: &Args, env: &Env, child: &ChildIdentity, mode: RunMode
 ///
 /// Decision table (each row is a named test):
 ///
-/// | run                                        | OS sandbox | dangerous commands        |
+/// | run                                        | OS sandbox | opted-in command approvals        |
 /// |--------------------------------------------|------------|---------------------------|
 /// | attended, default                          | no         | ask                       |
 /// | attended, `--sandbox`                      | bwrap      | ask                       |
@@ -103,8 +103,7 @@ pub(crate) fn bwrap_missing_notice(os_sandbox: bool, reason: &str) -> Option<Str
     os_sandbox.then(|| format!("bwrap is missing or unusable ({reason}); bash is disabled"))
 }
 
-pub(crate) const NO_SANDBOX_NOTICE: &str =
-    "No OS sandbox: bash runs with your rights; dangerous commands ask. \
+pub(crate) const NO_SANDBOX_NOTICE: &str = "No OS sandbox: bash runs with your rights. \
      --sandbox or oxa.sandbox.interactive turns the sandbox on.";
 
 /// The start notice of an attended run without the OS sandbox (yolo has its own banner).

@@ -54,19 +54,6 @@ pub(super) const ENTRIES: &[Descriptor] = &[
     .web(WebEdit::Confirm)
     .widens("Trusting a new project lets its settings apply without asking."),
     d(
-        "oxa.allowHomeCwd",
-        Group::Safety,
-        "Permissions",
-        "Start in the home folder",
-        "Allow oxa to start in home, / or a parent of home.",
-    )
-    .key(Kind::Bool, "false")
-    .toggle()
-    .user_only()
-    .apply(Apply::Restart)
-    .web(WebEdit::Confirm)
-    .widens("Lets oxa start in the home folder or above it, so tools reach all of it."),
-    d(
         "oxa.offline",
         Group::Safety,
         "Network",

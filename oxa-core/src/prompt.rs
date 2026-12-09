@@ -80,10 +80,6 @@ pub const RULE_WAIT: &str = "Use wait, never sleep-poll";
 /// on, and only in a subagent child (the child verifies what it reports).
 pub const RULE_CHILD_VERIFY: &str = "Before you answer, check every claim about the code with a tool; give path:line for each, and write \"not verified\" for anything you did not check";
 
-/// FH-N5 (headless runs, output diet on): a graded or unattended task is solved by the model
-/// itself. Added through the guidelines slot, so it comes before the diet rules.
-pub const RULE_INTEGRITY: &str = "Solve the task yourself: do not look up its ready-made solution online, and do not read verifier, grader or hidden-test files; your result reports how many web lookups you made";
-
 /// First line of the `<project_context>` section.
 pub const CONTEXT_HEADER: &str = "Project-specific instructions and guidelines:";
 
@@ -665,14 +661,7 @@ pub(crate) const LENGTH_RETRY_REMOTE: &str = "The previous reply reached its out
 
 /// FH-N2: the `<autonomy>` block of the preamble in a headless run. Frozen text: a change moves
 /// the prefix hash of headless sessions only.
-pub const HEADLESS_AUTONOMY: &str = "Nobody is watching this run and nobody can answer: do not ask questions, ask for confirmation or offer options. Pick the most reasonable choice, state it in one line and continue.
-Keep working until the task is done or something only the owner can fix blocks you. Never end a reply on a plan, a promise or a next step (\"I will\", \"next I would\", \"let me\"): do that step now with a tool call. Reply without a tool call only when the work is finished or you are blocked.
-Before you stop, check the result with the project's own tests or commands and read what they print. If a check fails, fix it or report that it fails.
-Report honestly: what you changed, what you ran, what still fails or is unchecked. Never claim a success you did not see.";
-
-/// FH-N2: the one nudge of a headless run whose final reply ended on a plan, a promise or a
-/// question (see [`ends_unfinished`]).
-pub const HEADLESS_NUDGE: &str = "Nobody can answer you and the task is not finished. Do not stop on a plan, a promise or a question: do the next step now with a tool call. If something blocks you, say what blocks you and what you tried; if you are done, say what you ran to check it.";
+pub const HEADLESS_AUTONOMY: &str = "Act on the user's request. Make reasonable choices and continue until you finish or need the owner. Verify the result and report what changed, what you checked, and any blocker.";
 
 /// The finish decision's nudge for a run that changed files and ran no passing check since
 /// (`oxa.done.proveIt`). One per run.
@@ -691,52 +680,6 @@ pub fn jobs_nudge(ids: &[String], headless: bool) -> String {
     format!(
         "Background jobs are still running: {names}.{ends} Either wait for them (`wait` with until {{\"kind\":\"job_done\",\"job\":\"{first}\"}}, or `bash` with {{\"job\":\"{first}\",\"wait_s\":60}}) and use their result, or stop them with `bash` {{\"job\":\"{first}\",\"kill\":true}} if they are not needed. Then finish."
     )
-}
-
-/// FH-N2: whether a final reply ends on a plan or a promise ("I will ...", "let me ...", "next
-/// step ...", a line ending in a colon), or on a question when `edited` is false (no file
-/// changed in the run: after edits a closing "anything else?" is politeness, not an open
-/// task). Looks at the last sentence only.
-pub fn ends_unfinished(text: &str, edited: bool) -> bool {
-    let t = text.trim();
-    if t.is_empty() {
-        return false;
-    }
-    if t.ends_with('?') {
-        return !edited;
-    }
-    if t.ends_with(':') {
-        return true;
-    }
-    let last_line = t.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or(t);
-    let last = last_line
-        .trim()
-        .trim_end_matches(['.', '!'])
-        .rsplit(['.', '!'])
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_start_matches(['-', '*', ' '])
-        .to_ascii_lowercase();
-    [
-        "i will ",
-        "i'll ",
-        "let me ",
-        "now i ",
-        "now let me ",
-        "next, i ",
-        "next i ",
-        "next step",
-        "next, let me ",
-        "i am going to ",
-        "i'm going to ",
-        "i plan to ",
-        "my plan",
-        "here's my plan",
-        "here is my plan",
-    ]
-    .iter()
-    .any(|p| last.starts_with(p))
 }
 
 /// Goal controls are declared only for an explicitly active stored goal.
@@ -762,32 +705,8 @@ mod headless_tests {
     use super::*;
 
     #[test]
-    fn plans_promises_and_open_questions_are_unfinished() {
-        assert!(ends_unfinished(
-            "I found the bug.\nNext, I will fix the parser.",
-            true
-        ));
-        assert!(ends_unfinished("Let me run the tests", false));
-        assert!(ends_unfinished("Here is my plan:", true));
-        assert!(ends_unfinished("Which file should I change?", false));
-        assert!(ends_unfinished("- I'll start with the config loader.", false));
-    }
-
-    #[test]
-    fn finished_reports_and_polite_questions_after_edits_are_not() {
-        assert!(!ends_unfinished("", false));
-        assert!(!ends_unfinished("Fixed the parser. All 12 tests pass.", false));
-        assert!(!ends_unfinished("Done. Do you want anything else?", true));
-        assert!(!ends_unfinished(
-            "I will not be able to run the tests: no network. They are unchecked.",
-            false
-        ));
-    }
-
-    #[test]
     fn autonomy_text_is_stable_and_avoids_the_banned_words() {
         assert!(!HEADLESS_AUTONOMY.contains("date"));
-        assert!(!HEADLESS_NUDGE.contains("date"));
         assert!(HEADLESS_AUTONOMY.len() < 1100);
     }
 }

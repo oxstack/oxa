@@ -319,18 +319,8 @@ pub fn with_lead_owner<T>(
     workers: bool,
     run: impl FnOnce(&mut Session) -> Result<T, OxaError>,
 ) -> Result<T, OxaError> {
-    let home_workspace = crate::home_cwd::check(
-        RunMode::Print,
-        &binding.project,
-        env,
-        &binding.dirs,
-        None,
-        &mut std::io::empty(),
-        &mut std::io::sink(),
-    )?
-    .workspace;
     let mut args = Args::default();
-    let prep = binding.prepare_inner(&mut args, env, RunMode::Print, home_workspace, workers)?;
+    let prep = binding.prepare_inner(&mut args, env, RunMode::Print, workers)?;
     let mut session = binding.open(&prep, workers)?;
     let result = run(&mut session);
     if workers {
@@ -344,14 +334,8 @@ pub fn with_lead_owner<T>(
 }
 
 impl LeadOwnerBinding {
-    pub(super) fn prepare(
-        &self,
-        args: &mut Args,
-        env: &Env,
-        mode: RunMode,
-        home_workspace: bool,
-    ) -> Result<Prep, OxaError> {
-        self.prepare_inner(args, env, mode, home_workspace, true)
+    pub(super) fn prepare(&self, args: &mut Args, env: &Env, mode: RunMode) -> Result<Prep, OxaError> {
+        self.prepare_inner(args, env, mode, true)
     }
 
     fn prepare_inner(
@@ -359,7 +343,6 @@ impl LeadOwnerBinding {
         args: &mut Args,
         env: &Env,
         mode: RunMode,
-        home_workspace: bool,
         workers: bool,
     ) -> Result<Prep, OxaError> {
         let binding = self;
@@ -397,7 +380,6 @@ impl LeadOwnerBinding {
             dirs,
             cwd,
             mode,
-            home_workspace,
             interactive,
             interactive,
             &mut |_, _| false,

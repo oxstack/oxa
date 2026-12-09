@@ -19,7 +19,7 @@ fn auto_mode_text_never_claims_a_sandbox_when_none_is_available() {
 fn mode_text_is_unchanged_when_the_sandbox_is_available() {
     assert_eq!(
         PermissionMode::Auto.describe_with(true),
-        "no prompts; the bash sandbox, the deny-list and the protected paths stay on"
+        "allow routine operations and keep protected paths"
     );
     assert_eq!(
         PermissionMode::Standard.describe_with(true),

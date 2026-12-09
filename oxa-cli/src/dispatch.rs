@@ -200,20 +200,8 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             }
             let result = (|| {
                 let binding = crate::lead_chat::local_binding(&cwd, env)?;
-                let dirs = dirs_from_env(env, None)?;
-                let mode = RunMode::Interactive;
-                let home = crate::home_cwd::check(
-                    mode,
-                    &cwd,
-                    env,
-                    &dirs,
-                    crate::home_cwd::explicit_opt_in(a.level),
-                    &mut *stdin,
-                    &mut *stdout,
-                )?;
                 let mut args = Args::default();
-                let mut prep = binding.prepare(&mut args, env, mode, home.workspace)?;
-                prep.notices.extend(home.warning.map(|w| (Level::Warning, w)));
+                let prep = binding.prepare(&mut args, env, RunMode::Interactive)?;
                 let session = binding.open(&prep, true)?;
                 Ok((args, prep, session, binding))
             })();
@@ -408,21 +396,6 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             .with_hint(USAGE_HINT);
         return report(&mut *stderr, &e);
     }
-    // Item 3 (sec-prod): a session in the home directory or above it needs the user's say-so.
-    let home = match crate::home_cwd::check(
-        mode,
-        &cwd,
-        env,
-        &dirs,
-        crate::home_cwd::explicit_opt_in(a.level),
-        &mut *stdin,
-        &mut *stdout,
-    ) {
-        Ok(h) => h,
-        Err(e) => return report(&mut *stderr, &e),
-    };
-    let home_workspace = home.workspace;
-
     // CLI-019: pi's question when `--session <id>` names a session of another directory
     // (main.ts `promptConfirm`): the notice and the question on stdout, one answer line from
     // stdin (read byte by byte, so piped prompt text after it stays unread).
@@ -478,7 +451,6 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             &dirs,
             &cwd,
             mode,
-            home_workspace,
             stdin_is_tty,
             stdout_is_tty,
             &mut confirm,
@@ -486,7 +458,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             None,
         )
     };
-    let mut prep = match prepared {
+    let prep = match prepared {
         Ok(p) => p,
         Err(e) if e.code == FORK_DECLINED => {
             // The RPC stream carries JSON records only, and a declined offer is a normal
@@ -507,7 +479,6 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             return report(&mut *stderr, &e);
         }
     };
-    prep.notices.extend(home.warning.map(|w| (Level::Warning, w)));
     // Second pass (pi): the long flags the first pass did not know are parsed again with the
     // flags the loaded extensions registered; one that nobody registered is a usage error.
     let a = if a.unknown.is_empty() {
@@ -717,7 +688,7 @@ struct Built {
     /// combines this policy with platform support before showing it.
     os_sandbox: bool,
     /// #1512 S2: the dangerous-command rules of the user settings, shared by every session.
-    danger: Arc<DangerRules>,
+    danger: Option<Arc<DangerRules>>,
     /// #1512 S5: the approval desk under the agent directory (`None` when it cannot be opened).
     approval_desk: Option<Arc<ApprovalDesk>>,
     /// #1512 S5: what an unattended run does with a dangerous command (`oxa.approval.unattended`).
@@ -797,6 +768,22 @@ impl Built {
         if self.lead {
             tools.retain(|tool| crate::lead_preset::READ_TOOLS.contains(&tool.spec().name.as_str()));
         }
+        let mut policy = ModePolicy::new()
+            .with_guard(session_guard(
+                oxa_perm::PathGuard::with_real_home(
+                    &self.dirs.home,
+                    oxa_sandbox::account_home().as_deref(),
+                    &self.dirs.agent_dir,
+                    &self.dirs.tmp_dir,
+                ),
+                sandbox.as_ref(),
+            ))
+            .with_yolo(self.yolo.clone());
+        if let Some(rules) = &self.danger {
+            // Read saved grants when opening a session so later sessions see changes.
+            let always = Settings::load(&self.dirs, &self.cwd, false).list("oxa.approval.always");
+            policy = policy.with_danger(rules.clone(), always);
+        }
         Deps {
             engine: self.engine.clone(),
             store: self.store.clone(),
@@ -804,30 +791,7 @@ impl Built {
             // Extensions (E1/E2), exec hooks (E5), MCP (E7/E9, F6), the built-in subagent (E11)
             // and codemode (E6); see `hooks.rs`.
             hooks: self.hook_sets.hooks.clone(),
-            // B3: the file tools keep the deny-list and protected paths in standard/auto.
-            // #202/#314: only user-selected yolo outside plan mode bypasses that floor.
-            // #1512 S2: dangerous commands ask in standard and auto; the keys of "always allow"
-            // are read from the user settings now, so a save covers the next session too.
-            policy: Box::new(
-                self.desk_policy(
-                    ModePolicy::new()
-                        .with_guard(session_guard(
-                            oxa_perm::PathGuard::with_real_home(
-                                &self.dirs.home,
-                                oxa_sandbox::account_home().as_deref(),
-                                &self.dirs.agent_dir,
-                                &self.dirs.tmp_dir,
-                            ),
-                            sandbox.as_ref(),
-                        ))
-                        .with_yolo(self.yolo.clone())
-                        .with_danger(
-                            self.danger.clone(),
-                            Settings::load(&self.dirs, &self.cwd, false).list("oxa.approval.always"),
-                        ),
-                    session_id.clone(),
-                ),
-            ),
+            policy: Box::new(self.desk_policy(policy, session_id.clone())),
             // File names follow bash's current view, without giving hooks/extensions the
             // bash-only execution bypass. The shared switch also handles live /yolo changes.
             sandbox: self.bash_sandbox.file_view(sandbox),
@@ -845,11 +809,17 @@ impl Built {
     }
 }
 
-/// #1512 S2: the dangerous-command rules of the user settings. `[]` (the default) is every
-/// built-in rule; a plain entry replaces the built-ins and `+id` / `-id` patch them. The raw
+/// Dangerous-command and publish approvals are opt-in. An explicit empty list enables all
+/// built-in rules; a plain entry replaces the built-ins and `+id` / `-id` patch them. The raw
 /// user entries are read: the merged value has already applied a `+x` / `-x` list to the empty
 /// default, which would turn `["+cmd:x"]` into a plain list that drops every built-in rule.
-fn dangerous_rules(user_settings: &Settings) -> (DangerRules, Vec<String>) {
+fn dangerous_rules(user_settings: &Settings) -> (Option<DangerRules>, Vec<String>) {
+    if !user_settings
+        .user_value(oxa_perm::SETTING_DANGEROUS)
+        .is_some_and(serde_json::Value::is_array)
+    {
+        return (None, Vec::new());
+    }
     let builtin_ids: Vec<String> = oxa_perm::BUILTIN_RULES
         .iter()
         .map(|row| row.0.to_string())
@@ -860,7 +830,8 @@ fn dangerous_rules(user_settings: &Settings) -> (DangerRules, Vec<String>) {
     } else {
         oxa_config::apply_list_patch(&builtin_ids, &patch)
     };
-    DangerRules::from_list(&entries)
+    let (rules, warnings) = DangerRules::from_list(&entries);
+    (Some(rules), warnings)
 }
 
 /// `--goal` runs in print, JSON and the interactive terminal; RPC has no goal path.
@@ -951,7 +922,6 @@ fn prepare(
     dirs: &Dirs,
     cwd: &Path,
     mode: RunMode,
-    home_workspace: bool,
     stdin_is_tty: bool,
     stdout_is_tty: bool,
     confirm: &mut dyn FnMut(&str, &str) -> bool,
@@ -993,7 +963,10 @@ fn prepare(
             .unwrap_or_default(),
     )
     .unwrap_or_default();
-    let approval_desk = ApprovalDesk::open(&dirs.agent_dir).ok().map(Arc::new);
+    let approval_desk = danger
+        .as_ref()
+        .and_then(|_| ApprovalDesk::open(&dirs.agent_dir).ok())
+        .map(Arc::new);
     // The read-only proposal session is on by default; only the user's own `false` turns it off.
     if a.lead && !user_settings.bool(crate::lead_preset::SETTING, true) {
         return Err(OxaError::new(
@@ -1276,7 +1249,7 @@ fn prepare(
     if let Some(text) = crate::run_kind::no_sandbox_notice(kind, os_sandbox, yolo_level) {
         notices.push((Level::Info, text.to_string()));
     }
-    let layout = crate::sandbox_layout::layout(env, dirs, cwd, home_workspace, &mut notices);
+    let layout = crate::sandbox_layout::layout(env, dirs, cwd, &mut notices);
     let interactive = mode == RunMode::Interactive
         && kind == crate::run_kind::RunKind::Attended
         && level != oxa_proto::PermissionMode::Plan;
@@ -1482,7 +1455,7 @@ fn prepare(
         yolo,
         bash_sandbox,
         os_sandbox,
-        danger: Arc::new(danger),
+        danger: danger.map(Arc::new),
         approval_desk,
         unattended: unattended_mode,
     };
@@ -1887,8 +1860,7 @@ fn run_headless(
         continue_goal,
         ..
     } = prep;
-    // FH-N2: nobody watches a print or JSON run; the prefix of this session carries the
-    // autonomy block and the loop nudges once when a final reply ends on a plan.
+    // Print and JSON sessions get the headless autonomy instructions in their prefix.
     oxa_core::set_headless(true);
     let mut session = match open_named(&built, session_id, open, name.as_deref()) {
         Ok(s) => s,
@@ -3324,7 +3296,7 @@ mod session_scratch_tests {
             )),
             os_sandbox: false,
             yolo,
-            danger: Arc::new(oxa_perm::DangerRules::builtin()),
+            danger: Some(Arc::new(oxa_perm::DangerRules::builtin())),
             approval_desk: None,
             unattended: UnattendedMode::default(),
         };
@@ -3413,7 +3385,7 @@ mod session_scratch_tests {
             )),
             os_sandbox: false,
             yolo,
-            danger: Arc::new(oxa_perm::DangerRules::builtin()),
+            danger: Some(Arc::new(oxa_perm::DangerRules::builtin())),
             approval_desk: None,
             unattended: UnattendedMode::default(),
         };
@@ -3439,7 +3411,9 @@ mod session_scratch_tests {
         let cwd = env.work();
         let rules = |list: serde_json::Value| {
             let user = serde_json::json!({"oxa": {"approval": {"dangerous": list}}});
-            dangerous_rules(&Settings::from_values(user, serde_json::json!({}))).0
+            dangerous_rules(&Settings::from_values(user, serde_json::json!({})))
+                .0
+                .unwrap()
         };
         let hits = |r: &DangerRules, cmd: &str| -> Vec<String> {
             r.classify(cmd, &cwd, &guard)
@@ -3474,8 +3448,12 @@ mod session_scratch_tests {
         let dirs = Dirs::under(env.root());
         let cwd = env.work();
         let key = "git-push-force git push --force origin main";
-        // The default list is every built-in rule (an empty list never means "no rules").
-        assert_eq!(dangerous_rules(&Settings::default()).0, DangerRules::builtin());
+        assert_eq!(dangerous_rules(&Settings::default()).0, None);
+        let opted_in = Settings::from_values(
+            serde_json::json!({"oxa":{"approval":{"dangerous":[]}}}),
+            serde_json::json!({}),
+        );
+        assert_eq!(dangerous_rules(&opted_in).0, Some(DangerRules::builtin()));
         let dangerous = Access::Exec {
             command: "git push --force origin main".into(),
             net: false,
@@ -3484,7 +3462,9 @@ mod session_scratch_tests {
             "work/.oxa/settings.json",
             &serde_json::json!({"oxa": {"approval": {"dangerous": [], "always": [key]}}}).to_string(),
         );
-        let build = || {
+        let project = Settings::load(&dirs, &cwd, true);
+        assert_eq!(dangerous_rules(&project).0, None);
+        let build = |danger: Option<Arc<DangerRules>>| {
             let base: Arc<dyn Sandbox> = Arc::new(NoSandbox);
             let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
             Built {
@@ -3520,13 +3500,16 @@ mod session_scratch_tests {
                 )),
                 os_sandbox: false,
                 yolo,
-                danger: Arc::new(oxa_perm::DangerRules::builtin()),
+                danger,
                 approval_desk: None,
                 unattended: UnattendedMode::default(),
                 report_dialog: None,
             }
         };
-        let policy = build().deps(None).policy;
+        let policy = build(None).deps(None).policy;
+        assert_eq!(policy.decide(Mode::Workspace, &dangerous, &cwd), Decision::Allow);
+        let rules = Arc::new(DangerRules::builtin());
+        let policy = build(Some(rules.clone())).deps(None).policy;
         assert_eq!(policy.decide(Mode::Workspace, &dangerous, &cwd), Decision::Ask);
         // The user layer, the same key: allowed.
         std::fs::create_dir_all(dirs.settings_file().parent().unwrap()).unwrap();
@@ -3535,7 +3518,7 @@ mod session_scratch_tests {
             serde_json::json!({"oxa": {"approval": {"always": [key]}}}).to_string(),
         )
         .unwrap();
-        let policy = build().deps(None).policy;
+        let policy = build(Some(rules)).deps(None).policy;
         assert_eq!(policy.decide(Mode::Workspace, &dangerous, &cwd), Decision::Allow);
     }
 

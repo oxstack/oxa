@@ -1034,7 +1034,7 @@ mod guard_hud_tests {
             ..StatusModel::default()
         };
         let wide = oxa_hud(&st, 200, &theme, Skin::Oxa);
-        assert!(wide.contains("no sandbox · dangerous commands ask"), "{wide}");
+        assert!(wide.contains("no sandbox"), "{wide}");
         let mut guard_dropped = false;
         for w in (50u16..200).rev() {
             let line = oxa_hud(&st, w, &theme, Skin::Oxa);

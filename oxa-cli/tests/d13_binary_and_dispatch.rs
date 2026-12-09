@@ -437,6 +437,32 @@ fn print_mode_end_to_end_with_fake() {
     assert!(sent.contains("ping"), "the prompt was sent: {sent}");
 }
 
+#[test]
+fn print_mode_returns_deliberate_plans_and_questions_without_another_model_call() {
+    let env = TestEnv::new();
+    for answer in ["Which project should I use?", "Here is my plan:"] {
+        let server = FakeServer::start(
+            vec![
+                ScriptTurn::text(answer),
+                ScriptTurn::text("Unexpected second reply."),
+            ],
+            FakeOpts::default(),
+        )
+        .expect("fake engine");
+        let result = go(
+            &env,
+            &server.url(),
+            &["-p", "--no-session", "Answer without tools"],
+        );
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert_eq!(result.out.trim(), answer);
+        assert_eq!(
+            server.requests().iter().filter(|req| req.max_tokens > 0).count(),
+            1
+        );
+    }
+}
+
 /// A print run names its saved session on stderr up front, so a driver can resume it.
 #[test]
 fn print_mode_announces_the_session_id_on_stderr() {

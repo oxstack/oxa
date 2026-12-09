@@ -1,7 +1,7 @@
 """The settings page's tables come from oxa-config's page sheet (#2042, R3).
 
 The generator `tools/ci/settings_table.py` renders the section blocks of
-`oxa/docs/pages/settings.md` from `oxa/oxa-config/src/descriptor/sheet/`, so a hand edit of a
+`docs/pages/settings.md` from `oxa-config/src/descriptor/sheet/`, so a hand edit of a
 row does not survive and a merge that keeps both sides of a row is fixed by rerunning the
 generator. The check below is what the CI policy steps run.
 """

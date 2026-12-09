@@ -1024,23 +1024,19 @@ fn a_graphics_terminal_gets_the_pixel_scene_once_per_frame_and_is_left_clean() {
     assert!(!off.raw().contains("\x1b_G") && !off.raw().contains('\u{10EEEE}'));
 }
 
-/// #1512 S3: the HUD tells the truth: with no OS sandbox it says so, and dangerous commands ask.
+/// #1512 S3: the HUD shows when there is no OS sandbox.
 #[test]
-fn hud_shows_no_sandbox_dangerous_commands_ask() {
+fn hud_shows_no_sandbox() {
     let term = run_on(
         slow_engine(),
         read_then_answer(),
         json!({}),
         UTF8,
         (110, 34),
-        vec![step(
-            "start",
-            &["READY", "no sandbox · dangerous commands ask"],
-            vec![key("ctrl+d")],
-        )],
+        vec![step("start", &["READY", "no sandbox"], vec![key("ctrl+d")])],
         write_notes,
     );
     let text = term.all_text();
-    assert!(text.contains("no sandbox · dangerous commands ask"), "HUD guard");
+    assert!(text.contains("no sandbox"), "HUD guard");
     assert!(!text.contains("sandbox on"), "never claims a sandbox that is off");
 }

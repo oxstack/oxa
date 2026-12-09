@@ -315,7 +315,7 @@ fn golden_home_cwd_is_read_only_and_masked() {
     want.extend(tail("<root>/home", PATH_IN));
     assert_eq!(shown(&a, &env), want);
 
-    // O-199: a home workspace (the user confirmed, or the setting): the home root stays
+    // O-199: a home workspace enabled by the user setting: the home root stays
     // read-only, its plain folders and files are bound read-write (never a dot-entry, a
     // symlink or `~/bin`), the deny-list still holds after them.
     env.write("home/project/readme", "");
@@ -582,7 +582,7 @@ fn real_symlinked_oxc_credentials_stay_hidden() {
     }
 }
 
-/// O-199: started in `$HOME` and confirmed (or the setting): the home's folders are the
+/// O-199: started in `$HOME` with home writes enabled: the home's folders are the
 /// workspace; the startup files, `~/.local/bin`, `~/.config/systemd`, `~/.ssh`, `~/.oxa` and
 /// the home root itself stay as they are on the host, byte for byte.
 #[test]

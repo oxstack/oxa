@@ -1239,7 +1239,7 @@ pub(crate) enum CwdMode {
     Writable,
     /// Plan mode, or a home root without a home workspace: bound read-only.
     ReadOnly,
-    /// The home directory itself, the user confirmed it (`Layout::allow_home_write`): the
+    /// The home directory itself, with `Layout::allow_home_write` enabled: the
     /// home root and its dot-entries read-only, its plain entries read-write
     /// ([`home_workspace_entries`]), the deny-list masked.
     HomeWorkspace,

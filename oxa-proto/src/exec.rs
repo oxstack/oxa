@@ -283,9 +283,7 @@ impl PermissionMode {
                 "prompts before actions outside the workspace; no OS sandbox, dangerous commands \
                  ask; deny-list on"
             }
-            (PermissionMode::Auto, true) => {
-                "no prompts; the bash sandbox, the deny-list and the protected paths stay on"
-            }
+            (PermissionMode::Auto, true) => "allow routine operations and keep protected paths",
             (PermissionMode::Auto, false) => {
                 "no prompts; no OS sandbox, dangerous commands still ask; the deny-list and \
                  protected paths stay on"

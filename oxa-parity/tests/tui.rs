@@ -1566,13 +1566,17 @@ fn tui_026() {
 #[test]
 fn dangerous_command_asks_in_the_real_tui() {
     let env = TestEnv::new();
+    env.write(
+        "home/.oxa/agent/settings.json",
+        r#"{"oxa":{"approval":{"dangerous":["cmd:printf"]}}}"#,
+    );
     let script = vec![
-        ScriptTurn::tool("c1", "bash", r#"{"command":"git push --force origin main"}"#),
+        ScriptTurn::tool("c1", "bash", r#"{"command":"printf opt-in-fixture"}"#),
         ScriptTurn::text("refused as expected"),
     ];
     let rig = Rig::start_in(env, script, RigOpts::default());
     rig.pty.wait_for_text("ctrl+d exit").unwrap();
-    rig.type_text("push the branch");
+    rig.type_text("print the fixture");
     rig.pty.send_key("enter");
     let s = rig.pty.wait_for_text("Dangerous command").unwrap();
     for label in [
@@ -1586,6 +1590,32 @@ fn dangerous_command_asks_in_the_real_tui() {
     rig.pty.send_key("enter");
     rig.pty.wait_for_text("the user declined this action").unwrap();
     rig.pty.wait_for_text("refused as expected").unwrap();
+}
+
+#[test]
+fn shell_command_runs_in_the_default_tui_without_extra_approval() {
+    let script = vec![
+        ScriptTurn::tool(
+            "c1",
+            "bash",
+            r#"{"command":"eval \"printf 'fixture-%s' output\""}"#,
+        ),
+        ScriptTurn::text("fixture complete"),
+    ];
+    let rig = Rig::start(script, RigOpts::default());
+    rig.pty.wait_for_text("ctrl+d exit").unwrap();
+    rig.type_text("run the fixture");
+    rig.pty.send_key("enter");
+    rig.pty.wait_for_text("fixture complete").unwrap();
+    let reqs = rig.generating();
+    assert!(reqs.iter().any(|req| req
+        .messages
+        .iter()
+        .any(|message| message.role == oxa_proto::Role::Tool
+            && message
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("fixture-output")))));
 }
 
 /// Permission prompt Once / Session / Deny; mode cycle; timed dialogs
@@ -1606,7 +1636,7 @@ fn tui_027() {
 }
 
 /// #1512 S3: the real TUI over a PTY tells the truth about the OS sandbox. A default
-/// (attended) start shows "no sandbox · dangerous commands ask"; `--sandbox` shows "sandbox"
+/// (attended) start shows "no sandbox"; `--sandbox` shows "sandbox"
 /// and never the "no sandbox" text.
 #[test]
 fn sandbox_guard_is_shown_in_the_real_tui() {
@@ -1614,11 +1644,7 @@ fn sandbox_guard_is_shown_in_the_real_tui() {
     rig.pty
         .wait_for_named(
             "no-sandbox guard",
-            |s| {
-                s.rows()
-                    .iter()
-                    .any(|r| r.contains("no sandbox · dangerous commands ask"))
-            },
+            |s| s.rows().iter().any(|r| r.contains("no sandbox")),
             WAIT,
         )
         .unwrap();

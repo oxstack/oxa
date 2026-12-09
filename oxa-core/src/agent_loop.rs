@@ -153,8 +153,6 @@ fn run_inner(
     let mut wrapping_up = false;
     let mut wrap_up_failure = None;
     let mut length_recoveries = 0;
-    // FH-N2: a headless run gets one nudge when its final reply ends on a plan or a promise.
-    let mut headless_nudged = false;
     // The repeat guard warns the user once per run (`repeat.rs`, #1448).
     let mut repeat_warned = false;
     // Consecutive transient failures of one logical request. This state lives inside the run so
@@ -1133,26 +1131,6 @@ fn run_inner(
                 push_user(st, text.into(), sink, ui, run_msgs)?;
                 continue;
             }
-        }
-        if crate::is_headless()
-            && !headless_nudged
-            && turn.finish != Finish::Length
-            && !st.shared.cancel.is_cancelled()
-            && !st.shared.has_input()
-            && turn
-                .msg
-                .content
-                .as_deref()
-                .is_some_and(|c| crate::prompt::ends_unfinished(c, done.proof.edited()))
-        {
-            headless_nudged = true;
-            push_user(st, crate::prompt::HEADLESS_NUDGE.to_string(), sink, ui, run_msgs)?;
-            sink.emit(&AgentEvent::Notice {
-                level: Level::Info,
-                text: "The reply ended on a plan or a question in a headless run; asking it to continue."
-                    .to_string(),
-            });
-            continue;
         }
         if turn.finish != Finish::Length && !st.shared.has_input() {
             match crate::done::finish_decision(st, &mut done, false) {

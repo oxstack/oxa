@@ -505,7 +505,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--auto",
-        "Permission mode auto: no prompts; the bash sandbox and the deny-list stay on",
+        "Permission mode auto: allow routine operations and keep protected paths",
     ),
     (
         "--yolo",
@@ -526,7 +526,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--sandbox",
-        "Run bash in the OS sandbox (bwrap) for this interactive run; hooks are always sandboxed; default: no OS sandbox, dangerous commands ask",
+        "Run bash in the OS sandbox (bwrap) for this interactive run; hooks are always sandboxed; default: no OS sandbox",
     ),
     (
         "--                ",

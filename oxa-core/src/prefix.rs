@@ -15,8 +15,7 @@ use crate::prompt::{self, McpReach, SkillReader};
 pub struct PrefixOpts {
     pub diet_output: bool,
     pub child: bool,
-    /// A headless run (`-p`, `--mode json`): adds [`prompt::RULE_INTEGRITY`] with the diet on and
-    /// [`crate::prompt::HEADLESS_AUTONOMY`].
+    /// A headless run (`-p`, `--mode json`): adds [`prompt::HEADLESS_AUTONOMY`].
     pub headless: bool,
 }
 
@@ -69,23 +68,9 @@ pub fn build_prefix_with(
     let preamble = match r.system_override.as_deref().filter(|s| !s.trim().is_empty()) {
         Some(custom) => prompt::custom_preamble(custom),
         None => {
-            let snippets: Vec<(&str, String)> = direct
-                .iter()
-                .map(|t| (t.name.as_str(), first_line(&t.description)))
-                .collect();
-            let pairs: Vec<(&str, &str)> = snippets.iter().map(|(n, s)| (*n, s.as_str())).collect();
-            let omit_tools = true;
-            let base = prompt::preamble_with(
-                &pairs,
-                if opts.headless && opts.diet_output && !opts.child {
-                    &[prompt::RULE_INTEGRITY]
-                } else {
-                    &[]
-                },
-                omit_tools,
-                opts.diet_output,
-                opts.child,
-            );
+            // The chat template lists tools from their JSON schemas.
+            let pairs: Vec<(&str, &str)> = direct.iter().map(|t| (t.name.as_str(), "")).collect();
+            let base = prompt::preamble_with(&pairs, &[], true, opts.diet_output, opts.child);
             if opts.headless {
                 format!(
                     "{base}\n\n{}",
@@ -237,11 +222,6 @@ fn push(sections: &mut Vec<(String, String)>, name: &str, text: String) {
     if !text.is_empty() {
         sections.push((name.to_string(), text));
     }
-}
-
-/// The first line of a tool description, trimmed: the one-line snippet the preamble lists.
-fn first_line(description: &str) -> String {
-    description.lines().next().unwrap_or("").trim().to_string()
 }
 
 /// A JSON string literal (serde_json escaping is deterministic).

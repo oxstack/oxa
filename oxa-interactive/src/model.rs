@@ -373,7 +373,7 @@ pub struct StatusModel {
 impl StatusModel {
     /// #1512 S3: the guard the status line shows, and it never claims a sandbox that is off.
     /// `None` in plan mode (read-only; the wrapped sandbox decides). Yolo: no prompts. Else the
-    /// OS sandbox when it is on, and "dangerous commands ask" when it is not.
+    /// OS sandbox status.
     pub fn guard_label(&self) -> Option<&'static str> {
         if matches!(self.mode, Some(Mode::Plan)) {
             return None;
@@ -384,7 +384,7 @@ impl StatusModel {
         if self.os_sandbox {
             Some("sandbox")
         } else {
-            Some("no sandbox · dangerous commands ask")
+            Some("no sandbox")
         }
     }
 
@@ -899,7 +899,7 @@ pub struct InteractiveOpts {
     /// YOLO cannot be switched here (the policy does not listen; tests, ephemeral setups).
     pub yolo: Option<oxa_proto::YoloSwitch>,
     /// #1512 S3: the run has the OS sandbox (`run_kind::os_sandbox_wanted`); the status line
-    /// shows it. `false` = no OS sandbox: bash runs with the user's rights, dangerous commands ask.
+    /// shows it. `false` = no OS sandbox: bash runs with the user's rights.
     pub os_sandbox: bool,
 }
 
@@ -915,7 +915,7 @@ mod guard_tests {
             os_sandbox: false,
             ..StatusModel::default()
         };
-        assert_eq!(off.guard_label(), Some("no sandbox · dangerous commands ask"));
+        assert_eq!(off.guard_label(), Some("no sandbox"));
         let on = StatusModel {
             os_sandbox: true,
             ..off.clone()
