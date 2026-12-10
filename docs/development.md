@@ -28,4 +28,4 @@ Anthropic Messages and OpenAI Responses routes.
 
 Set the workspace version in `Cargo.toml`, update `Cargo.lock`, and merge the release commit to `main`. When ready to publish, tag that commit `vMAJOR.MINOR.PATCH` and push the tag. The workflow requires the tag to match the workspace version and be on `main`. It publishes the GitHub Release after the workspace checks and all native package jobs succeed.
 
-The stable release supplies [`oxa update`](pages/install.md#updating-and-removing-oxa). The workflows under [CI reference](ci-reference) are archived monorepo recipes.
+The stable release supplies [`oxa update`](pages/install.md#updating-and-removing-oxa).

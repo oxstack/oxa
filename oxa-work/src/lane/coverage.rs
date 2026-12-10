@@ -64,7 +64,10 @@ impl Coverage {
                         "{COVERAGE_FILE}: packages of {name} is {other:?}, expected \"all\" or a list"
                     ))
                 }
-                Packages::List(_) => false,
+                Packages::List(list) => {
+                    let _ = list.len();
+                    false
+                }
             };
             workspaces.insert(name, all);
         }

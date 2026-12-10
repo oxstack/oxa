@@ -60,7 +60,6 @@ oxa-fake.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oxa-orchestrator = { path = "../oxa-orchestrator" }
-oxa-a2a = { path = "../oxa-a2a" }
 
 [lints]
 workspace = true

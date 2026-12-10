@@ -2158,7 +2158,7 @@ fn run_tui(
         name,
         ..
     } = prep;
-    let (mut session, owner) = match owner {
+    let (session, owner) = match owner {
         Some((session, binding)) => (session, Some(binding)),
         None => match open_named(&built, session_id, open, name.as_deref()) {
             Ok(session) => (session, None),

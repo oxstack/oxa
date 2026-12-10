@@ -1926,7 +1926,7 @@ fn a_goal_whose_controls_were_deselected_pauses_with_a_reason_instead_of_looping
 /// denies, ask asks once per host) and unchanged elsewhere; a local `job_done` asks nothing.
 #[test]
 fn wait_on_a_network_probe_declares_net_access_in_plan_and_ask_only() {
-    use oxa_proto::{Access, Mode, Tool, ToolCtx};
+    use oxa_proto::{Access, Mode, ToolCtx};
     let env = TestEnv::new();
     let engine = Arc::new(ScriptedEngine::new(vec![]));
     let probe = Probe(Box::new(|_, _| None));

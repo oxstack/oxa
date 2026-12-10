@@ -109,7 +109,7 @@ pub struct WorkerConfig {
     /// `oxa.workers.models`: the owner's model choice policy (empty: the session model).
     pub models: ModelPolicy,
     /// #1541: the shared build cache of this repository, for the Workers view (`None`: off).
-    pub cache: Option<crate::worker_cache::CacheView>,
+    pub(crate) cache: Option<crate::worker_cache::CacheView>,
 }
 
 /// What the parent session allows a worker to have.
