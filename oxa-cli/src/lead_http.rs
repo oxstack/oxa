@@ -503,13 +503,14 @@ fn stream_live(stream: &mut TcpStream, live: &Live, has_form: bool) -> std::io::
         )
     };
     let mut last_sha = live.running_sha256();
+    let mut last = (live.fingerprint)();
     let update = format_update(last_sha);
     write_response(
         stream,
         &[headers.as_bytes(), b"retry: 5000\n", update.as_bytes()],
         LIVE_WRITE,
     )?;
-    let (began, mut quiet, mut last) = (Instant::now(), Instant::now(), (live.fingerprint)());
+    let (began, mut quiet) = (Instant::now(), Instant::now());
     while began.elapsed() < LIVE_LIFETIME {
         std::thread::sleep(live.poll);
         let now = (live.fingerprint)();
