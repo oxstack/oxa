@@ -34,6 +34,8 @@ pub struct CompactMemo {
     pending: Option<Pending>,
     idle_tried: Option<(MemoKey, usize)>,
     cancels: Option<(MemoKey, u32)>,
+    /// Deterministic edit/check verification lines from `DoneState`, preserved across compactions.
+    pub(crate) verified_state: Vec<String>,
 }
 
 /// What a remembered summary depends on besides the wire messages: the session, the prefix
@@ -1077,18 +1079,21 @@ fn compact_inner(
                     .map(|(name, location)| json!({ "name": name, "location": location }))
                     .collect();
             }
-            // The skills block is part of the summary, so it shares the summary budget: whole
-            // entries are kept while they fit and the rest are counted.
+            // The verified-state ledger and skills block are part of the summary, so they share
+            // the summary budget: whole entries are kept while they fit and the rest are counted.
             let files = prompt::file_lists_block(&read, &modified);
+            let verified = verified_state_block(st);
             let count = counter(st);
             let summary_max = match spec.fit {
                 Some(f) => f.summary_max.min(st.compact.summary_max),
                 None => st.compact.summary_max,
             };
             let with_lists = |text: &str| {
-                let used = count(text).saturating_add(count(&files));
+                let used = count(text)
+                    .saturating_add(count(&files))
+                    .saturating_add(count(&verified));
                 format!(
-                    "{text}{files}{}",
+                    "{text}{files}{verified}{}",
                     active_skills_block_within(&skills, summary_max.saturating_sub(used), &count)
                 )
             };
@@ -1139,12 +1144,12 @@ fn compact_inner(
                         summary_error = Some(e.message.clone());
                         let mechanical =
                             oxa_compact::mechanical_summary(&st.transcript.wire()[..cut], &read, &modified);
-                        // The mechanical summary carries its own file lists already: only the
-                        // skills block is appended, within the summary budget.
-                        let used = count(&mechanical);
+                        // The mechanical summary carries its own file lists already: append the
+                        // deterministic verified-state ledger and skills within the summary budget.
+                        let used = count(&mechanical).saturating_add(count(&verified));
                         let block =
                             active_skills_block_within(&skills, summary_max.saturating_sub(used), &count);
-                        (format!("{mechanical}{block}"), details, false, None)
+                        (format!("{mechanical}{verified}{block}"), details, false, None)
                     }
                 }
             }
@@ -1453,6 +1458,245 @@ fn idle_summary(st: &mut SessionState, sink: &mut dyn EventSink, ui: &mut dyn Ui
         usage: turn.usage,
     });
     idle_prefill(st, sink, ui);
+}
+
+/// Deterministic harness-owned verified state preserved across compactions (active goal +
+/// latest edit/check verification status from `DoneState`). Empty when neither is present.
+fn verified_state_block(st: &SessionState) -> String {
+    let mut lines = Vec::new();
+    if let Some(goal) = &st.goal {
+        let snap = goal.snapshot();
+        let text = snap.objective.trim();
+        if !text.is_empty() {
+            let short: String = text.chars().take(240).collect();
+            lines.push(format!("Active goal: {short}"));
+        }
+    }
+    lines.extend(st.compact_memo.verified_state.iter().cloned());
+    if lines.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from("\n\n<verified-state>\n");
+    for line in lines {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    out.push_str("</verified-state>");
+    out
+}
+
+/// Delay before launching a speculative background summary during a solo tool call so fast
+/// commands never spend an extra model request.
+const SPECULATIVE_SUMMARY_AFTER: std::time::Duration = std::time::Duration::from_millis(1500);
+
+/// Background handle for a speculative compaction summary started while a slow solo tool runs.
+pub(crate) struct SpeculativeSummary {
+    cancel: oxa_proto::CancelToken,
+    done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    remote: bool,
+    key: MemoKey,
+    covered: usize,
+    digest: [u8; 32],
+    cut: usize,
+    handle: Option<std::thread::JoinHandle<Option<(String, Usage)>>>,
+}
+
+impl Drop for SpeculativeSummary {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// Start a speculative compaction summary in the background while a slow solo tool call runs
+/// (e.g., `cargo test` / `cargo build`), when context is already >= 80% of the soft limit and
+/// no valid pending summary exists yet.
+///
+/// The background request summarizes `wire[..covered]` where `covered = last_batch_start(wire)`,
+/// so the wire prefix is 100% cache-aligned and never ends on an unanswered assistant tool call.
+/// If the tool finishes before [`SPECULATIVE_SUMMARY_AFTER`], no model request is ever sent.
+pub(crate) fn start_speculative_summary(st: &mut SessionState) -> Option<SpeculativeSummary> {
+    if !st.auto_compaction || !st.settings.idle_summary() || !st.settings.mid_run_compaction() {
+        return None;
+    }
+    let (context, soft) = (st.transcript.context(), st.compact.soft);
+    if soft == 0 || u64::from(context) * 5 <= u64::from(soft) * 4 {
+        return None;
+    }
+    if st
+        .compact_memo
+        .pending
+        .as_ref()
+        .is_some_and(|p| pending_valid(st, p))
+    {
+        return None;
+    }
+    let hooked = [
+        HookPoint::Context,
+        HookPoint::ContextWithSystem,
+        HookPoint::BeforeProviderRequest,
+        HookPoint::SessionBeforeCompact,
+    ]
+    .iter()
+    .any(|p| crate::fire::wants(st, *p));
+    if hooked {
+        return None;
+    }
+    let wire = st.transcript.wire();
+    let covered = last_batch_start(wire)?;
+    if covered == 0 {
+        return None;
+    }
+    let cut = cut_point(st, When::AfterReply, None, true)?;
+    let lower = usize::from(summary_head(st));
+    if cut > covered
+        || (cut < wire.len() && st.transcript.origin(cut).is_none())
+        || !wire[lower..cut].iter().any(|m| m.role == Role::Assistant)
+    {
+        return None;
+    }
+    let key = memo_key(st);
+    if st.compact_memo.idle_tried.as_ref() == Some(&(key.clone(), covered)) {
+        return None;
+    }
+    st.compact_memo.idle_tried = Some((key.clone(), covered));
+
+    let words = prompt::summary_target_words(st.settings.summary_target());
+    let kind = if summary_head(st) {
+        prompt::SummaryKind::Update
+    } else {
+        prompt::SummaryKind::Initial
+    };
+    let mut msgs = wire[..covered].to_vec();
+    msgs.push(WireMsg::user(prompt::summary_instruction_with_target(
+        kind, None, words,
+    )));
+    let digest = wire_digest(st, covered);
+    let engine = st.engine.clone();
+    let prefix = st.prefix.clone();
+    let model = st.model.clone();
+    let session = st.sref.clone();
+    let summary_max = st.compact.summary_max;
+    let preserve_thinking = st.info.caps.preserve_thinking != Some(false);
+    let extended_cache_ttl = st.settings.extended_cache_ttl(st.goal.is_some());
+    let remote = st.info.caps.remote;
+    let user_abort = st.shared.cancel.clone();
+    let bg_abort = st.shared.gate.bg_cancel.clone();
+    let cancel = oxa_proto::CancelToken::new();
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let cancel_t = cancel.clone();
+    let done_t = done.clone();
+    let sent_t = sent.clone();
+
+    let handle = std::thread::Builder::new()
+        .name("oxa-speculative-compact".to_string())
+        .spawn(move || -> Option<(String, Usage)> {
+            let stop = || cancel_t.is_cancelled() || user_abort.is_cancelled() || bg_abort.is_cancelled();
+            let deadline = std::time::Instant::now() + SPECULATIVE_SUMMARY_AFTER;
+            while std::time::Instant::now() < deadline {
+                if stop() {
+                    done_t.store(true, std::sync::atomic::Ordering::Release);
+                    return None;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            if stop() {
+                done_t.store(true, std::sync::atomic::Ordering::Release);
+                return None;
+            }
+            sent_t.store(true, std::sync::atomic::Ordering::Release);
+            let req = oxa_proto::ChatRequest {
+                output_schema: None,
+                prefix: &prefix,
+                messages: &msgs,
+                model: &model,
+                max_tokens: summary_max,
+                thinking: false,
+                thinking_level: None,
+                thinking_budget: None,
+                preserve_thinking,
+                sampling: None,
+                extended_cache_ttl,
+                hints: oxa_proto::Hints {
+                    session: &session.id,
+                    idem_key: "",
+                    kind: TurnKind::Compaction,
+                    background: true,
+                    snapshot_keep: false,
+                },
+            };
+            let res = engine.chat(&req, &cancel_t, &mut |_| {});
+            done_t.store(true, std::sync::atomic::Ordering::Release);
+            let turn = res.ok()?;
+            let text = summary_text(&turn).ok()?;
+            Some((text, turn.usage))
+        })
+        .ok()?;
+
+    Some(SpeculativeSummary {
+        cancel,
+        done,
+        sent,
+        remote,
+        key,
+        covered,
+        digest,
+        cut,
+        handle: Some(handle),
+    })
+}
+
+/// Settle a background speculative summary once the solo tool call returns.
+/// If already complete, stores it into `st.compact_memo.pending` (0 ms added latency).
+/// If still in flight, cancels immediately so the tool return is never stalled.
+pub(crate) fn finish_speculative_summary(
+    st: &mut SessionState,
+    mut spec: SpeculativeSummary,
+    sink: &mut dyn EventSink,
+) {
+    let finished = spec.done.load(std::sync::atomic::Ordering::Acquire);
+    let was_sent = spec.sent.load(std::sync::atomic::Ordering::Acquire);
+    if !finished {
+        spec.cancel.cancel();
+        // If not sent yet, the sleep loop exits within <= 20ms; if sent to a local engine, wait
+        // briefly so the single-slot engine is free before the next foreground turn.
+        let wait_limit = if !was_sent {
+            std::time::Duration::from_millis(100)
+        } else if !spec.remote {
+            std::time::Duration::from_secs(2)
+        } else {
+            return;
+        };
+        let deadline = std::time::Instant::now() + wait_limit;
+        while !spec.done.load(std::sync::atomic::Ordering::Acquire) && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        if !spec.done.load(std::sync::atomic::Ordering::Acquire) {
+            return;
+        }
+    }
+    let Some(handle) = spec.handle.take() else {
+        return;
+    };
+    let Ok(Some((text, usage))) = handle.join() else {
+        return;
+    };
+    let entry = EntryBody::Usage {
+        kind: TurnKind::Compaction.as_str().to_string(),
+        usage,
+    };
+    if persist(st, entry, sink).is_err() {
+        return;
+    }
+    st.compact_memo.pending = Some(Pending {
+        key: spec.key.clone(),
+        covered: spec.covered,
+        digest: spec.digest,
+        cut: spec.cut,
+        text,
+        usage,
+    });
 }
 
 /// The pending idle summary when a compaction (`when`) can use it: still valid, its cut has an

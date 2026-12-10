@@ -796,6 +796,10 @@ fn run_inner(
             idle_streak = 0;
             st.stats.ci_polls += results.iter().filter(|r| r.ui["ciPoll"] == true).count() as u32;
             done.note_bash(st, &calls, &results);
+            let ledger = done.verified_state_lines();
+            if !ledger.is_empty() {
+                st.compact_memo.verified_state = ledger;
+            }
             crate::exec::note_stored_images(st, &results, sink)?;
             // Adaptive thinking (`think.rs`): the batch decides the next follow-up.
             crate::think::observe(st, &calls, &results, sink, ui);

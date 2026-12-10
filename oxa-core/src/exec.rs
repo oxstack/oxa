@@ -99,9 +99,10 @@ pub fn request(
     } else {
         opts.idem_key.clone()
     };
-    let thinking = opts
-        .thinking
-        .unwrap_or_else(|| crate::think::request_thinking(st, opts.kind));
+    let (thinking, thinking_level) = match opts.thinking {
+        Some(explicit) => (explicit, Some(st.thinking)),
+        None => crate::think::request_thinking_plan(st, opts.kind),
+    };
     let session = st.sref.clone();
     let engine = st.engine.clone();
     let cancel = if opts.background {
@@ -131,7 +132,7 @@ pub fn request(
         model: &model,
         max_tokens,
         thinking,
-        thinking_level: Some(st.thinking),
+        thinking_level,
         thinking_budget: crate::think::request_budget(st, thinking),
         // F8: never forced on a model that does not keep reasoning (Flash).
         preserve_thinking: st.info.caps.preserve_thinking != Some(false),
@@ -579,11 +580,22 @@ pub(crate) fn run_calls(
                 && start_tool_prefill(st, &prepared, &outputs, i, &mut early);
             // Held while the call runs: an unwind ends the prefill too.
             let guard = warming.then(|| PrefillGuard(st.shared.clone()));
+            let spec_compact = if !warming
+                && matches!(prepared[i].plan, Plan::Run { .. })
+                && !matches!(prepared[i].name.as_str(), "wait" | "goal_done" | "subagent")
+            {
+                crate::compaction::start_speculative_summary(st)
+            } else {
+                None
+            };
             let (mut output, duration) = run_one(st, &prepared[i], sink, ui);
             admit_batch_images(&mut output, st.tune.max_image_bytes);
             outputs[i] = Some((output, duration));
             if let Some(guard) = guard {
                 prefilled = finish_tool_prefill(guard, sink);
+            }
+            if let Some(spec) = spec_compact {
+                crate::compaction::finish_speculative_summary(st, spec, sink);
             }
             i += 1;
         }

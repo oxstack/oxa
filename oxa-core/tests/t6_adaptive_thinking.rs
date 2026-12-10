@@ -767,3 +767,59 @@ fn both_requests_are_counted_when_the_retry_overruns_too() {
     assert!(matches!(r.end, RunEnd::Failed(_)));
     assert_eq!(st.stats.requests, 2);
 }
+
+#[test]
+fn cloud_routine_tool_followups_step_down_effort_instead_of_toggling_off() {
+    struct RecordEffort {
+        inner: Arc<ScriptedEngine>,
+        seen: Arc<Mutex<Vec<(bool, Option<ThinkingLevel>)>>>,
+    }
+    impl Engine for RecordEffort {
+        fn info(&self, target: Option<&str>) -> Result<oxa_proto::EngineInfo, OxaError> {
+            let mut info = self.inner.info(target)?;
+            info.caps.remote = true;
+            Ok(info)
+        }
+        fn count_tokens(&self, text: &str) -> Result<u32, OxaError> {
+            self.inner.count_tokens(text)
+        }
+        fn chat(
+            &self,
+            req: &oxa_proto::ChatRequest,
+            cancel: &CancelToken,
+            on_event: &mut dyn FnMut(oxa_proto::StreamEvent),
+        ) -> Result<oxa_proto::AssistantTurn, OxaError> {
+            self.seen.lock().unwrap().push((req.thinking, req.thinking_level));
+            self.inner.chat(req, cancel, on_event)
+        }
+    }
+
+    let env = TestEnv::new();
+    let inner = Arc::new(ScriptedEngine::new(vec![
+        read_range("r1", 1),
+        failing_test("t1"),
+        ScriptTurn::text("done"),
+    ]));
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let (mut st, _eng) = state(&env, Vec::new(), settings(json!({})), ThinkingLevel::High);
+    st.engine = Arc::new(RecordEffort {
+        inner,
+        seen: seen.clone(),
+    });
+    st.info.caps.remote = true;
+
+    run(&mut st, "fix the test");
+    let got = seen.lock().unwrap().clone();
+    assert_eq!(
+        got,
+        vec![
+            // Turn 1 (user prompt): full session effort (High)
+            (true, Some(ThinkingLevel::High)),
+            // Turn 2 (routine read follow-up): thinking stays ON for Anthropic cache safety,
+            // effort steps down to Low.
+            (true, Some(ThinkingLevel::Low)),
+            // Turn 3 (after failing test): escalates back to full session effort (High).
+            (true, Some(ThinkingLevel::High)),
+        ]
+    );
+}

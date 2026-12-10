@@ -658,12 +658,48 @@ pub fn task_prompt(text: &str) -> bool {
 /// The value `exec::request` sends when the caller did not set one: chat (and subagent) turns
 /// by [`classify`], summaries and prefills as background work.
 pub(crate) fn request_thinking(st: &SessionState, kind: TurnKind) -> bool {
+    request_thinking_plan(st, kind).0
+}
+
+/// Cache-safe thinking & effort plan for `exec::request`.
+///
+/// On local models (`!st.info.caps.remote`), routine tool follow-ups toggle `enable_thinking`
+/// off (which is cache-safe on Ornith/Qwen3.6 when `preserve_thinking != Some(false)`).
+///
+/// On cloud models (`st.info.caps.remote`), toggling Anthropic's adaptive `thinking` parameter
+/// off mid-conversation can invalidate the prompt cache. Instead, under `policy == auto` and
+/// `toolFollowups == auto`, routine non-escalated tool follow-ups keep `thinking: true` and
+/// step `thinking_level` down to `Low` (preserving prompt-cache prefix hits on both Anthropic
+/// Messages and OpenAI Responses while cutting routine reasoning tokens/latency), escalating
+/// back to the full session level on failures, repeats, fruitless loops, or new prompts.
+pub(crate) fn request_thinking_plan(
+    st: &SessionState,
+    kind: TurnKind,
+) -> (bool, Option<oxa_proto::ThinkingLevel>) {
     let reply = match kind {
         TurnKind::Chat | TurnKind::Subagent => classify(st),
         TurnKind::Compaction | TurnKind::BranchSummary => ReplyKind::Summary,
         TurnKind::Prefill => ReplyKind::Background,
     };
-    thinking_for(st, reply)
+    if st.info.caps.remote
+        && reply == ReplyKind::ToolFollowUp
+        && policy(st) == ThinkingPolicy::Auto
+        && tool_followups(st) == ToolFollowups::Auto
+        && st.thinking.enabled()
+        && st.stats.escalation.on.is_none()
+        && !st.stats.escalation.overrun
+    {
+        return (true, Some(cloud_routine_level(st.thinking)));
+    }
+    (thinking_for(st, reply), Some(st.thinking))
+}
+
+fn cloud_routine_level(session: oxa_proto::ThinkingLevel) -> oxa_proto::ThinkingLevel {
+    use oxa_proto::ThinkingLevel as L;
+    match session {
+        L::Medium | L::High | L::Xhigh | L::Max => L::Low,
+        other => other,
+    }
 }
 
 #[cfg(test)]
@@ -810,5 +846,16 @@ mod tests {
         ];
         let thinks: Vec<bool> = all.iter().map(|k| k.thinks()).collect();
         assert_eq!(thinks, vec![true, false, false, false, false]);
+    }
+
+    #[test]
+    fn cloud_routine_level_steps_down_high_levels_without_turning_thinking_off() {
+        use oxa_proto::ThinkingLevel as L;
+        assert_eq!(cloud_routine_level(L::Max), L::Low);
+        assert_eq!(cloud_routine_level(L::Xhigh), L::Low);
+        assert_eq!(cloud_routine_level(L::High), L::Low);
+        assert_eq!(cloud_routine_level(L::Medium), L::Low);
+        assert_eq!(cloud_routine_level(L::Low), L::Low);
+        assert_eq!(cloud_routine_level(L::Minimal), L::Minimal);
     }
 }

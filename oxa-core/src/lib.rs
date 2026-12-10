@@ -54,6 +54,7 @@ mod queue;
 pub mod reload;
 pub mod repair;
 pub mod repeat;
+mod repo_profile;
 mod resume;
 mod retry;
 pub mod review_task;
