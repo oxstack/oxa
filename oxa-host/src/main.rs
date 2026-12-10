@@ -268,6 +268,7 @@ fn launch(
             model: config.model.clone(),
             thinking,
             remote: config.remote,
+            parent_session_id: config.session_id.clone(),
             cwd: cwd.clone(),
             dirs: dirs.clone(),
             settings: settings.clone(),

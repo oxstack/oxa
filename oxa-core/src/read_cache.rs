@@ -15,6 +15,7 @@
 
 use crate::SessionState;
 use oxa_proto::{Role, Value, WireMsg};
+use std::path::Path;
 
 /// Minimum payload size (bytes) eligible for unchanged-read deduplication.
 pub(crate) const MIN_DEDUP_BYTES: usize = 1024;
@@ -36,13 +37,34 @@ pub(crate) fn dedup_unchanged(
         return None;
     }
     match tool_name {
-        "read" | "outline" => dedup_whole(st.transcript.wire(), tool_name, args, text, in_batch),
-        "read_many" => dedup_read_many(st.transcript.wire(), text, in_batch),
+        "read" | "outline" => dedup_whole(&st.cwd, st.transcript.wire(), tool_name, args, text, in_batch),
+        "read_many" => dedup_read_many(&st.cwd, st.transcript.wire(), text, in_batch),
         _ => None,
     }
 }
 
+fn normalize_path<'a>(cwd: &Path, raw: &'a str) -> String {
+    let mut s = raw.trim();
+    if let Some(cwd_str) = cwd.to_str() {
+        let cwd_clean = cwd_str.trim_end_matches('/');
+        if !cwd_clean.is_empty() {
+            if let Some(rest) = s.strip_prefix(cwd_clean).and_then(|r| r.strip_prefix('/')) {
+                s = rest;
+            }
+        }
+    }
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+fn paths_match(cwd: &Path, a: &str, b: &str) -> bool {
+    a == b || normalize_path(cwd, a) == normalize_path(cwd, b)
+}
+
 fn dedup_whole(
+    cwd: &Path,
     wire: &[WireMsg],
     tool_name: &str,
     args: &Value,
@@ -53,7 +75,7 @@ fn dedup_whole(
         return None;
     }
     if tool_name == "read" {
-        return dedup_read(wire, args, text, in_batch);
+        return dedup_read(cwd, wire, args, text, in_batch);
     }
     let mut saw_same_call = false;
     let mut found_exact = false;
@@ -128,6 +150,7 @@ fn is_readonly_wire_tool(name: &str) -> bool {
 /// Supports exact matches across `read`/`read_many` and verbatim contained sub-ranges (>= 1 KB)
 /// when no mutating tool has run since that prior read.
 fn dedup_read(
+    cwd: &Path,
     wire: &[WireMsg],
     args: &Value,
     text: &str,
@@ -149,7 +172,10 @@ fn dedup_read(
             return None;
         }
         if prev_name == "read" {
-            let same_path = prev_args.get("path").and_then(Value::as_str) == Some(req_path);
+            let same_path = prev_args
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|p| paths_match(cwd, p, req_path));
             if !same_path {
                 return None;
             }
@@ -171,7 +197,7 @@ fn dedup_read(
             }
         } else if prev_name == "read_many" {
             for (_, sec_path, sec_body) in parse_sections(prev_text) {
-                if sec_path != req_path {
+                if !paths_match(cwd, sec_path, req_path) {
                     continue;
                 }
                 if sec_body.trim_start().starts_with(DEDUP_PREFIX) {
@@ -230,7 +256,12 @@ fn dedup_read(
 
 /// Deduplicate individual `== <path> ==` sections of a `read_many` response against prior live
 /// `read` or `read_many` results in the active wire.
-fn dedup_read_many(wire: &[WireMsg], text: &str, in_batch: &[(&str, &Value, &str)]) -> Option<String> {
+fn dedup_read_many(
+    cwd: &Path,
+    wire: &[WireMsg],
+    text: &str,
+    in_batch: &[(&str, &Value, &str)],
+) -> Option<String> {
     let sections = parse_sections(text);
     if sections.is_empty() {
         return None;
@@ -243,7 +274,7 @@ fn dedup_read_many(wire: &[WireMsg], text: &str, in_batch: &[(&str, &Value, &str
         }
         out.push_str(header);
         out.push('\n');
-        if body.len() >= MIN_DEDUP_BYTES && section_is_live_and_not_stubbed(wire, in_batch, path, body) {
+        if body.len() >= MIN_DEDUP_BYTES && section_is_live_and_not_stubbed(cwd, wire, in_batch, path, body) {
             any_deduped = true;
             let lines = body.lines().count();
             let bytes = body.len();
@@ -258,6 +289,7 @@ fn dedup_read_many(wire: &[WireMsg], text: &str, in_batch: &[(&str, &Value, &str
 }
 
 fn section_is_live_and_not_stubbed(
+    cwd: &Path,
     wire: &[WireMsg],
     in_batch: &[(&str, &Value, &str)],
     path: &str,
@@ -266,7 +298,10 @@ fn section_is_live_and_not_stubbed(
     let mut saw_path = false;
     let check_entry = |name: &str, args: &Value, prev_text: &str, saw_path: &mut bool| -> Option<bool> {
         if name == "read" {
-            let matches_path = args.get("path").and_then(Value::as_str) == Some(path);
+            let matches_path = args
+                .get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|p| paths_match(cwd, p, path));
             if matches_path {
                 if !*saw_path {
                     *saw_path = true;
@@ -280,7 +315,7 @@ fn section_is_live_and_not_stubbed(
             }
         } else if name == "read_many" {
             for (_, sec_path, sec_body) in parse_sections(prev_text) {
-                if sec_path != path {
+                if !paths_match(cwd, sec_path, path) {
                     continue;
                 }
                 if !*saw_path {
@@ -421,24 +456,38 @@ mod tests {
         ];
 
         // 1. Re-reading identical unchanged file returns a compact stub.
-        let stub = dedup_whole(&wire, "read", &args, &body, &[]).expect("should dedup");
+        let cwd = Path::new("/work/repo");
+        let stub = dedup_whole(cwd, &wire, "read", &args, &body, &[]).expect("should dedup");
         assert!(stub.starts_with(DEDUP_PREFIX), "{stub}");
         assert!(stub.contains("src/lib.rs"), "{stub}");
         assert!(stub.len() < 240, "stub should be compact: {}", stub.len());
 
+        // 1b. Equivalent relative (`./src/lib.rs`) and absolute (`/work/repo/src/lib.rs`) paths also dedup.
+        assert!(dedup_whole(cwd, &wire, "read", &json!({"path": "./src/lib.rs"}), &body, &[]).is_some());
+        assert!(dedup_whole(
+            cwd,
+            &wire,
+            "read",
+            &json!({"path": "/work/repo/src/lib.rs"}),
+            &body,
+            &[]
+        )
+        .is_some());
+
         // 2. If file content changed by even 1 byte, full content is returned (`None`).
         let modified = format!("{body}// changed\n");
-        assert!(dedup_whole(&wire, "read", &args, &modified, &[]).is_none());
+        assert!(dedup_whole(cwd, &wire, "read", &args, &modified, &[]).is_none());
 
         // 3. Escape hatch: if the model asks AGAIN right after seeing the stub, reprint full text.
         let mut wire_after_stub = wire.clone();
         wire_after_stub.push(assistant_call("c2", "read", &args));
         wire_after_stub.push(WireMsg::tool_result("c2", stub));
-        assert!(dedup_whole(&wire_after_stub, "read", &args, &body, &[]).is_none());
+        assert!(dedup_whole(cwd, &wire_after_stub, "read", &args, &body, &[]).is_none());
     }
 
     #[test]
     fn dedups_individual_unchanged_sections_inside_read_many() {
+        let cwd = Path::new("/work/repo");
         let a_body = "fn a() {}\n".repeat(150);
         let b_body = "fn b() {}\n".repeat(150);
         let wire = vec![
@@ -447,8 +496,8 @@ mod tests {
             WireMsg::tool_result("c1", a_body.clone()),
         ];
 
-        let batch = format!("== a.rs ==\n{a_body}\n== b.rs ==\n{b_body}");
-        let deduped = dedup_read_many(&wire, &batch, &[]).expect("a.rs should be deduped");
+        let batch = format!("== /work/repo/a.rs ==\n{a_body}\n== b.rs ==\n{b_body}");
+        let deduped = dedup_read_many(cwd, &wire, &batch, &[]).expect("a.rs should be deduped");
         assert!(deduped.contains(DEDUP_PREFIX), "{deduped}");
         assert!(
             deduped.contains("== b.rs ==\nfn b() {}"),
@@ -459,17 +508,19 @@ mod tests {
 
     #[test]
     fn ignores_small_reads_below_threshold() {
+        let cwd = Path::new("/work/repo");
         let tiny = "hello world\n";
         let args = json!({"path": "tiny.txt"});
         let wire = vec![
             assistant_call("c1", "read", &args),
             WireMsg::tool_result("c1", tiny),
         ];
-        assert!(dedup_whole(&wire, "read", &args, tiny, &[]).is_none());
+        assert!(dedup_whole(cwd, &wire, "read", &args, tiny, &[]).is_none());
     }
 
     #[test]
     fn dedups_read_after_read_many_and_contained_large_subrange() {
+        let cwd = Path::new("/work/repo");
         let lines: Vec<String> = (1..=120)
             .map(|i| format!("pub fn helper_{i:03}(x: usize) -> usize {{ x + {i} }}"))
             .collect();
@@ -489,12 +540,13 @@ mod tests {
         ];
 
         // 1. Standalone `read("src/helpers.rs")` after `read_many` deduplicates.
-        let stub_full = dedup_whole(&wire, "read", &json!({"path": "src/helpers.rs"}), &full, &[])
+        let stub_full = dedup_whole(cwd, &wire, "read", &json!({"path": "src/helpers.rs"}), &full, &[])
             .expect("read after read_many should dedup");
         assert!(stub_full.starts_with(DEDUP_PREFIX));
 
         // 2. Large sub-range read of the same unchanged file deduplicates when no mutating tool ran.
         let stub_slice = dedup_whole(
+            cwd,
             &wire,
             "read",
             &json!({"path": "src/helpers.rs", "offset": 21, "limit": 50}),
@@ -509,6 +561,7 @@ mod tests {
         wire_after_edit.push(assistant_call("c2", "edit", &json!({"path": "src/helpers.rs"})));
         wire_after_edit.push(WireMsg::tool_result("c2", "Edited src/helpers.rs"));
         assert!(dedup_whole(
+            cwd,
             &wire_after_edit,
             "read",
             &json!({"path": "src/helpers.rs", "offset": 21, "limit": 50}),

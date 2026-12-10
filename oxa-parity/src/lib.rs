@@ -22,11 +22,21 @@ fn sibling(name: &str, var: &str) -> PathBuf {
     if let Ok(p) = std::env::var(var) {
         return PathBuf::from(p);
     }
-    // target/<profile>/deps/<test exe> -> target/<profile>/<name>
+    // Classic Cargo layout: target/<profile>/deps/<test exe> -> target/<profile>/<name>
+    // New Cargo build-dir layout: target/<profile>/build/<pkg>/<hash>/out/<test exe> -> target/<profile>/<name>
     let mut p = std::env::current_exe().expect("current_exe");
     p.pop();
     if p.ends_with("deps") {
         p.pop();
+    } else if p.ends_with("out") {
+        let mut cursor = p.clone();
+        while cursor.pop() {
+            if cursor.ends_with("build") {
+                cursor.pop();
+                p = cursor;
+                break;
+            }
+        }
     }
     let bin = p.join(name);
     if !bin.exists() {

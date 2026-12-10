@@ -33,6 +33,7 @@ pub struct InprocSubagentConfig {
     pub model: String,
     pub thinking: Option<ThinkingLevel>,
     pub remote: bool,
+    pub parent_session_id: String,
     pub cwd: PathBuf,
     pub dirs: Dirs,
     pub settings: Settings,
@@ -103,7 +104,11 @@ impl InprocSubagentTool {
             return Err("Cancelled.".to_string());
         }
         let child_num = self.counter.fetch_add(1, Ordering::Relaxed) + 1;
-        let child_id = format!("inproc-subagent-{child_num}");
+        let child_id = if self.cfg.parent_session_id.is_empty() {
+            format!("inproc-subagent-{child_num}")
+        } else {
+            format!("{}.s{child_num}", self.cfg.parent_session_id)
+        };
 
         let mut merged = self.cfg.settings.merged().clone();
         if let Some(obj) = merged.as_object_mut() {
@@ -316,6 +321,7 @@ mod tests {
             model: "fake-model".into(),
             thinking: Some(ThinkingLevel::Off),
             remote: false,
+            parent_session_id: "parent-sess".into(),
             cwd: env.work(),
             dirs: Dirs::under(env.root()),
             settings: Settings::default(),
