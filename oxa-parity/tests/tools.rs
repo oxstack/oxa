@@ -855,6 +855,7 @@ fn tools_019() {
         "checkpoint".to_string(),
         "outline".to_string(),
         "read_many".to_string(),
+        "verify".to_string(),
     ]);
     // K5a: the worker tool is on by default (`oxa.workers.enabled` true) in a parent session.
     lead.push("worker".to_string());
@@ -905,7 +906,7 @@ fn tools_019() {
         "glob allowlist"
     );
     let mut no_bash = all.clone();
-    no_bash.retain(|n| n != "bash");
+    no_bash.retain(|n| n != "bash" && n != "verify");
     assert_eq!(offered(&env, &["-xt", "bash"]), no_bash, "exclude-tools");
     assert_eq!(
         offered(&env, &["-xt", "subagent"]),

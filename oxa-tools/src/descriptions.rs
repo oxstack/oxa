@@ -107,6 +107,15 @@ pub const CHECKPOINT: ToolText = ToolText {
     guidelines: &[],
 };
 
+pub const VERIFY: ToolText = ToolText {
+    name: "verify",
+    description: "Run the project's fast, targeted, or full check (build/typecheck/tests) for modified or listed paths.",
+    schema_json: r#"{"type":"object","properties":{"scope":{"type":"string","enum":["fast","targeted","full"]},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"timeout":{"type":"number"}},"additionalProperties":false}"#,
+    class: ToolClass::Exec,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
 /// #670: process lifetime is distinct from the persistence of the session's scratch files.
 pub const BASH_PROCESS_LIFETIME: &str = "Sandboxed Bash commands have separate PID namespaces: detached children (including tmux new-session -d and nohup) are stopped when the owning command exits. For a tmux live check, run the entire drive in one call, or use background: true and keep the command alive after starting the server (for example: while tmux -S /tmp/live.sock has-session -t live 2>/dev/null; do sleep 1; done). Later calls can drive that server through the same explicit socket path. background: true alone does not keep a daemon alive after its launching command exits. Stop the job when finished.";
 

@@ -190,7 +190,7 @@ fn launch(
         &DiscoverOpts {
             no_extensions: true,
             append_system_prompt: vec![
-                "Use outline to map unfamiliar files or directories, read_many for related source and test files, and edit_many for changes spanning existing files. For coding changes, run the relevant project check when bash is available. Keep the final response concise and report what the check actually verified."
+                "Use outline to map unfamiliar files or directories, read_many for related source and test files, subagent for parallel read-only codebase research, edit_many or apply_patch for changes, and verify for targeted project checks. Keep the final response concise and report what the check actually verified."
                     .into(),
             ],
             ..Default::default()
@@ -243,7 +243,7 @@ fn launch(
         );
     }
     let jobs = oxa_core::fresh_jobs();
-    let tools = oxa_tools::hosted_tools(
+    let mut tools = oxa_tools::hosted_tools(
         oxa_tools::ShellConfig {
             command_prefix: Some("set -o pipefail".into()),
             ..Default::default()
@@ -251,10 +251,35 @@ fn launch(
         jobs.clone(),
         bash,
     );
+    let engine: Arc<dyn oxa_proto::Engine> = Arc::new(engine);
+    let read_tools: Vec<Arc<dyn oxa_proto::Tool>> = tools
+        .iter()
+        .filter(|t| {
+            matches!(
+                t.spec().name.as_str(),
+                "read" | "read_many" | "outline" | "grep" | "find" | "ls"
+            )
+        })
+        .cloned()
+        .collect();
+    tools.push(Arc::new(oxa_core::InprocSubagentTool::new(
+        oxa_core::InprocSubagentConfig {
+            engine: engine.clone(),
+            model: config.model.clone(),
+            thinking,
+            remote: config.remote,
+            cwd: cwd.clone(),
+            dirs: dirs.clone(),
+            settings: settings.clone(),
+            resources: resources.clone(),
+            sandbox: sandbox.clone(),
+            read_tools,
+        },
+    )));
     let mut selection = ToolSelection::default();
     if config.access == Access::Read {
         selection.tools = Some(
-            ["read", "read_many", "outline", "grep", "find", "ls"]
+            ["read", "read_many", "outline", "grep", "find", "ls", "subagent"]
                 .map(String::from)
                 .to_vec(),
         );
@@ -263,7 +288,7 @@ fn launch(
     }
     let mut session = Session::open(
         Deps {
-            engine: Arc::new(engine),
+            engine,
             store,
             tools,
             hooks: Vec::new(),

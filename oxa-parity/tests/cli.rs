@@ -274,6 +274,7 @@ fn all_tools() -> Vec<String> {
         "outline",
         "read",
         "read_many",
+        "verify",
         "wait",
         "write",
     ])
@@ -1079,6 +1080,7 @@ fn cli_027() {
         "read",
         "read_many",
         "subagent",
+        "verify",
         "wait",
         "write",
     ]);

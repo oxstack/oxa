@@ -456,6 +456,9 @@ pub(crate) enum Check {
 /// does, so `grep -rn "cargo test" .`, `rg test_`, `echo pytest` or `ls tests/` are not checks.
 /// A test runner wins over a build in the same command.
 pub(crate) fn executed_check(name: &str, args: &Value) -> Option<Check> {
+    if name == "verify" {
+        return Some(Check::Test);
+    }
     if name != "bash" {
         return None;
     }

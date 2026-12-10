@@ -127,9 +127,15 @@ pub fn serve(
 /// page keeps its polling fallback.
 pub(crate) struct Live {
     pub fingerprint: Box<dyn Fn() -> u64 + Send + Sync>,
-    pub running_sha256: Option<String>,
+    pub running_sha256: Arc<std::sync::OnceLock<Option<String>>>,
     /// How often the fingerprint is compared (one second in service).
     pub poll: Duration,
+}
+
+impl Live {
+    pub(crate) fn running_sha256(&self) -> Option<&str> {
+        self.running_sha256.get().and_then(Option::as_deref)
+    }
 }
 
 /// A live stream ends after this long; the client's normal rotation reconnects.
@@ -490,12 +496,14 @@ fn stream_live(stream: &mut TcpStream, live: &Live, has_form: bool) -> std::io::
     let form_action = if has_form { "'self'" } else { "'none'" };
     let referrer = if has_form { "same-origin" } else { "no-referrer" };
     let headers = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream; charset=utf-8\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action {form_action}\r\nReferrer-Policy: {referrer}\r\n\r\n");
-    let update = format!(
-        "event: lead-update\ndata: {{\"running_sha256\":{}}}\n\n",
-        live.running_sha256
-            .as_deref()
-            .map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""))
-    );
+    let format_update = |sha: Option<&str>| {
+        format!(
+            "event: lead-update\ndata: {{\"running_sha256\":{}}}\n\n",
+            sha.map_or_else(|| "null".to_owned(), |digest| format!("\"{digest}\""))
+        )
+    };
+    let mut last_sha = live.running_sha256();
+    let update = format_update(last_sha);
     write_response(
         stream,
         &[headers.as_bytes(), b"retry: 5000\n", update.as_bytes()],
@@ -505,9 +513,12 @@ fn stream_live(stream: &mut TcpStream, live: &Live, has_form: bool) -> std::io::
     while began.elapsed() < LIVE_LIFETIME {
         std::thread::sleep(live.poll);
         let now = (live.fingerprint)();
-        if now != last {
+        let now_sha = live.running_sha256();
+        if now != last || now_sha != last_sha {
             last = now;
+            last_sha = now_sha;
             quiet = Instant::now();
+            let update = format_update(now_sha);
             write_response(stream, &[update.as_bytes()], LIVE_WRITE)?;
         } else if quiet.elapsed() >= LIVE_KEEP_ALIVE {
             quiet = Instant::now();
@@ -1171,7 +1182,7 @@ mod tests {
                     reads.fetch_add(1, Ordering::SeqCst);
                     value.load(Ordering::SeqCst)
                 }),
-                running_sha256: Some("a".repeat(64)),
+                running_sha256: Arc::new(std::sync::OnceLock::from(Some("a".repeat(64)))),
                 poll: Duration::from_millis(20),
             }
         };

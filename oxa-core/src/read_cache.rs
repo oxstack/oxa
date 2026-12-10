@@ -52,6 +52,9 @@ fn dedup_whole(
     if text.len() < MIN_DEDUP_BYTES {
         return None;
     }
+    if tool_name == "read" {
+        return dedup_read(wire, args, text, in_batch);
+    }
     let mut saw_same_call = false;
     let mut found_exact = false;
 
@@ -98,9 +101,130 @@ fn dedup_whole(
     let label = target_label(tool_name, args);
     let lines = text.lines().count();
     let bytes = text.len();
-    let noun = if tool_name == "outline" { "outline" } else { "read" };
     Some(format!(
-        "{DEDUP_PREFIX}{noun} in this session ({label}, {bytes} bytes, {lines} lines): exact contents are still in context above — reuse them or request a narrower range.]"
+        "{DEDUP_PREFIX}outline in this session ({label}, {bytes} bytes, {lines} lines): exact contents are still in context above — reuse them or request a narrower range.]"
+    ))
+}
+
+/// Strip any trailing `[Showing lines ...]` pagination notice added by `read`.
+fn strip_read_footer(text: &str) -> &str {
+    let trimmed = text.trim_end_matches('\n');
+    if let Some(idx) = trimmed.rfind("\n\n[Showing lines ") {
+        if trimmed.ends_with(']') {
+            return &trimmed[..idx];
+        }
+    }
+    trimmed
+}
+
+fn is_readonly_wire_tool(name: &str) -> bool {
+    matches!(
+        name,
+        "read" | "read_many" | "outline" | "grep" | "find" | "ls" | "web_search" | "subagent" | "tool_search"
+    )
+}
+
+/// Deduplicate a `read` call against prior live `read` or `read_many` results for the same path.
+/// Supports exact matches across `read`/`read_many` and verbatim contained sub-ranges (>= 1 KB)
+/// when no mutating tool has run since that prior read.
+fn dedup_read(
+    wire: &[WireMsg],
+    args: &Value,
+    text: &str,
+    in_batch: &[(&str, &Value, &str)],
+) -> Option<String> {
+    let req_path = args.get("path").and_then(Value::as_str)?;
+    let trimmed = text.trim_end_matches('\n');
+    let core = strip_read_footer(text);
+    let can_subrange = core.len() >= MIN_DEDUP_BYTES;
+
+    let mut saw_same_call = false;
+    let mut saw_mutating = false;
+    let mut matched = false;
+    let mut matched_via_subrange = false;
+
+    let mut inspect = |prev_name: &str, prev_args: &Value, prev_text: &str| -> Option<bool> {
+        if !is_readonly_wire_tool(prev_name) {
+            saw_mutating = true;
+            return None;
+        }
+        if prev_name == "read" {
+            let same_path = prev_args.get("path").and_then(Value::as_str) == Some(req_path);
+            if !same_path {
+                return None;
+            }
+            if prev_args == args && !saw_same_call {
+                saw_same_call = true;
+                if prev_text.starts_with(DEDUP_PREFIX) {
+                    return Some(false);
+                }
+            }
+            if prev_text.starts_with(DEDUP_PREFIX) {
+                return None;
+            }
+            if prev_text.trim_end_matches('\n') == trimmed {
+                return Some(true);
+            }
+            if !saw_mutating && can_subrange && strip_read_footer(prev_text).contains(core) {
+                matched_via_subrange = true;
+                return Some(true);
+            }
+        } else if prev_name == "read_many" {
+            for (_, sec_path, sec_body) in parse_sections(prev_text) {
+                if sec_path != req_path {
+                    continue;
+                }
+                if sec_body.trim_start().starts_with(DEDUP_PREFIX) {
+                    continue;
+                }
+                if sec_body.trim_end_matches('\n') == trimmed {
+                    return Some(true);
+                }
+                if !saw_mutating && can_subrange && strip_read_footer(sec_body).contains(core) {
+                    matched_via_subrange = true;
+                    return Some(true);
+                }
+            }
+        }
+        None
+    };
+
+    for (prev_name, prev_args, prev_text) in in_batch.iter().rev() {
+        if let Some(decision) = inspect(prev_name, prev_args, prev_text) {
+            if !decision {
+                return None;
+            }
+            matched = true;
+            break;
+        }
+    }
+
+    if !matched {
+        for (prev_name, prev_args, prev_text) in iter_all_wire_calls_rev(wire) {
+            if let Some(decision) = inspect(prev_name, &prev_args, prev_text) {
+                if !decision {
+                    return None;
+                }
+                matched = true;
+                break;
+            }
+        }
+    }
+
+    if !matched {
+        return None;
+    }
+
+    let label = target_label("read", args);
+    let lines = text.lines().count();
+    let bytes = text.len();
+    let detail = if matched_via_subrange {
+        "exact lines are already contained verbatim in your earlier read above"
+    } else {
+        "exact contents are still in context above"
+    };
+    Some(format!(
+        "{DEDUP_PREFIX}read in this session ({label}, {bytes} bytes, {lines} lines): {detail} — reuse them or repeat once if you need them reprinted.]"
     ))
 }
 
@@ -230,7 +354,7 @@ fn target_label(tool_name: &str, args: &Value) -> String {
 }
 
 /// Iterate `(tool_name, parsed_args, result_text)` for completed tool results in `wire`, newest first.
-fn iter_wire_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a str)> {
+fn iter_all_wire_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a str)> {
     let mut out = Vec::new();
     let mut i = wire.len();
     while i > 0 {
@@ -253,14 +377,19 @@ fn iter_wire_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a str)
                 None
             }
         }) {
-            if matches!(call.name.as_str(), "read" | "read_many" | "outline") {
-                if let Ok(args) = serde_json::from_str::<Value>(&call.args_raw) {
-                    out.push((call.name.as_str(), args, text));
-                }
-            }
+            let args = serde_json::from_str::<Value>(&call.args_raw).unwrap_or(Value::Null);
+            out.push((call.name.as_str(), args, text));
         }
     }
     out
+}
+
+/// Iterate read/outline tool results in `wire`, newest first.
+fn iter_wire_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a str)> {
+    iter_all_wire_calls_rev(wire)
+        .into_iter()
+        .filter(|(name, _, _)| matches!(*name, "read" | "read_many" | "outline"))
+        .collect()
 }
 
 #[cfg(test)]
@@ -337,5 +466,55 @@ mod tests {
             WireMsg::tool_result("c1", tiny),
         ];
         assert!(dedup_whole(&wire, "read", &args, tiny, &[]).is_none());
+    }
+
+    #[test]
+    fn dedups_read_after_read_many_and_contained_large_subrange() {
+        let lines: Vec<String> = (1..=120)
+            .map(|i| format!("pub fn helper_{i:03}(x: usize) -> usize {{ x + {i} }}"))
+            .collect();
+        let full = lines.join("\n") + "\n";
+        let slice = lines[20..70].join("\n") + "\n\n[Showing lines 21-70 of 120. Use offset=71 to continue.]";
+        assert!(slice.len() >= MIN_DEDUP_BYTES);
+
+        let batch = format!("== src/helpers.rs ==\n{full}\n== src/other.rs ==\nfn other() {{}}\n");
+        let wire = vec![
+            WireMsg::user("inspect"),
+            assistant_call(
+                "c1",
+                "read_many",
+                &json!({"paths": ["src/helpers.rs", "src/other.rs"]}),
+            ),
+            WireMsg::tool_result("c1", batch),
+        ];
+
+        // 1. Standalone `read("src/helpers.rs")` after `read_many` deduplicates.
+        let stub_full = dedup_whole(&wire, "read", &json!({"path": "src/helpers.rs"}), &full, &[])
+            .expect("read after read_many should dedup");
+        assert!(stub_full.starts_with(DEDUP_PREFIX));
+
+        // 2. Large sub-range read of the same unchanged file deduplicates when no mutating tool ran.
+        let stub_slice = dedup_whole(
+            &wire,
+            "read",
+            &json!({"path": "src/helpers.rs", "offset": 21, "limit": 50}),
+            &slice,
+            &[],
+        )
+        .expect("contained large slice should dedup");
+        assert!(stub_slice.contains("contained verbatim"), "{stub_slice}");
+
+        // 3. After any mutating tool (`edit`), sub-range dedup does not fire (line numbers may have shifted).
+        let mut wire_after_edit = wire;
+        wire_after_edit.push(assistant_call("c2", "edit", &json!({"path": "src/helpers.rs"})));
+        wire_after_edit.push(WireMsg::tool_result("c2", "Edited src/helpers.rs"));
+        assert!(dedup_whole(
+            &wire_after_edit,
+            "read",
+            &json!({"path": "src/helpers.rs", "offset": 21, "limit": 50}),
+            &slice,
+            &[],
+        )
+        .is_none());
     }
 }

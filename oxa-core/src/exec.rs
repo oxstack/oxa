@@ -666,7 +666,7 @@ pub(crate) fn run_calls(
         }
         // Unchanged-read deduplication: when a large read/read_many/outline returns bytes
         // identical to a result still verbatim in the active wire, replace with a 1-line stub.
-        if ran && !output.is_error && output.images.is_empty() && st.hooks.is_empty() {
+        if ran && !output.is_error && output.images.is_empty() {
             let prior: Vec<(&str, &Value, &str)> =
                 dedup_batch.iter().map(|(n, a, t)| (*n, *a, t.as_str())).collect();
             if let Some(stub) = crate::read_cache::dedup_unchanged(st, &p.name, &p.args, &output.text, &prior)

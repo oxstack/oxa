@@ -45,7 +45,7 @@ The documentation is in [docs/](docs/README.md):
 | `oxc-gateway` | 1 | cloud provider routing, prompt-cache keys/TTL, accounting, and secret storage |
 | `oxc-local` | 1 | local GGUF engine supervision and native runtime admission |
 | `oxa-session` | 1 | session files (JSON Lines tree), transcript fold, tree operations |
-| `oxa-tools` | 1 | built-in tools (`read`, `read_many`, `outline`, `edit`, `edit_many`, `apply_patch`, `write`, `bash`, `grep`, `find`, `ls`, `ask`) and structured failure shaping |
+| `oxa-tools` | 1 | built-in tools (`read`, `read_many`, `outline`, `edit`, `edit_many`, `apply_patch`, `write`, `bash`, `verify`, `checkpoint`, `grep`, `find`, `ls`, `ask`) and structured failure shaping |
 | `oxa-sandbox` | 1 | `bubblewrap` (Linux) and `seatbelt` (macOS) sandboxes with per-session read-only spill mounts |
 | `oxa-perm` | 1 | permission modes, access policy, project trust |
 | `oxa-compact` | 1 | compaction, verified-state ledger, and branch-summary policy |
@@ -56,14 +56,14 @@ The documentation is in [docs/](docs/README.md):
 | `oxa-codemode` | 2 | codemode scripts, `tool_search` and `call_tool` |
 | `oxa-mcp` | 2 | MCP client: stdio and HTTP transports, OAuth |
 | `oxa-web` | 2 | the `web_search` tool (Brave Search) |
-| `oxa-core` | 3 | agent loop, Turn-0 repo profile, speculative reads & compaction, cloud adaptive thinking, session runtime |
+| `oxa-core` | 3 | agent loop, Turn-0 repo profile, wire-live read deduplication, speculative reads & compaction, cloud adaptive thinking, in-process parallel read-only subagents, session runtime |
 | `oxa-tui` | 4 | terminal UI library: components, editor, markdown, themes |
 | `oxa-interactive` | 5 | interactive mode: layouts, selectors, dialogs, slash commands |
 | `oxa-rpc` | 5 | print, JSON and RPC modes; Rust RPC client |
 | `oxa-export` | 5 | HTML export of sessions |
 | `oxa-work` | 5 | unattended git-worktree tasks and work-board runtime |
 | `oxa-orchestrator` | 5 | Linux process-control and follow journal primitives |
-| `oxa-host` | 6 | lean stdio runtime binary built into OX |
+| `oxa-host` | 6 | lean stdio runtime binary built into OX (with `outline`, `verify`, `checkpoint`, and zero-boot in-process parallel read-only `subagent`) |
 | `oxa-cli` | 6 | the standalone `oxa` binary |
 | `oxa-fake` | test | fake and scripted engines, invariant checks, test isolation |
 | `oxa-parity` | test | behaviour suite run against the built binary |

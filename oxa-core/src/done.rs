@@ -248,6 +248,15 @@ impl DoneState {
                 record_edited_paths(&mut self.edited_files, call, res);
             }
             match res.tool_name.as_str() {
+                "verify" => {
+                    let passed = !res.is_error && check_exited_successfully(&res.ui);
+                    if let Some(cmd) = res.ui.get("command").and_then(oxa_proto::Value::as_str) {
+                        self.last_check = Some((compact_cmd_label(cmd), passed));
+                    }
+                    if passed {
+                        self.proof.passed();
+                    }
+                }
                 "bash" => {
                     if let Ok(args) = serde_json::from_str::<oxa_proto::Value>(&call.args_raw) {
                         if crate::think::executed_check("bash", &args).is_some() {
@@ -383,6 +392,7 @@ fn needs_tree_check(calls: &[ToolCall]) -> bool {
 
 fn could_pass_check(calls: &[ToolCall]) -> bool {
     calls.iter().any(|call| match call.name.as_str() {
+        "verify" => true,
         "bash" => serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
             .is_ok_and(|args| crate::think::executed_check("bash", &args).is_some()),
         "apply_patch" | "edit_many" => has_check_arg(call),
@@ -1252,6 +1262,46 @@ mod tests {
                 .iter()
                 .any(|l| l.contains("cargo test -p oxa-core") && l.contains("(passed)")),
             "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn verify_tool_updates_proof_and_last_check() {
+        let mut state = DoneState::default();
+        state.proof.changed();
+        assert!(state.proof.unproven());
+
+        let call = ToolCall {
+            id: "v1".into(),
+            name: "verify".into(),
+            args_raw: r#"{"scope":"targeted"}"#.into(),
+        };
+        let mut failed = [CallResult {
+            msg: oxa_proto::WireMsg::tool_result("v1", "FAILED"),
+            tool_name: "verify".into(),
+            is_error: true,
+            ui: serde_json::json!({ "exit": 1, "command": "cargo test -p oxa-tools" }),
+            warn: false,
+        }];
+        state.note_results(std::slice::from_ref(&call), &mut failed);
+        assert!(state.proof.unproven());
+        assert_eq!(
+            state.last_check.as_ref().map(|(c, p)| (c.as_str(), *p)),
+            Some(("cargo test -p oxa-tools", false))
+        );
+
+        let mut passed = [CallResult {
+            msg: oxa_proto::WireMsg::tool_result("v1", "ok"),
+            tool_name: "verify".into(),
+            is_error: false,
+            ui: serde_json::json!({ "exit": 0, "command": "cargo test -p oxa-tools" }),
+            warn: false,
+        }];
+        state.note_results(&[call], &mut passed);
+        assert!(!state.proof.unproven());
+        assert_eq!(
+            state.last_check.as_ref().map(|(c, p)| (c.as_str(), *p)),
+            Some(("cargo test -p oxa-tools", true))
         );
     }
 }

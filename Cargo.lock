@@ -1272,6 +1272,7 @@ dependencies = [
  "oxa-config",
  "oxa-core",
  "oxa-engine",
+ "oxa-fake",
  "oxa-perm",
  "oxa-proto",
  "oxa-resources",

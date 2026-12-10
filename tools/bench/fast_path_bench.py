@@ -6,7 +6,9 @@ Measures against a local `oxa` / `oxa-host` / `oxa-fake` build with zero network
   2. Cold CLI startup latency (`oxa --version`, median of N runs)
   3. Cold `oxa -p` single-turn latency over loopback `oxa-fake`
   4. `outline` vs full `read_many` byte/token reduction on a multi-file Rust crate
-  5. Structured compiler/test failure shaper reduction on verbose `cargo test` failure output
+  5. Wire-live unchanged-read deduplication savings (1st read vs 2nd duplicate read)
+  6. Parallel `grep` & `find` turn speed across the full Oxa workspace
+  7. Cold `oxa-host` stdio runtime single-turn latency over loopback `oxa-fake`
 
 Usage:
   python3 tools/bench/fast_path_bench.py [--release] [--samples 10] [--json]
@@ -135,15 +137,129 @@ def run_oxa_json_turn(
                 proc.kill()
 
 
-def tool_result_bytes(records: list[dict], tool_name: str) -> int:
-    total = 0
+def tool_result_bytes_list(records: list[dict], tool_name: str) -> list[int]:
+    out: list[int] = []
     for rec in records:
         if rec.get("type") == "tool_execution_end" and rec.get("toolName") == tool_name:
+            total = 0
             result = rec.get("result", {})
             for item in result.get("content", []):
                 if isinstance(item, dict) and isinstance(item.get("text"), str):
                     total += len(item["text"].encode("utf-8"))
-    return total
+            out.append(total)
+    return out
+
+
+def tool_result_bytes(records: list[dict], tool_name: str) -> int:
+    return sum(tool_result_bytes_list(records, tool_name))
+
+
+def bench_read_dedup(oxa_bin: Path, fake_bin: Path) -> dict[str, object]:
+    target_file = "oxa-core/src/exec.rs"
+    script = [
+        {"tool_calls": [{"id": "r1", "name": "read", "args": json.dumps({"path": target_file, "limit": 200})}]},
+        {"tool_calls": [{"id": "r2", "name": "read", "args": json.dumps({"path": target_file, "limit": 200})}]},
+        {"text": "done"},
+    ]
+    ms, recs = run_oxa_json_turn(oxa_bin, fake_bin, REPO_ROOT, script, "read twice")
+    sizes = tool_result_bytes_list(recs, "read")
+    first = sizes[0] if len(sizes) > 0 else 0
+    second = sizes[1] if len(sizes) > 1 else 0
+    saved_pct = round((1.0 - (second / first)) * 100.0, 1) if first else 0.0
+    return {
+        "first_read_bytes": first,
+        "second_unchanged_read_bytes": second,
+        "dedup_savings_pct": saved_pct,
+        "turn_ms": round(ms, 2),
+    }
+
+
+def bench_parallel_grep_find(oxa_bin: Path, fake_bin: Path) -> dict[str, object]:
+    grep_script = [
+        {"tool_calls": [{"id": "g1", "name": "grep", "args": json.dumps({"pattern": "DoneState"})}]},
+        {"text": "done"},
+    ]
+    grep_ms, grep_recs = run_oxa_json_turn(oxa_bin, fake_bin, REPO_ROOT, grep_script, "grep workspace")
+    find_script = [
+        {"tool_calls": [{"id": "f1", "name": "find", "args": json.dumps({"pattern": "*.rs"})}]},
+        {"text": "done"},
+    ]
+    find_ms, find_recs = run_oxa_json_turn(oxa_bin, fake_bin, REPO_ROOT, find_script, "find workspace")
+    return {
+        "grep_turn_ms": round(grep_ms, 2),
+        "grep_bytes": tool_result_bytes(grep_recs, "grep"),
+        "find_turn_ms": round(find_ms, 2),
+        "find_bytes": tool_result_bytes(find_recs, "find"),
+    }
+
+
+def bench_oxa_host_turn(host_bin: Path, fake_bin: Path, samples: int) -> dict[str, float] | None:
+    if not host_bin.is_file():
+        return None
+    times_ms: list[float] = []
+    for _ in range(samples):
+        with tempfile.TemporaryDirectory(prefix="oxa-host-bench-") as tmp:
+            tmp_path = Path(tmp)
+            cwd = tmp_path / "work"
+            state = tmp_path / "state"
+            cwd.mkdir()
+            state.mkdir()
+            script_path = tmp_path / "script.jsonl"
+            script_path.write_text(json.dumps({"text": "ok"}) + "\n", encoding="utf-8")
+            proc, url = start_fake_server(fake_bin, script_path)
+            try:
+                launch = {
+                    "protocol": 1,
+                    "stateDir": str(state),
+                    "sessionId": "bench-host",
+                    "endpoint": f"{url}/v1",
+                    "model": "fake-model",
+                    "contextWindow": 65536,
+                    "maxOutput": 4096,
+                    "remote": True,
+                    "access": "read",
+                }
+                payload = json.dumps(launch) + "\n" + json.dumps({"type": "prompt", "id": "p1", "message": "ping"}) + "\n"
+                t0 = time.perf_counter()
+                host_proc = subprocess.Popen(
+                    [str(host_bin)],
+                    cwd=str(cwd),
+                    env={"PATH": os.environ.get("PATH", ""), "HOME": str(state)},
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+                assert host_proc.stdin is not None and host_proc.stdout is not None
+                host_proc.stdin.write(payload)
+                host_proc.stdin.flush()
+                for line in host_proc.stdout:
+                    line = line.strip()
+                    if line.startswith("{"):
+                        try:
+                            rec = json.loads(line)
+                            if rec.get("type") == "agent_end":
+                                break
+                        except json.JSONDecodeError:
+                            pass
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+                host_proc.stdin.close()
+                rc = host_proc.wait(timeout=5)
+                if rc != 0:
+                    err = host_proc.stderr.read() if host_proc.stderr else ""
+                    raise RuntimeError(f"oxa-host failed ({rc}): {err}")
+                times_ms.append(elapsed_ms)
+            finally:
+                proc.terminate()
+                try:
+                    proc.wait(timeout=3)
+                except subprocess.TimeoutExpired:
+                    proc.kill()
+    return {
+        "median_ms": round(statistics.median(times_ms), 2),
+        "min_ms": round(min(times_ms), 2),
+        "max_ms": round(max(times_ms), 2),
+    }
 
 
 def bench_single_turn(oxa_bin: Path, fake_bin: Path, samples: int) -> dict[str, float]:
@@ -220,7 +336,10 @@ def main() -> int:
         },
         "cold_version_ms": bench_version_latency(oxa_bin, args.samples),
         "cold_single_turn_ms": bench_single_turn(oxa_bin, fake_bin, args.samples),
+        "oxa_host_single_turn_ms": bench_oxa_host_turn(host_bin, fake_bin, args.samples),
         "outline_vs_read_many": bench_outline_vs_read(oxa_bin, fake_bin),
+        "unchanged_read_dedup": bench_read_dedup(oxa_bin, fake_bin),
+        "parallel_grep_find": bench_parallel_grep_find(oxa_bin, fake_bin),
     }
 
     if args.json:
@@ -230,12 +349,25 @@ def main() -> int:
         print(f"  Binary sizes:      oxa={results['binary_sizes_mb']['oxa']} MB, oxa-host={results['binary_sizes_mb']['oxa-host']} MB")
         print(f"  oxa --version:     median {results['cold_version_ms']['median_ms']} ms (min {results['cold_version_ms']['min_ms']} ms)")
         print(f"  oxa -p 1-turn:     median {results['cold_single_turn_ms']['median_ms']} ms (min {results['cold_single_turn_ms']['min_ms']} ms)")
+        if results["oxa_host_single_turn_ms"]:
+            hm = results["oxa_host_single_turn_ms"]
+            print(f"  oxa-host 1-turn:   median {hm['median_ms']} ms (min {hm['min_ms']} ms)")
         ov = results["outline_vs_read_many"]
         print(
             f"  outline ({ov['files']} files): {ov['outline_bytes']} B vs {ov['raw_source_bytes']} B raw "
             f"({ov['outline_vs_raw_reduction_pct']}% reduction, turn {ov['outline_turn_ms']} ms)"
         )
         print(f"  read_many ({ov['files']} files): {ov['read_many_bytes']} B (turn {ov['read_many_turn_ms']} ms)")
+        dd = results["unchanged_read_dedup"]
+        print(
+            f"  read dedup:        1st {dd['first_read_bytes']} B -> 2nd {dd['second_unchanged_read_bytes']} B "
+            f"({dd['dedup_savings_pct']}% saved)"
+        )
+        gf = results["parallel_grep_find"]
+        print(
+            f"  parallel search:   grep {gf['grep_turn_ms']} ms ({gf['grep_bytes']} B), "
+            f"find {gf['find_turn_ms']} ms ({gf['find_bytes']} B)"
+        )
     return 0
 
 
