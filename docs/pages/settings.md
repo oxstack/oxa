@@ -439,10 +439,9 @@ while their recorded USD reserves nothing. OpenCode controls whether a call fall
 back to its paid balance; if it reports a higher charge than expected, the
 ledger records the full amount and admission continues.
 
-The repository's automated Go pull-request review checks at most 200 GitHub comment pages (20,000
-comments) for the configured daily quota and prior same-diff receipts. If GitHub history exceeds
-that bound, review is deferred before a quota reservation or provider access; incomplete history
-never permits an additional review.
+The historical Go pull-request review workflow checks up to 200 GitHub comment pages (20,000
+comments) for the daily quota and previous reviews of the same diff. If GitHub history exceeds
+that bound, review is deferred before the workflow reserves quota or calls a provider.
 
 <!-- generated:other -->
 ### Other
