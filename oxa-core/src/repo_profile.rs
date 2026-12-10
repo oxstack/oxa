@@ -9,6 +9,9 @@ use std::path::Path;
 
 const MAX_MANIFEST_BYTES: u64 = 32 * 1024;
 const MAX_LAYOUT_ENTRIES: usize = 14;
+const MAX_SMALL_REPO_FILES: usize = 32;
+const MAX_SMALL_REPO_DEPTH: usize = 4;
+const MAX_FILES_LINE_BYTES: usize = 720;
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "target",
@@ -22,6 +25,17 @@ const SKIP_DIRS: &[&str] = &[
     ".next",
     ".nuxt",
     ".cache",
+    "vendor",
+];
+const SKIP_LOCKFILES: &[&str] = &[
+    "Cargo.lock",
+    "package-lock.json",
+    "pnpm-lock.yaml",
+    "yarn.lock",
+    "bun.lock",
+    "bun.lockb",
+    "uv.lock",
+    "poetry.lock",
 ];
 
 /// Return 0..=2 compact lines describing the workspace at `cwd`.
@@ -31,6 +45,10 @@ pub(crate) fn summarize(cwd: &Path) -> Vec<String> {
     let stacks = detect_stacks(cwd);
     if !stacks.is_empty() {
         lines.push(format!("Workspace: {}", stacks.join("; ")));
+    }
+    if let Some(files_line) = small_repo_files(cwd) {
+        lines.push(format!("Files: {files_line}"));
+        return lines;
     }
     let layout = top_level_layout(cwd);
     // Only include layout when there is a recognized manifest or at least 2 top-level entries.
@@ -219,6 +237,77 @@ fn top_level_layout(cwd: &Path) -> Vec<String> {
         out.push(format!("+{} more", total - MAX_LAYOUT_ENTRIES));
     }
     out
+}
+
+/// For small repositories (`<= MAX_SMALL_REPO_FILES` non-ignored files within `MAX_SMALL_REPO_DEPTH`
+/// and containing at least one nested file), return a sorted comma-separated relative path list so
+/// the model knows the complete file map on Turn 0 without spending a discovery tool call.
+/// Aborts immediately once the file or depth budget is exceeded, keeping large repos <1ms.
+fn small_repo_files(cwd: &Path) -> Option<String> {
+    let mut files = Vec::new();
+    if !collect_small_files(cwd, "", 0, &mut files) {
+        return None;
+    }
+    if files.is_empty() || !files.iter().any(|p| p.contains('/')) {
+        return None;
+    }
+    files.sort();
+    let joined = files.join(", ");
+    if joined.len() > MAX_FILES_LINE_BYTES {
+        return None;
+    }
+    Some(joined)
+}
+
+fn collect_small_files(dir: &Path, prefix: &str, depth: usize, out: &mut Vec<String>) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in rd.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('.') {
+            continue;
+        }
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if ft.is_symlink() {
+            continue;
+        }
+        if ft.is_dir() {
+            if SKIP_DIRS.contains(&name_str) {
+                continue;
+            }
+            if depth >= MAX_SMALL_REPO_DEPTH {
+                return false;
+            }
+            let next_prefix = if prefix.is_empty() {
+                name_str.to_string()
+            } else {
+                format!("{prefix}/{name_str}")
+            };
+            if !collect_small_files(&entry.path(), &next_prefix, depth + 1, out) {
+                return false;
+            }
+        } else if ft.is_file() {
+            if SKIP_LOCKFILES.contains(&name_str) {
+                continue;
+            }
+            if out.len() >= MAX_SMALL_REPO_FILES {
+                return false;
+            }
+            let rel = if prefix.is_empty() {
+                name_str.to_string()
+            } else {
+                format!("{prefix}/{name_str}")
+            };
+            out.push(rel);
+        }
+    }
+    true
 }
 
 /// Suggest the fastest targeted verification command for a set of modified workspace paths
@@ -445,5 +534,35 @@ mod tests {
 
         let cmd = suggest_targeted_check(&cwd, &["crate-a/src/lib.rs".to_string()]).unwrap();
         assert_eq!(cmd, "cargo test -p crate-a");
+    }
+
+    #[test]
+    fn small_repo_emits_compact_files_map_and_large_repo_falls_back_to_layout() {
+        let env = oxa_fake::TestEnv::new();
+        let cwd = env.work();
+        fs::write(cwd.join("Cargo.toml"), "[package]\nname = \"mini\"\n").unwrap();
+        fs::write(cwd.join("Cargo.lock"), "# lock\n").unwrap();
+        fs::write(cwd.join(".env"), "SECRET=1\n").unwrap();
+        fs::create_dir_all(cwd.join("src/ledger")).unwrap();
+        fs::create_dir_all(cwd.join("tests")).unwrap();
+        fs::write(cwd.join("src/lib.rs"), "").unwrap();
+        fs::write(cwd.join("src/ledger/pricing.rs"), "").unwrap();
+        fs::write(cwd.join("tests/ledger_tests.rs"), "").unwrap();
+
+        let lines = summarize(&cwd);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[1].starts_with("Files: "), "{}", lines[1]);
+        assert!(lines[1].contains("src/ledger/pricing.rs"), "{}", lines[1]);
+        assert!(lines[1].contains("tests/ledger_tests.rs"), "{}", lines[1]);
+        assert!(!lines[1].contains("Cargo.lock"), "{}", lines[1]);
+        assert!(!lines[1].contains(".env"), "{}", lines[1]);
+
+        // Pushing past MAX_SMALL_REPO_FILES falls back cleanly to top-level Layout.
+        for i in 0..35 {
+            fs::write(cwd.join(format!("src/f{i}.rs")), "").unwrap();
+        }
+        let large_lines = summarize(&cwd);
+        assert_eq!(large_lines.len(), 2, "{large_lines:?}");
+        assert!(large_lines[1].starts_with("Layout: "), "{}", large_lines[1]);
     }
 }
