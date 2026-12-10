@@ -399,18 +399,43 @@ impl Session {
         sink: &mut dyn EventSink,
         ui: &mut dyn Ui,
     ) -> Result<(), OxaError> {
+        self.prompt_turn(text, parts, false, sink, ui)
+    }
+
+    /// Run an operator message through the normal turn lifecycle without expanding
+    /// application commands or templates.
+    pub fn prompt_literal_turn(
+        &mut self,
+        text: String,
+        parts: Vec<Part>,
+        sink: &mut dyn EventSink,
+        ui: &mut dyn Ui,
+    ) -> Result<(), OxaError> {
+        self.prompt_turn(text, parts, true, sink, ui)
+    }
+
+    fn prompt_turn(
+        &mut self,
+        text: String,
+        parts: Vec<Part>,
+        literal: bool,
+        sink: &mut dyn EventSink,
+        ui: &mut dyn Ui,
+    ) -> Result<(), OxaError> {
         // Answers the broker gave without any pump (yolo) are recorded at the start of every turn.
         crate::host::drain_owner_confirm_records(&mut self.st, sink);
         // pi (agent-session.ts `prompt`): a line naming an extension command runs that command
         // instead of a prompt; no run starts unless the command triggers one.
-        if let Expanded::Hook { name, args } = crate::expand_input(&self.st, &text) {
-            return self.run_command(&name, &args, sink, ui);
+        if !literal {
+            if let Expanded::Hook { name, args } = crate::expand_input(&self.st, &text) {
+                return self.run_command(&name, &args, sink, ui);
+            }
         }
         if self.st.goal.is_some() {
             crate::open_epoch(&mut self.st, "goal", false, sink)?;
         }
         let guard = self.begin_run()?;
-        let result = oxa_proto::panic::contain(|| self.run_prompt(text, parts, sink, ui))
+        let result = oxa_proto::panic::contain(|| self.run_prompt(text, parts, literal, sink, ui))
             .unwrap_or_else(|error| Err(recover_from_panic(&mut self.st, &error, sink)));
         let mut aborted = matches!(result, Ok(Some(RunEnd::Aborted)));
         // E-INT 1: the run is over; the session-shape actions hooks asked for are applied now,
@@ -1244,16 +1269,20 @@ impl Session {
         &mut self,
         text: String,
         parts: Vec<Part>,
+        literal: bool,
         sink: &mut dyn EventSink,
         ui: &mut dyn Ui,
     ) -> Result<Option<RunEnd>, OxaError> {
         let st = &mut self.st;
+        if literal && st.shared.cancel.is_cancelled() {
+            return Ok(Some(RunEnd::Aborted));
+        }
         // E-INT 1: what hook sets asked for while the session was idle is applied first. The
         // `NextTurn` messages held at this point belong to this prompt; one queued while this
         // prompt runs (also by its own `input` hook) waits for the next prompt.
         serve_host(st, false, sink, ui);
         let next_turn = std::mem::take(&mut st.next_turn);
-        let mut text = prompt_text(st, text)?;
+        let mut text = if literal { text } else { prompt_text(st, text)? };
 
         match first_reply(
             st,

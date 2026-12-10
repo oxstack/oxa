@@ -27,6 +27,7 @@ pub fn handle(cx: &mut RpcCx, cmd: &RpcCommand) -> Handled {
         "new_session" => new_session(cx),
         "get_state" => Ok(session_state(&cx.session)),
         "get_messages" => Ok(json!({"messages": messages(cx)})),
+        "get_history" => history(cx, cmd),
         "set_model" => set_model(cx, cmd),
         "cycle_model" => cycle_model(cx),
         "get_available_models" => Ok(json!({"models": models(cx)})),
@@ -130,7 +131,8 @@ fn run_prompt(cx: &mut RpcCx, cmd: &RpcCommand) -> Result<Value, OxaError> {
     let mut sink = OutSink(cx.out.clone());
     let mut ui = rpc_ui(cx);
     if literal_prompt(cmd) {
-        cx.session.prompt_literal(text, &mut sink, &mut ui)?;
+        cx.session
+            .prompt_literal_turn(text, Vec::new(), &mut sink, &mut ui)?;
         return Ok(Value::Null);
     }
     let command = match oxa_core::expand_input(cx.session.inner(), &text) {
@@ -174,20 +176,74 @@ fn new_session(cx: &mut RpcCx) -> Result<Value, OxaError> {
 fn messages(cx: &RpcCx) -> Vec<Value> {
     let st = cx.session.inner();
     let branch = st.tree.branch(st.tree.leaf());
-    let mut tool_names: HashMap<String, String> = HashMap::new();
+    message_records(branch, &st.model, false, None)
+}
+
+fn history(cx: &RpcCx, cmd: &RpcCommand) -> Result<Value, OxaError> {
+    let limit = match cmd.body.get("limit") {
+        None => 50,
+        Some(limit) => limit
+            .as_u64()
+            .filter(|n| (1..=100).contains(n))
+            .ok_or_else(|| OxaError::new(codes::INVALID, "history limit must be between 1 and 100"))?
+            as usize,
+    };
+    let st = cx.session.inner();
+    let tree = &st.tree;
+    let start = match cmd.body.get("before") {
+        None => Some(tree.leaf()),
+        Some(before) => {
+            let before = before
+                .as_str()
+                .and_then(|id| tree.get(id))
+                .ok_or_else(|| OxaError::new(codes::NOT_FOUND, "history cursor is no longer available"))?;
+            before.parent.as_deref()
+        }
+    };
+    let entries = start.into_iter().flat_map(|id| tree.branch_from(id));
+    let mut messages = entries.filter(|entry| matches!(entry.body, EntryBody::Msg { .. }));
+    let page: Vec<_> = messages.by_ref().take(limit).collect();
+    let mut older = messages.peekable();
+    let next = older.peek().and(page.last()).map(|entry| &entry.id);
+    // If the cursor splits a tool batch, recover the call names from its assistant message.
+    let preceding_calls = match page.last().map(|entry| &entry.body) {
+        Some(EntryBody::Msg { wire, .. }) if wire.role == Role::Tool => older
+            .filter_map(|entry| match &entry.body {
+                EntryBody::Msg { wire, .. } => Some(wire),
+                _ => None,
+            })
+            .find(|wire| wire.role != Role::Tool)
+            .filter(|wire| wire.role == Role::Assistant),
+        _ => None,
+    };
+    let records = message_records(page.into_iter().rev(), &st.model, true, preceding_calls);
+    Ok(json!({"messages": records, "nextBefore": next}))
+}
+
+fn message_records<'a>(
+    entries: impl IntoIterator<Item = &'a oxa_proto::Entry>,
+    model: &str,
+    include_id: bool,
+    preceding_calls: Option<&oxa_proto::WireMsg>,
+) -> Vec<Value> {
+    let mut tool_names: HashMap<&str, &str> = preceding_calls
+        .into_iter()
+        .flat_map(|wire| &wire.tool_calls)
+        .map(|call| (call.id.as_str(), call.name.as_str()))
+        .collect();
     let mut out = Vec::new();
-    for e in branch {
-        let EntryBody::Msg { wire, .. } = &e.body else {
+    for e in entries {
+        let EntryBody::Msg { wire, tool, .. } = &e.body else {
             continue;
         };
         for c in &wire.tool_calls {
-            tool_names.insert(c.id.clone(), c.name.clone());
+            tool_names.insert(c.id.as_str(), c.name.as_str());
         }
         let tool_name = wire
             .tool_call_id
-            .as_ref()
+            .as_deref()
             .and_then(|id| tool_names.get(id))
-            .cloned();
+            .map(|name| (*name).to_owned());
         let assistant = wire.role == Role::Assistant;
         let m = EventMessage {
             msg: wire.clone(),
@@ -200,12 +256,16 @@ fn messages(cx: &RpcCx) -> Vec<Value> {
                 }
             }),
             usage: None,
-            model: assistant.then(|| st.model.clone()),
+            model: assistant.then(|| model.to_owned()),
             tool_name,
-            is_error: false,
+            is_error: include_id && tool.as_ref().is_some_and(|meta| meta.is_error),
             error_message: None,
         };
-        out.push(message_to_json(&m));
+        let mut record = message_to_json(&m);
+        if include_id {
+            record["entryId"] = json!(e.id);
+        }
+        out.push(record);
     }
     out
 }

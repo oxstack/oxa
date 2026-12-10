@@ -399,7 +399,13 @@ impl Front {
 }
 
 /// What the reader needs after a job: the `get_state` data and the command names.
-fn publish(cx: &RpcCx) -> Published {
+fn publish(cx: &RpcCx, hosted: bool) -> Published {
+    if hosted {
+        return Published {
+            state: session_state(&cx.session),
+            commands: HashSet::new(),
+        };
+    }
     // Every name a `/name` prompt runs as a command: extension commands and the built-ins
     // (`oxa_core::run_builtin`), as `expand_input` resolves them now.
     let st = cx.session.inner();
@@ -435,6 +441,7 @@ fn session_loop(
     tx: Sender<Job>,
     wake_pending: Arc<AtomicBool>,
     control_lane: bool,
+    hosted: bool,
     #[cfg(target_os = "linux")] steering_authority: Arc<oxa_core::goal::SteeringAuthority>,
 ) -> RunOutcome {
     let mut outcome = RunOutcome::NothingToDo;
@@ -442,7 +449,7 @@ fn session_loop(
     let mut inbox_session = None;
     loop {
         let session = &cx.session.inner().sref;
-        if inbox_session.as_ref() != Some(session) || inbox.is_none() {
+        if !hosted && (inbox_session.as_ref() != Some(session) || inbox.is_none()) {
             drop(inbox.take());
             inbox_session = Some(session.clone());
             let id = session.id.clone();
@@ -572,6 +579,11 @@ fn session_loop(
                     break;
                 }
             }
+        } else if hosted {
+            match rx.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
         } else {
             match rx.recv_timeout(RPC_IDLE_TICK) {
                 Ok(job) => job,
@@ -612,7 +624,7 @@ fn session_loop(
                 let mut sink = cmd_run::OutSink(cx.out.clone());
                 let receipt = oxa_proto::panic::contain(|| control.apply(&mut cx.session, &mut sink))
                     .unwrap_or_else(|_| json!({"id": id, "error": codes::INTERNAL}));
-                *lock(&cache) = publish(&cx);
+                *lock(&cache) = publish(&cx, hosted);
                 {
                     let mut gate = lock(&gate);
                     gate.control_pending = false;
@@ -726,7 +738,7 @@ fn session_loop(
             (_, false) => None,
         };
         // State first, claims next, records last: see the ordering note at the top.
-        let published = publish(&cx);
+        let published = publish(&cx, hosted);
         *lock(&cache) = published;
         let mut g = lock(&gate);
         g.pending -= 1;
@@ -803,6 +815,7 @@ fn read_commands(mut input: Box<dyn BufRead + Send>, front: &Front, hosted: bool
                         "prompt" => cmd.body["literal"] = Value::Bool(true),
                         "get_state"
                         | "get_messages"
+                        | "get_history"
                         | "get_session_stats"
                         | "compact"
                         | "steer"
@@ -924,7 +937,7 @@ fn serve_inner(
         ui: router.clone(),
         dirs,
     };
-    let cache = Arc::new(Mutex::new(publish(&cx)));
+    let cache = Arc::new(Mutex::new(publish(&cx, hosted)));
     // The wake the session thread and the supervisory loop share. The session's attention
     // waker (see `Handle::set_attention_waker`) sends one `Job::Wake` per pending wake, so the
     // session thread's wait ends at once when a wrap-up or an interruption is requested, and
@@ -954,22 +967,28 @@ fn serve_inner(
         thread::Builder::new()
             .name("oxa-rpc-session".to_string())
             .spawn(move || {
-                let outcome = session_loop(
-                    cx,
-                    rx,
-                    cache,
-                    gate,
-                    bash_flag,
-                    tx,
-                    wake_pending,
-                    control_lane,
-                    #[cfg(target_os = "linux")]
-                    steering_authority,
-                );
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    session_loop(
+                        cx,
+                        rx,
+                        cache,
+                        gate,
+                        bash_flag,
+                        tx,
+                        wake_pending,
+                        control_lane,
+                        hosted,
+                        #[cfg(target_os = "linux")]
+                        steering_authority,
+                    )
+                }));
                 let (lock, wake) = &*done;
                 *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
                 wake.notify_all();
-                outcome
+                match outcome {
+                    Ok(outcome) => outcome,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
             })
             .map_err(|e| OxaError::io("cannot start the session thread", &e))?
     };
@@ -992,16 +1011,16 @@ fn serve_inner(
         .name("oxa-rpc-input".to_string())
         .spawn(move || {
             read_commands(input, &front, hosted);
-            if hosted {
-                // A closed owner pipe also tears down an active provider or tool request.
-                front.handle.abort();
-            }
-            input_router.close();
             {
                 let mut gate = lock(&front.gate);
                 gate.closed = true;
+                if hosted && gate.pending != 0 {
+                    // Interrupt is sticky across a queued prompt acquiring its core claim.
+                    front.handle.interrupt();
+                }
                 let _ = front.tx.send(Job::Shutdown);
             }
+            input_router.close();
             drop(front);
         }) {
         Ok(reader) => reader,
@@ -1022,10 +1041,14 @@ fn serve_inner(
         if control.wrap_up_requested() || control.interrupted() {
             router.close();
         }
-        finished = done_wake
-            .wait_timeout(finished, RPC_IDLE_TICK)
-            .unwrap_or_else(|p| p.into_inner())
-            .0;
+        finished = if hosted {
+            done_wake.wait(finished).unwrap_or_else(|p| p.into_inner())
+        } else {
+            done_wake
+                .wait_timeout(finished, RPC_IDLE_TICK)
+                .unwrap_or_else(|p| p.into_inner())
+                .0
+        };
     }
     drop(finished);
     router.close();

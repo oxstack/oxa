@@ -50,6 +50,13 @@ enum ChatDialect {
     Oxe,
     ControllerRemote,
     Standard,
+    Managed { reasoning: bool },
+}
+
+impl ChatDialect {
+    fn chat_completions(self) -> bool {
+        matches!(self, Self::Standard | Self::Managed { .. })
+    }
 }
 
 /// Build the body for an OXE model or for a cloud model behind the OX controller.
@@ -70,7 +77,7 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
     out.push(b'}');
     for m in r.messages {
         out.push(b',');
-        if dialect == ChatDialect::Standard {
+        if dialect.chat_completions() {
             m.write_chat_completions_json(out);
         } else {
             m.write_json(out);
@@ -83,26 +90,29 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
         out.extend_from_slice(r.prefix.tools_json.as_bytes());
     }
     out.extend_from_slice(b",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
-    match &r.sampling {
-        None if dialect == ChatDialect::Standard => {}
-        None => out.extend_from_slice(b",\"temperature\":0"),
-        Some(s) if dialect == ChatDialect::Standard => {
-            out.extend_from_slice(
-                format!(",\"temperature\":{},\"top_p\":{}", s.temperature, s.top_p).as_bytes(),
-            );
-        }
-        Some(s) => {
-            let mut keys = format!(
-                ",\"temperature\":{},\"top_p\":{},\"top_k\":{},\"min_p\":{},\"presence_penalty\":{}",
-                s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty
-            );
-            if let Some(seed) = s.seed {
-                keys.push_str(&format!(",\"seed\":{seed}"));
+    let managed_reasoning = dialect == (ChatDialect::Managed { reasoning: true });
+    if !managed_reasoning {
+        match &r.sampling {
+            None if dialect.chat_completions() => {}
+            None => out.extend_from_slice(b",\"temperature\":0"),
+            Some(s) if dialect.chat_completions() => {
+                out.extend_from_slice(
+                    format!(",\"temperature\":{},\"top_p\":{}", s.temperature, s.top_p).as_bytes(),
+                );
             }
-            out.extend_from_slice(keys.as_bytes());
+            Some(s) => {
+                let mut keys = format!(
+                    ",\"temperature\":{},\"top_p\":{},\"top_k\":{},\"min_p\":{},\"presence_penalty\":{}",
+                    s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty
+                );
+                if let Some(seed) = s.seed {
+                    keys.push_str(&format!(",\"seed\":{seed}"));
+                }
+                out.extend_from_slice(keys.as_bytes());
+            }
         }
     }
-    if dialect != ChatDialect::Oxe {
+    if matches!(dialect, ChatDialect::Standard | ChatDialect::ControllerRemote) {
         if let Some(schema) = r.output_schema {
             out.extend_from_slice(b",\"response_format\":");
             let format = serde_json::json!({"type":"json_schema", "json_schema":{
@@ -111,13 +121,21 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
             out.extend_from_slice(format.to_string().as_bytes());
         }
     }
-    if dialect == ChatDialect::Standard {
-        out.extend_from_slice(if use_max_completion_tokens {
+    if dialect.chat_completions() {
+        out.extend_from_slice(if dialect == ChatDialect::Standard && use_max_completion_tokens {
             b",\"max_completion_tokens\":"
         } else {
             b",\"max_tokens\":"
         });
         out.extend_from_slice(r.max_tokens.to_string().as_bytes());
+        if managed_reasoning {
+            let level = match r.effective_level() {
+                ThinkingLevel::Off => "none",
+                level => level.as_str(),
+            };
+            out.extend_from_slice(b",\"reasoning_effort\":");
+            write_json_str(level, out);
+        }
         out.push(b'}');
         return;
     }
@@ -762,7 +780,11 @@ impl Engine for HttpEngine {
         on: &mut dyn FnMut(StreamEvent),
     ) -> Result<AssistantTurn, OxaError> {
         self.check_managed_model(Some(r.model))?;
-        let dialect = if self.standard.load(Ordering::Relaxed) {
+        let dialect = if let Some(model) = &self.managed_model {
+            ChatDialect::Managed {
+                reasoning: model.thinking == Some(true),
+            }
+        } else if self.standard.load(Ordering::Relaxed) {
             ChatDialect::Standard
         } else if self.is_remote(r.model) {
             ChatDialect::ControllerRemote
@@ -787,7 +809,9 @@ impl Engine for HttpEngine {
         let mut headers = match dialect {
             ChatDialect::Oxe => build_headers(&hints),
             ChatDialect::ControllerRemote => remote_headers(&hints),
-            ChatDialect::Standard => vec![("Idempotency-Key", key.clone())],
+            ChatDialect::Standard | ChatDialect::Managed { .. } => {
+                vec![("Idempotency-Key", key.clone())]
+            }
         };
         if let Some(k) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
             headers.push(("Authorization", format!("Bearer {k}")));

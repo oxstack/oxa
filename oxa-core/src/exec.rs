@@ -481,8 +481,8 @@ pub(crate) fn run_calls(
         prepared.push(p);
     }
 
-    // Phase 2: run. Consecutive parallel-safe reads share a thread scope; everything else runs
-    // alone, so writes and exec calls are serial.
+    // Phase 2: bound scoped threads for parallel-safe reads.
+    const MAX_PARALLEL_READS: usize = 8;
     let n = prepared.len();
     let mut outputs: Vec<Option<(ToolOutput, Duration)>> = (0..n).map(|_| None).collect();
     // F1: results shaped ahead for the tool-result prefill (reused in phase 3 when unchanged).
@@ -500,7 +500,7 @@ pub(crate) fn run_calls(
             ));
         }
         let mut j = i;
-        while j < n && prepared[j].parallel_read() {
+        while j < n && j - i < MAX_PARALLEL_READS && prepared[j].parallel_read() {
             j += 1;
         }
         if j - i > 1 {

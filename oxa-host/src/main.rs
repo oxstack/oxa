@@ -39,6 +39,7 @@ struct Launch {
     images: bool,
     #[serde(default)]
     reasoning: bool,
+    reasoning_effort: Option<String>,
     access: Access,
 }
 
@@ -104,6 +105,7 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
         return Err(invalid("unsupported host protocol version"));
     }
     if config.session_id.is_empty()
+        || config.session_id.len() > 128
         || !config
             .session_id
             .bytes()
@@ -138,7 +140,10 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
     })?;
     let cwd = std::env::current_dir().map_err(|e| OxaError::io("cannot open the project directory", &e))?;
     let env = Env::from_process();
-    let mut dirs = dirs_from_env(&env, Some(&config.state_dir.join("sessions")))?;
+    // Each managed ID has its own store. The shared state directory continues to
+    // hold the profile and resources, while create and reopen only scan one thread.
+    let session_dir = config.state_dir.join("sessions").join(&config.session_id);
+    let mut dirs = dirs_from_env(&env, Some(&session_dir))?;
     dirs.agent_dir = config.state_dir;
     dirs.tmp_dir = dirs.agent_dir.join("tmp");
     let store = Arc::new(FsStore::new(dirs.sessions_dir.clone()));
@@ -167,6 +172,21 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
         Access::Read => (Mode::Plan, "read"),
         Access::Workspace => (Mode::Workspace, "workspace"),
         Access::Yolo => (Mode::Workspace, "yolo"),
+    };
+    let thinking = if config.reasoning {
+        config
+            .reasoning_effort
+            .as_deref()
+            .map(|effort| {
+                if effort == "none" {
+                    Ok(ThinkingLevel::Off)
+                } else {
+                    ThinkingLevel::parse(effort).ok_or_else(|| invalid("invalid managed reasoning effort"))
+                }
+            })
+            .transpose()?
+    } else {
+        Some(ThinkingLevel::Off)
     };
     let autonomy = if config.access == Access::Yolo {
         Autonomy::Yolo
@@ -219,7 +239,7 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
             selection,
             resources,
             model: Some(config.model),
-            thinking: (!config.reasoning).then_some(ThinkingLevel::Off),
+            thinking,
             mode: Some(mode),
             session_id: Some(config.session_id),
             jobs,
