@@ -249,6 +249,7 @@ fn launch(
             ..Default::default()
         },
         jobs.clone(),
+        bash,
     );
     let mut selection = ToolSelection::default();
     if config.access == Access::Read {

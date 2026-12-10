@@ -92,10 +92,12 @@ pub fn builtin_tools_with_shell_and_jobs(shell: ShellConfig, jobs: Arc<JobRegist
 }
 
 /// The preferred file and shell tools for a host-managed coding session.
-pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>) -> Vec<Arc<dyn Tool>> {
-    let mut tools = builtin_tools_with_shell_and_jobs(shell, jobs);
+pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available: bool) -> Vec<Arc<dyn Tool>> {
+    let mut tools = builtin_tools();
+    let bash = Arc::new(BashTool::with_shell_and_jobs(shell, jobs));
+    tools[1] = bash.clone();
     tools.push(Arc::new(read::ReadManyTool::new()));
-    tools.push(Arc::new(edit::EditManyTool::new()));
+    tools.push(Arc::new(edit::EditManyTool::new(shell_available.then_some(bash))));
     tools
 }
 

@@ -6,6 +6,7 @@ use oxa_proto::{tool_errors, Access, Tool, ToolCtx, ToolOutput, ToolSpec, Value}
 use serde_json::json;
 use std::fs::OpenOptions;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::Arc;
 
 /// Fixed for `path` missing or not a string (not in the frozen text table; see notes).
 const INVALID_PATH: &str = "Edit tool input is invalid. path must be a string.";
@@ -270,11 +271,40 @@ impl PreparedEdit {
     }
 }
 
-pub(crate) struct EditManyTool(ToolSpec);
+pub(crate) struct EditManyTool {
+    spec: ToolSpec,
+    verifier: Option<Arc<crate::BashTool>>,
+}
 
 impl EditManyTool {
-    pub(crate) fn new() -> Self {
-        Self(crate::spec_of(&descriptions::EDIT_MANY))
+    pub(crate) fn new(verifier: Option<Arc<crate::BashTool>>) -> Self {
+        let mut spec = crate::spec_of(&descriptions::EDIT_MANY);
+        if verifier.is_some() {
+            let mut schema: Value = serde_json::from_str(&spec.schema_json).expect("built-in tool schema");
+            schema["properties"]["check"] = json!({
+                "type":"string", "description":"One shell command to verify the edits after every file is saved."
+            });
+            spec.schema_json = schema.to_string();
+            spec.description.push_str(
+                " Use check to run the relevant project test after the edits. A failed check leaves the saved edits in place.",
+            );
+        }
+        Self { spec, verifier }
+    }
+
+    fn check(&self, args: &Value) -> Result<Option<(&crate::BashTool, Value)>, String> {
+        let Some(check) = args.get("check") else {
+            return Ok(None);
+        };
+        let command = check
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or("check must be a nonempty shell command")?;
+        let verifier = self
+            .verifier
+            .as_deref()
+            .ok_or("a Workspace shell is required to run check")?;
+        Ok(Some((verifier, json!({"command":command}))))
     }
 
     fn prepare(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<PreparedEdit>, String> {
@@ -303,20 +333,28 @@ impl EditManyTool {
 
 impl Tool for EditManyTool {
     fn spec(&self) -> &ToolSpec {
-        &self.0
+        &self.spec
     }
 
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
-        crate::file_batch(args, "files")?
+        let mut accesses = crate::file_batch(args, "files")?
             .iter()
             .map(|file| {
                 let (path, _) = parse_args(file)?;
                 Ok(Access::Write(crate::resolve_tool_path(cx, &path)))
             })
-            .collect()
+            .collect::<Result<Vec<_>, String>>()?;
+        if let Some((verifier, check)) = self.check(args)? {
+            accesses.extend(verifier.access(&check, cx)?);
+        }
+        Ok(accesses)
     }
 
-    fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
+    fn run(&self, args: &Value, cx: &ToolCtx, live: &mut dyn FnMut(&str)) -> ToolOutput {
+        let check = match self.check(args) {
+            Ok(check) => check,
+            Err(error) => return ToolOutput::error(error),
+        };
         let prepared = match self.prepare(args, cx) {
             Ok(prepared) => prepared,
             Err(error) => return ToolOutput::error(format!("No files changed. {error}")),
@@ -343,17 +381,28 @@ impl Tool for EditManyTool {
             }
         }
         let mut text = saved.join("\n");
-        let is_error = failure.is_some();
+        let mut is_error = failure.is_some();
+        let mut ui = json!({"files": details});
         if let Some(error) = failure {
             if !text.is_empty() {
                 text.push('\n');
             }
             text.push_str(&error);
+        } else if let Some((verifier, check)) = check {
+            let verified = verifier.run(&check, cx, live);
+            is_error = verified.is_error;
+            text.push_str(if is_error {
+                "\nVerification failed. The edits were saved.\n"
+            } else {
+                "\nVerification passed.\n"
+            });
+            text.push_str(&verified.text);
+            ui["check"] = verified.ui;
         }
         ToolOutput {
             text,
             is_error,
-            ui: json!({"files": details}),
+            ui,
             images: Vec::new(),
         }
     }
