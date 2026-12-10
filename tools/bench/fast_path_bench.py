@@ -238,7 +238,7 @@ def bench_oxa_host_turn(host_bin: Path, fake_bin: Path, samples: int) -> dict[st
                     if line.startswith("{"):
                         try:
                             rec = json.loads(line)
-                            if rec.get("type") == "agent_end":
+                            if rec.get("type") == "agent_settled":
                                 break
                         except json.JSONDecodeError:
                             pass

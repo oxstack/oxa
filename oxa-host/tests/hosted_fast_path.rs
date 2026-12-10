@@ -83,7 +83,7 @@ fn run_hosted(
         }
         let val: Value = serde_json::from_str(&line)
             .unwrap_or_else(|e| panic!("invalid JSON from oxa-host ({e}): {line}"));
-        let done = val.get("type").and_then(Value::as_str) == Some("agent_end");
+        let done = val.get("type").and_then(Value::as_str) == Some("agent_settled");
         records.push(val);
         if done {
             break;

@@ -16,7 +16,7 @@ use oxa_resources::Resources;
 use oxa_session::MemStore;
 use serde_json::json;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -145,19 +145,25 @@ impl InprocSubagentTool {
         .map_err(|e| format!("failed to open subagent session: {}", e.message))?;
 
         let handle = child.handle();
-        let done = Arc::new(AtomicBool::new(false));
+        let done = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
         let done_watch = done.clone();
         let parent_cancel = cx.cancel.clone();
 
-        // Recursive cancellation: abort child immediately if parent cancels.
+        // Recursive cancellation: abort child immediately if parent cancels, and wake the
+        // watcher instantly via Condvar when the child finishes (zero 20ms exit stall).
         let result = std::thread::scope(|scope| {
             let _watcher = scope.spawn(move || {
-                while !done_watch.load(Ordering::Acquire) {
+                let (lock, wake) = &*done_watch;
+                let mut finished = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while !*finished {
                     if parent_cancel.is_cancelled() {
                         handle.abort();
                         break;
                     }
-                    std::thread::sleep(Duration::from_millis(20));
+                    finished = wake
+                        .wait_timeout(finished, Duration::from_millis(20))
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0;
                 }
             });
             let mut sink = VecSink::default();
@@ -166,7 +172,9 @@ impl InprocSubagentTool {
                 "You are a focused read-only research subagent. Use outline, read_many, grep, and find to gather exact facts, cite file paths and line numbers, and return a concise answer.\n\nTask: {task}"
             );
             let res = child.prompt(prompt, Vec::new(), &mut sink, &mut ui);
-            done.store(true, Ordering::Release);
+            let (lock, wake) = &*done;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            wake.notify_all();
             res
         });
 

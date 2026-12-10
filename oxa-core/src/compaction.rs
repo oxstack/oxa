@@ -1521,6 +1521,7 @@ const SPECULATIVE_SUMMARY_AFTER: std::time::Duration = std::time::Duration::from
 /// Background handle for a speculative compaction summary started while a slow solo tool runs.
 pub(crate) struct SpeculativeSummary {
     cancel: oxa_proto::CancelToken,
+    wake: std::sync::Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     done: std::sync::Arc<std::sync::atomic::AtomicBool>,
     sent: std::sync::Arc<std::sync::atomic::AtomicBool>,
     remote: bool,
@@ -1534,6 +1535,9 @@ pub(crate) struct SpeculativeSummary {
 impl Drop for SpeculativeSummary {
     fn drop(&mut self) {
         self.cancel.cancel();
+        let (lock, cv) = &*self.wake;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+        cv.notify_all();
     }
 }
 
@@ -1612,9 +1616,11 @@ pub(crate) fn start_speculative_summary(st: &mut SessionState) -> Option<Specula
     let user_abort = st.shared.cancel.clone();
     let bg_abort = st.shared.gate.bg_cancel.clone();
     let cancel = oxa_proto::CancelToken::new();
+    let wake = std::sync::Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let sent = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let cancel_t = cancel.clone();
+    let wake_t = wake.clone();
     let done_t = done.clone();
     let sent_t = sent.clone();
 
@@ -1623,16 +1629,28 @@ pub(crate) fn start_speculative_summary(st: &mut SessionState) -> Option<Specula
         .spawn(move || -> Option<(String, Usage)> {
             let stop = || cancel_t.is_cancelled() || user_abort.is_cancelled() || bg_abort.is_cancelled();
             let deadline = std::time::Instant::now() + SPECULATIVE_SUMMARY_AFTER;
-            while std::time::Instant::now() < deadline {
-                if stop() {
+            {
+                let (lock, cv) = &*wake_t;
+                let mut aborted = lock.lock().unwrap_or_else(|p| p.into_inner());
+                while !*aborted {
+                    if stop() {
+                        done_t.store(true, std::sync::atomic::Ordering::Release);
+                        return None;
+                    }
+                    let now = std::time::Instant::now();
+                    if now >= deadline {
+                        break;
+                    }
+                    let step = (deadline - now).min(std::time::Duration::from_millis(50));
+                    aborted = cv
+                        .wait_timeout(aborted, step)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0;
+                }
+                if *aborted || stop() {
                     done_t.store(true, std::sync::atomic::Ordering::Release);
                     return None;
                 }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            if stop() {
-                done_t.store(true, std::sync::atomic::Ordering::Release);
-                return None;
             }
             sent_t.store(true, std::sync::atomic::Ordering::Release);
             let req = oxa_proto::ChatRequest {
@@ -1665,6 +1683,7 @@ pub(crate) fn start_speculative_summary(st: &mut SessionState) -> Option<Specula
 
     Some(SpeculativeSummary {
         cancel,
+        wake,
         done,
         sent,
         remote,
@@ -1688,8 +1707,13 @@ pub(crate) fn finish_speculative_summary(
     let was_sent = spec.sent.load(std::sync::atomic::Ordering::Acquire);
     if !finished {
         spec.cancel.cancel();
-        // If not sent yet, the sleep loop exits within <= 20ms; if sent to a local engine, wait
-        // briefly so the single-slot engine is free before the next foreground turn.
+        {
+            let (lock, cv) = &*spec.wake;
+            *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
+            cv.notify_all();
+        }
+        // If not sent yet, the Condvar wakes the thread immediately; if sent to a local engine,
+        // wait briefly so the single-slot engine is free before the next foreground turn.
         let wait_limit = if !was_sent {
             std::time::Duration::from_millis(100)
         } else if !spec.remote {
@@ -1698,8 +1722,10 @@ pub(crate) fn finish_speculative_summary(
             return;
         };
         let deadline = std::time::Instant::now() + wait_limit;
+        let mut poll = std::time::Duration::from_micros(200);
         while !spec.done.load(std::sync::atomic::Ordering::Acquire) && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(poll);
+            poll = (poll * 2).min(std::time::Duration::from_millis(10));
         }
         if !spec.done.load(std::sync::atomic::Ordering::Acquire) {
             return;
