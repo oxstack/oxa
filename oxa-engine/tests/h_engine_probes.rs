@@ -79,6 +79,7 @@ fn count_prompt_equals_the_reported_prompt_tokens() {
         thinking_level: None,
         preserve_thinking: true,
         sampling: None,
+        extended_cache_ttl: false,
         hints: Hints {
             session: "s1",
             idem_key: "",
@@ -134,6 +135,7 @@ fn count_prompt_without_the_endpoint_is_none_once() {
         thinking_level: None,
         preserve_thinking: true,
         sampling: None,
+        extended_cache_ttl: false,
         hints: Hints {
             session: "s",
             idem_key: "",

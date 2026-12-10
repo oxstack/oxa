@@ -179,6 +179,21 @@ pub const ENTRIES: &[Descriptor] = &[
     .apply(Apply::Reload)
     .web(WebEdit::Edit),
     d(
+        "oxa.cache.ttl",
+        Group::Models,
+        "Speed",
+        "Prompt cache TTL",
+        "Prompt-cache TTL on supporting providers (Anthropic): auto uses 1h on /goal, 5m otherwise.",
+    )
+    .key(Kind::Enum(&["auto", "5m", "1h"]), "\"auto\"")
+    .choice(&[
+        ("auto", "1h on /goal runs, 5m otherwise"),
+        ("5m", "5-minute cache TTL"),
+        ("1h", "1-hour cache TTL"),
+    ])
+    .apply(Apply::Reload)
+    .web(WebEdit::Edit),
+    d(
         "oxa.bootPreload",
         Group::Models,
         "Speed",

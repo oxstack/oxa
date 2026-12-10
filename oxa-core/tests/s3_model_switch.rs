@@ -324,6 +324,7 @@ fn recorder_catches_an_oversized_target_request() {
         thinking_level: None,
         preserve_thinking: false,
         sampling: None,
+        extended_cache_ttl: false,
         hints: oxa_proto::Hints {
             session: "s",
             idem_key: "",

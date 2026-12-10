@@ -315,6 +315,7 @@ fn cache_model_matches_scripted_engine() {
             thinking_level: None,
             preserve_thinking: true,
             sampling: None,
+            extended_cache_ttl: false,
             hints: Hints {
                 session: "s",
                 idem_key: "",

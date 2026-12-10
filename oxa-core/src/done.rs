@@ -347,7 +347,9 @@ fn has_check_arg(call: &ToolCall) -> bool {
 
 fn call_may_mutate_outside_file_tools(call: &ToolCall) -> bool {
     match call.name.as_str() {
-        "read" | "read_many" | "grep" | "find" | "ls" | "ask" | "wait" | "edit" | "write" => false,
+        "read" | "read_many" | "outline" | "grep" | "find" | "ls" | "ask" | "wait" | "edit" | "write" => {
+            false
+        }
         "apply_patch" | "edit_many" => has_check_arg(call),
         "bash" => !serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
             .ok()

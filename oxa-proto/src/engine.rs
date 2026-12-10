@@ -132,6 +132,9 @@ pub struct ChatRequest<'a> {
     /// Stochastic sampling for this request. `None` = W6 greedy: `"temperature":0` and no other
     /// sampling key (the engine's MTP speculation runs on greedy requests only).
     pub sampling: Option<Sampling>,
+    /// Request an extended (1h) provider prompt-cache TTL when the upstream route supports it
+    /// (for example Anthropic Messages during long `/goal` runs). Never changes local bytes.
+    pub extended_cache_ttl: bool,
     pub hints: Hints<'a>,
 }
 
@@ -176,6 +179,7 @@ impl<'a> ChatRequest<'a> {
             thinking_budget: None,
             preserve_thinking: false,
             sampling: None,
+            extended_cache_ttl: false,
             hints: Hints::default(),
         }
     }

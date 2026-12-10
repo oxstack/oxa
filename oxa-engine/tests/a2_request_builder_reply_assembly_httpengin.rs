@@ -48,6 +48,7 @@ fn request<'a>(p: &'a FrozenPrefix, msgs: &'a [WireMsg], max_tokens: u32, h: Hin
         thinking_level: None,
         preserve_thinking: true,
         sampling: None,
+        extended_cache_ttl: false,
         hints: h,
     }
 }

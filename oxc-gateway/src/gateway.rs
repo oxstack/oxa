@@ -827,9 +827,32 @@ fn payload(request: &oxa_proto::ChatRequest<'_>) -> Result<Value, Refusal> {
             param: "tools",
             message: "Invalid tool definitions.",
         })?;
-    Ok(json!({"model":request.model,"messages":messages,"tools":tools,
+    let mut body = json!({"model":request.model,"messages":messages,"tools":tools,
         "max_tokens":request.max_tokens,"reasoning_effort":effort,
-        "stream":true,"stream_options":{"include_usage":true}}))
+        "stream":true,"stream_options":{"include_usage":true}});
+    if !request.hints.session.is_empty() {
+        body["prompt_cache_key"] =
+            Value::String(prompt_cache_key(&request.prefix.sha256, request.hints.session));
+    }
+    if request.extended_cache_ttl {
+        body["cache_ttl"] = Value::String("1h".to_string());
+    }
+    Ok(body)
+}
+
+fn prompt_cache_key(prefix_sha256: &[u8; 32], session: &str) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hash = Sha256::new();
+    hash.update(b"oxa-prompt-cache-key-v1\0");
+    hash.update(prefix_sha256);
+    hash.update(session.as_bytes());
+    let digest = hash.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 fn go_refusal(error: crate::opencode::client::Error) -> Refusal {

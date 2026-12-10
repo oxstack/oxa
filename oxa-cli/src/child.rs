@@ -249,6 +249,7 @@ mod tests {
                 thinking_level: None,
                 preserve_thinking: false,
                 sampling: None,
+                extended_cache_ttl: false,
                 hints: Hints {
                     session: "own-ephemeral-id",
                     idem_key: "k1",

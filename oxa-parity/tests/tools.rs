@@ -852,6 +852,7 @@ fn tools_019() {
     lead.extend([
         "apply_patch".to_string(),
         "ask".to_string(),
+        "outline".to_string(),
         "read_many".to_string(),
     ]);
     // K5a: the worker tool is on by default (`oxa.workers.enabled` true) in a parent session.
