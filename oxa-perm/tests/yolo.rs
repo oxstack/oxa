@@ -69,7 +69,7 @@ fn off_asks_and_on_allows_every_kind_and_counts() {
     }
     assert_eq!(switch.approved(), accesses.len() as u64);
 
-    // `ask` mode asks for everything, also inside the work tree: all of it is auto-approved.
+    // A strict Ask table continues to request approvals.
     let inside = [
         Access::Read(cwd.join("a.txt")),
         Access::Write(cwd.join("a.txt")),
@@ -86,8 +86,12 @@ fn off_asks_and_on_allows_every_kind_and_counts() {
     for a in inside.iter().chain(&accesses) {
         assert_eq!(
             p.decide(Mode::Ask, a, &cwd),
-            Decision::Allow,
-            "{a:?} in ask mode under YOLO"
+            if matches!(a, Access::Read(path) if path.starts_with(&cwd)) {
+                Decision::Allow
+            } else {
+                Decision::Ask
+            },
+            "{a:?} in ask mode"
         );
     }
 
@@ -256,10 +260,8 @@ fn standard_allows_paths_and_tools_without_counting_approvals() {
         Access::Write(home.join(".bashrc")),
         Access::Write(cwd.join("a.txt")),
     ]);
-    for mode in [Mode::Workspace, Mode::Ask] {
-        for a in &accesses {
-            assert_eq!(p.decide(mode, a, &cwd), Decision::Allow, "{a:?} in {mode:?}");
-        }
+    for a in &accesses {
+        assert_eq!(p.decide(Mode::Workspace, a, &cwd), Decision::Allow, "{a:?}");
     }
     assert_eq!(switch.approved(), 0);
 }

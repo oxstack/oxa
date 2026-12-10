@@ -256,6 +256,7 @@ impl PermissionMode {
     pub fn of(mode: Mode, autonomy: Autonomy) -> PermissionMode {
         match (mode, autonomy) {
             (Mode::Plan, _) => PermissionMode::Plan,
+            (Mode::Ask, _) => PermissionMode::Ask,
             (_, Autonomy::Standard) => PermissionMode::Ask,
             (_, Autonomy::Auto) => PermissionMode::Auto,
             (_, Autonomy::Yolo) => PermissionMode::Standard,

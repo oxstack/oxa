@@ -668,7 +668,7 @@ impl Policy for ModePolicy {
         let level = self.yolo.as_ref().map_or(Autonomy::Standard, YoloSwitch::level);
         // Standard acts with the operator's authority. Leave approval grants available for
         // restricted modes.
-        if mode != Mode::Plan && level == Autonomy::Yolo {
+        if mode == Mode::Workspace && level == Autonomy::Yolo {
             return (Decision::Allow, pin);
         }
         let mut verdict = self.verdict(mode, a, cwd);
@@ -692,7 +692,7 @@ impl Policy for ModePolicy {
         let decision = match verdict {
             Verdict::AskAlways => Decision::Ask,
             Verdict::Is(Decision::Ask) => match &self.yolo {
-                Some(switch) if level != Autonomy::Standard => {
+                Some(switch) if mode != Mode::Ask && level != Autonomy::Standard => {
                     switch.count();
                     Decision::Allow
                 }
@@ -817,7 +817,7 @@ impl Policy for ModePolicy {
     }
 
     fn path_filter_for_mode(&self, mode: Mode) -> Option<Arc<dyn PathFilter>> {
-        if mode != Mode::Plan && self.yolo.as_ref().is_some_and(YoloSwitch::full) {
+        if mode == Mode::Workspace && self.yolo.as_ref().is_some_and(YoloSwitch::full) {
             return None;
         }
         self.hidden.clone().map(|h| h as Arc<dyn PathFilter>)

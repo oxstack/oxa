@@ -112,9 +112,9 @@ pub fn valid_name(name: &str) -> bool {
 fn ceiling(parent_mode: Mode, parent_autonomy: Autonomy) -> WorkerMode {
     match (parent_mode, parent_autonomy) {
         (Mode::Plan, _) => WorkerMode::Plan,
+        (Mode::Ask, _) => WorkerMode::Ask,
         (_, Autonomy::Yolo) => WorkerMode::Yolo,
         (_, Autonomy::Auto) => WorkerMode::Auto,
-        (Mode::Ask, Autonomy::Standard) => WorkerMode::Ask,
         (Mode::Workspace, Autonomy::Standard) => WorkerMode::Workspace,
     }
 }
@@ -380,10 +380,10 @@ mod tests {
             child_argv(&spec(Some(WorkerMode::Auto)), Mode::Workspace, Autonomy::Auto).unwrap();
         assert_eq!(perm(&auto_args), "auto");
         assert!(notice.is_none());
-        // The same effective mode with an ask table: auto as well.
+        // An explicit ask table remains the ceiling.
         let (args, notice) = child_argv(&spec(Some(WorkerMode::Auto)), Mode::Ask, Autonomy::Auto).unwrap();
-        assert_eq!(perm(&args), "auto");
-        assert!(notice.is_none());
+        assert_eq!(perm(&args), "ask");
+        assert!(notice.is_some());
         // An auto parent never widens to yolo, even when yolo is asked for.
         let (args, notice) =
             child_argv(&spec(Some(WorkerMode::Yolo)), Mode::Workspace, Autonomy::Auto).unwrap();

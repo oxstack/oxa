@@ -462,11 +462,9 @@ fn child_tool_result(reqs: &[Recorded]) -> String {
         .unwrap_or_default()
 }
 
-/// Subagents inherit the mode: a child of a `--yolo` parent writes outside the project; a
-/// child of a `--ask` parent is refused (print mode has nobody to ask), even though the
-/// child's own default would be `auto`.
+/// Standard delegates with the parent's access. Headless Ask needs approval to delegate.
 #[test]
-fn child_inherits_the_parents_mode() {
+fn standard_delegates_and_ask_requires_approval() {
     let env = TestEnv::new();
     let outside = env.root().join("elsewhere");
     std::fs::create_dir_all(&outside).expect("dir");
@@ -494,12 +492,13 @@ fn child_inherits_the_parents_mode() {
     let (out, reqs) = subagent_run(
         &env,
         "write",
-        write_call(tool_path),
+        ScriptTurn::text("approval required"),
         &["-p", "--ask", "delegate it"],
     );
     assert!(out.status.success());
-    assert!(!target.exists(), "under --ask the child's write is not approved");
-    assert!(child_tool_result(&reqs).contains("Permission denied"));
+    assert!(!target.exists());
+    assert!(reqs.iter().all(|request| request.kind != "subagent"));
+    assert!(tool_result(&reqs).contains("Permission denied"));
 }
 
 /// Under `auto` the child's write to the project's `.oxa` configuration still asks, and a
