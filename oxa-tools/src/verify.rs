@@ -11,7 +11,6 @@ use std::process::Command;
 use std::sync::Arc;
 
 const MAX_MANIFEST_BYTES: u64 = 32 * 1024;
-const MAX_PATHS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -72,8 +71,8 @@ impl VerifyTool {
         let explicit: Option<Vec<String>> = match args.get("paths") {
             None | Some(Value::Null) => None,
             Some(Value::Array(arr)) => {
-                if arr.is_empty() || arr.len() > MAX_PATHS {
-                    return Err(format!("paths must contain between 1 and {MAX_PATHS} entries"));
+                if arr.is_empty() {
+                    return Err("paths must be a nonempty array".to_string());
                 }
                 let mut out = Vec::with_capacity(arr.len());
                 for item in arr {
@@ -176,9 +175,6 @@ fn git_dirty_files(cwd: &Path) -> Vec<String> {
         }
         if !path.is_empty() && !paths.contains(&path) {
             paths.push(path);
-            if paths.len() >= MAX_PATHS {
-                break;
-            }
         }
     }
     paths.sort();

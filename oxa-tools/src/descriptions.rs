@@ -65,7 +65,7 @@ pub const READ: ToolText = ToolText {
 pub const READ_MANY: ToolText = ToolText {
     name: "read_many",
     description: "Read several known text files in one call. Prefer this for related source, documentation and tests. Results are labeled by path. Use read for images or line ranges.",
-    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16}},"required":["paths"],"additionalProperties":false}"#,
+    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["paths"],"additionalProperties":false}"#,
     class: ToolClass::Read,
     prompt_snippet: "",
     guidelines: &[],
@@ -73,8 +73,8 @@ pub const READ_MANY: ToolText = ToolText {
 
 pub const OUTLINE: ToolText = ToolText {
     name: "outline",
-    description: "Outline symbols with 1-based line ranges for files or directories (.gitignore-aware). Pass query to search definitions across up to 8192 files (add include_body: true to return matching definitions' source lines in one call).",
-    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"query":{"type":"string"},"include_body":{"type":"boolean"}},"required":["paths"],"additionalProperties":false}"#,
+    description: "Outline symbols with 1-based line ranges for files or directories (.gitignore-aware). Pass query to search definitions across entire directories (add include_body: true to return matching definitions' source lines in one call).",
+    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1},"query":{"type":"string"},"include_body":{"type":"boolean"}},"required":["paths"],"additionalProperties":false}"#,
     class: ToolClass::Read,
     prompt_snippet: "",
     guidelines: &[],
@@ -83,7 +83,7 @@ pub const OUTLINE: ToolText = ToolText {
 pub const EDIT_MANY: ToolText = ToolText {
     name: "edit_many",
     description: "Apply exact replacements to several existing files in one call. Provide each file once. All replacements are checked before any write. An I/O error reports which files were saved. Use write for new files.",
-    schema_json: r#"{"type":"object","properties":{"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["oldText","newText"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["files"],"additionalProperties":false}"#,
+    schema_json: r#"{"type":"object","properties":{"files":{"type":"array","minItems":1,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["oldText","newText"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["files"],"additionalProperties":false}"#,
     class: ToolClass::Write,
     prompt_snippet: "",
     guidelines: &[],
@@ -101,7 +101,7 @@ pub const PATCH: ToolText = ToolText {
 pub const CHECKPOINT: ToolText = ToolText {
     name: "checkpoint",
     description: "Save, list, diff, or restore session-scoped file checkpoints without touching git.",
-    schema_json: r#"{"type":"object","properties":{"action":{"type":"string","enum":["save","list","diff","restore"]},"name":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64}},"required":["action"],"additionalProperties":false}"#,
+    schema_json: r#"{"type":"object","properties":{"action":{"type":"string","enum":["save","list","diff","restore"]},"name":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"minItems":1}},"required":["action"],"additionalProperties":false}"#,
     class: ToolClass::Write,
     prompt_snippet: "",
     guidelines: &[],
@@ -110,7 +110,7 @@ pub const CHECKPOINT: ToolText = ToolText {
 pub const VERIFY: ToolText = ToolText {
     name: "verify",
     description: "Run the project's fast, targeted, or full check (build/typecheck/tests) for modified or listed paths. Optional filter narrows tests by name.",
-    schema_json: r#"{"type":"object","properties":{"scope":{"type":"string","enum":["fast","targeted","full"]},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"filter":{"type":"string"},"timeout":{"type":"number"}},"additionalProperties":false}"#,
+    schema_json: r#"{"type":"object","properties":{"scope":{"type":"string","enum":["fast","targeted","full"]},"paths":{"type":"array","items":{"type":"string"},"minItems":1},"filter":{"type":"string"},"timeout":{"type":"number"}},"additionalProperties":false}"#,
     class: ToolClass::Exec,
     prompt_snippet: "",
     guidelines: &[],

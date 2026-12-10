@@ -170,7 +170,8 @@ pub fn request(
     }
     let mut prefilled = 0;
     let mut generated = false;
-    let started = progress.as_ref().map(|_| Instant::now());
+    let request_started = Instant::now();
+    let started = progress.as_ref().map(|_| request_started);
     let mut first_output = None;
     let mut first_text = None;
     let mut on = |ev: StreamEvent| {
@@ -236,6 +237,9 @@ pub fn request(
     };
     if scoped {
         st.shared.settle_literal_output(max_tokens, turn.usage.completion);
+    }
+    if opts.kind == TurnKind::Chat && st.info.caps.remote {
+        crate::think::observe_cloud_turn(st, thinking_level, request_started.elapsed(), &turn);
     }
     crate::Handle {
         shared: st.shared.clone(),

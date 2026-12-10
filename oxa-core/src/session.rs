@@ -133,6 +133,8 @@ pub struct Stats {
     pub outcome: crate::RunOutcome,
     /// Adaptive thinking on tool follow-ups (`think.rs`) of the current run. Never persisted.
     pub escalation: crate::think::Escalation,
+    /// Runtime-calibrated cloud model telemetry (`think.rs`) for this session. Never persisted.
+    pub cloud_profile: crate::think::CloudProfile,
 }
 
 /// A running session.

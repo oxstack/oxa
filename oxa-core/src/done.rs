@@ -401,10 +401,9 @@ fn could_pass_check(calls: &[ToolCall]) -> bool {
 }
 
 fn record_edited_paths(out: &mut Vec<String>, call: &ToolCall, res: &CallResult) {
-    const MAX_TRACKED: usize = 32;
     let push = |out: &mut Vec<String>, p: &str| {
         let p = p.trim().trim_start_matches("./");
-        if !p.is_empty() && out.len() < MAX_TRACKED && !out.iter().any(|e| e == p) {
+        if !p.is_empty() && !out.iter().any(|e| e == p) {
             out.push(p.to_string());
         }
     };

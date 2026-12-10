@@ -126,12 +126,11 @@ pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool)
 }
 
 fn file_batch<'a>(args: &'a oxa_proto::Value, field: &str) -> Result<&'a [oxa_proto::Value], String> {
-    const MAX_FILES: usize = 16;
     args.get(field)
         .and_then(oxa_proto::Value::as_array)
-        .filter(|items| (1..=MAX_FILES).contains(&items.len()))
+        .filter(|items| !items.is_empty())
         .map(Vec::as_slice)
-        .ok_or_else(|| format!("{field} must contain between 1 and {MAX_FILES} items"))
+        .ok_or_else(|| format!("{field} must be a nonempty array"))
 }
 
 /// #202: [`builtin_tools_with_shell_and_jobs`] with the bash tool running through `sandbox`

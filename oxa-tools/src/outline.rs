@@ -13,10 +13,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock, RwLock};
 use std::time::SystemTime;
 
-/// Maximum files outlined when expanding directories in a single call.
+/// Maximum files outlined when expanding directories without a `query` filter.
+/// With a `query`, all non-ignored source files are searched (output remains bounded by the
+/// tool output cap, and the in-memory symbol cache stays bounded by `MAX_SYMBOL_CACHE_ENTRIES`).
 const MAX_DIR_FILES: usize = 64;
-/// Maximum files scanned when filtering by a symbol `query`.
-const MAX_QUERY_DIR_FILES: usize = 8_192;
 /// Maximum cached file symbol tables retained in memory across calls.
 const MAX_SYMBOL_CACHE_ENTRIES: usize = 16_384;
 /// Maximum file size scanned for outlining (1 MiB).
@@ -78,10 +78,10 @@ impl Tool for OutlineTool {
         if include_body && query_lower.is_none() {
             return ToolOutput::error("include_body requires query to select specific symbols");
         }
-        let file_cap = if query_lower.is_some() {
-            MAX_QUERY_DIR_FILES
+        let file_cap: Option<usize> = if query_lower.is_some() {
+            None
         } else {
-            MAX_DIR_FILES
+            Some(MAX_DIR_FILES)
         };
         if cx.cancel.is_cancelled() {
             return ToolOutput::error(errors::ABORTED);
@@ -119,7 +119,7 @@ impl Tool for OutlineTool {
                 let mut found = collect_dir_files(&abs, cx);
                 found.sort();
                 for path in found {
-                    if items.len() >= file_cap {
+                    if file_cap.is_some_and(|cap| items.len() >= cap) {
                         truncated_dir = true;
                         break;
                     }
@@ -166,8 +166,8 @@ impl Tool for OutlineTool {
         }
         if truncated_dir || omitted_files > 0 {
             let mut notes = Vec::new();
-            if truncated_dir {
-                notes.push(format!("directory walk capped at {file_cap} source files"));
+            if let (true, Some(cap)) = (truncated_dir, file_cap) {
+                notes.push(format!("directory walk capped at {cap} source files"));
             }
             if omitted_files > 0 {
                 notes.push(format!("{omitted_files} more file(s) omitted due to output cap"));
@@ -191,8 +191,8 @@ impl Tool for OutlineTool {
 
 fn parse_paths(args: &Value) -> Result<Vec<&str>, String> {
     if let Some(arr) = args.get("paths").and_then(Value::as_array) {
-        if arr.is_empty() || arr.len() > 16 {
-            return Err("paths must contain between 1 and 16 entries".into());
+        if arr.is_empty() {
+            return Err("paths must be a nonempty array".into());
         }
         let mut out = Vec::with_capacity(arr.len());
         for v in arr {
@@ -207,7 +207,7 @@ fn parse_paths(args: &Value) -> Result<Vec<&str>, String> {
     if let Some(single) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         return Ok(vec![single]);
     }
-    Err("outline requires paths (array of 1..=16 paths) or path".into())
+    Err("outline requires paths (nonempty array of paths) or path".into())
 }
 
 fn collect_dir_files(dir: &Path, cx: &ToolCtx) -> Vec<PathBuf> {
