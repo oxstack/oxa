@@ -91,6 +91,23 @@ pub fn builtin_tools_with_shell_and_jobs(shell: ShellConfig, jobs: Arc<JobRegist
     tools
 }
 
+/// The preferred file and shell tools for a host-managed coding session.
+pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>) -> Vec<Arc<dyn Tool>> {
+    let mut tools = builtin_tools_with_shell_and_jobs(shell, jobs);
+    tools.push(Arc::new(read::ReadManyTool::new()));
+    tools.push(Arc::new(edit::EditManyTool::new()));
+    tools
+}
+
+fn file_batch<'a>(args: &'a oxa_proto::Value, field: &str) -> Result<&'a [oxa_proto::Value], String> {
+    const MAX_FILES: usize = 16;
+    args.get(field)
+        .and_then(oxa_proto::Value::as_array)
+        .filter(|items| (1..=MAX_FILES).contains(&items.len()))
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("{field} must contain between 1 and {MAX_FILES} items"))
+}
+
 /// #202: [`builtin_tools_with_shell_and_jobs`] with the bash tool running through `sandbox`
 /// (the session's full-access wrapper) instead of `ToolCtx::sandbox`.
 pub fn builtin_tools_with_bash_sandbox(

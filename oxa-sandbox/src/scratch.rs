@@ -109,8 +109,20 @@ fn prune(root: &Path) {
         else {
             continue;
         };
-        if !Path::new("/proc").join(pid.to_string()).exists() {
+        if process_has_exited(pid) {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
+}
+
+fn process_has_exited(pid: u32) -> bool {
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    if pid <= 0 {
+        return false;
+    }
+    // SAFETY: signal 0 checks whether this individual PID exists without sending a signal.
+    let missing = unsafe { libc::kill(pid, 0) == -1 };
+    missing && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH)
 }

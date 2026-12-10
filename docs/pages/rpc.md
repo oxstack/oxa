@@ -169,13 +169,21 @@ Chat Completions `endpoint` ending in `/v1`, optional bearer `token`, `model`,
 effort when reasoning is available. The token belongs on the private pipe.
 
 `host_ready` confirms the session, model and permission mode, including whether
-model Bash is available. Subsequent commands use ordinary RPC framing. Prompts
+model Bash is available. Workspace access uses Bubblewrap on Linux and
+Seatbelt on macOS. When the sandbox cannot start, `bashUnavailableReason`
+explains why the shell is unavailable. Workspace Bash preserves failures from
+any command in a pipeline. Subsequent commands use ordinary RPC framing. Prompts
 are literal text. The launch fixes the session, model and access. The host can
 read history and usage, submit and steer prompts, respond to dialogs, compact
 and abort. Closing the pipe cancels work that is still running. The separate
 runner uses the same agent loop and session format as the standalone binary.
 Each managed ID has its own store inside `stateDir/sessions/`. The supervising
 host delivers input and receives events over stdio.
+
+Hosted sessions offer `read_many` for related text files and `edit_many` for
+exact replacements across existing files. The permission gate checks every
+path. A batch with an invalid replacement changes no files. Each file is saved
+individually, and a write error reports the files already saved.
 
 `get_history` returns a page in chronological order, with an `entryId` on
 each message. The `limit` defaults to 50. Pass `nextBefore` from the current

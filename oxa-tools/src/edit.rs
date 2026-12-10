@@ -209,54 +209,152 @@ impl Tool for EditTool {
         Ok(vec![Access::Write(crate::resolve_tool_path(cx, &path))])
     }
     fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
-        let (path, edits) = match parse_args(args) {
-            Ok(parsed) => parsed,
-            Err(text) => return ToolOutput::error(text),
-        };
-        if cx.cancel.is_cancelled() {
-            return ToolOutput::error(errors::ABORTED);
+        let prepared = parse_args(args).and_then(|(path, edits)| PreparedEdit::open(path, edits, cx));
+        match prepared.and_then(PreparedEdit::apply) {
+            Ok(result) => result,
+            Err(error) => ToolOutput::error(error),
         }
-        let abs = crate::resolve_tool_path(cx, &path);
+    }
+}
 
-        // Resolve once, using the permission check's pin when present. Opening for read and
-        // write checks both without truncating. All in-place writes use this verified handle;
-        // atomic replacement uses an opened and verified parent directory instead.
+struct PreparedEdit {
+    path: String,
+    target: std::path::PathBuf,
+    file: std::fs::File,
+    outcome: crate::EditOutcome,
+    count: usize,
+}
+
+impl PreparedEdit {
+    fn open(path: String, edits: Vec<Edit>, cx: &ToolCtx) -> Result<Self, String> {
+        if cx.cancel.is_cancelled() {
+            return Err(errors::ABORTED.into());
+        }
+        let absolute = crate::resolve_tool_path(cx, &path);
+        // Use the same destination the permission check judged and verify the opened handle.
         let target = cx
-            .checked_real(&abs)
+            .checked_real(&absolute)
             .map(std::path::Path::to_path_buf)
-            .unwrap_or_else(|| std::fs::canonicalize(&abs).unwrap_or_else(|_| abs.clone()));
-        let opened = OpenOptions::new()
+            .unwrap_or_else(|| std::fs::canonicalize(&absolute).unwrap_or_else(|_| absolute.clone()));
+        let io_error = |error| errors::edit_could_not(&path, &io_cause(&error));
+        let mut file = OpenOptions::new()
             .read(true)
             .write(true)
-            .open(&abs)
-            .and_then(|f| crate::checked::verify_at(&target, &f).map(|()| f));
-        let mut file = match opened {
-            Ok(f) => f,
-            Err(e) => return ToolOutput::error(errors::edit_could_not(&path, &io_cause(&e))),
-        };
+            .open(&absolute)
+            .and_then(|file| crate::checked::verify_at(&target, &file).map(|()| file))
+            .map_err(io_error)?;
         let mut bytes = Vec::new();
-        if let Err(e) = file.read_to_end(&mut bytes) {
-            return ToolOutput::error(errors::edit_could_not(&path, &io_cause(&e)));
-        }
+        file.read_to_end(&mut bytes).map_err(io_error)?;
         if cx.cancel.is_cancelled() {
-            return ToolOutput::error(errors::ABORTED);
+            return Err(errors::ABORTED.into());
         }
+        let outcome = apply_edits_tolerant(&String::from_utf8_lossy(&bytes), &edits, &path)?;
+        Ok(Self {
+            path,
+            target,
+            file,
+            outcome,
+            count: edits.len(),
+        })
+    }
 
-        let raw = String::from_utf8_lossy(&bytes);
-        let matched = apply_edits_tolerant(&raw, &edits, &path);
-        let outcome = match matched {
-            Ok(outcome) => outcome,
-            Err(text) => return ToolOutput::error(text),
-        };
-        if let Err(e) = save(&target, &mut file, outcome.content.as_bytes()) {
-            return ToolOutput::error(errors::edit_could_not(&path, &io_cause(&e)));
-        }
-
-        ToolOutput {
+    fn apply(mut self) -> Result<ToolOutput, String> {
+        save(&self.target, &mut self.file, self.outcome.content.as_bytes())
+            .map_err(|error| errors::edit_could_not(&self.path, &io_cause(&error)))?;
+        Ok(ToolOutput {
             images: Vec::new(),
-            text: errors::edit_ok(edits.len(), &path),
+            text: errors::edit_ok(self.count, &self.path),
             is_error: false,
-            ui: json!({"diff": outcome.diff, "firstChangedLine": outcome.first_changed_line}),
+            ui: json!({"diff": self.outcome.diff, "firstChangedLine": self.outcome.first_changed_line}),
+        })
+    }
+}
+
+pub(crate) struct EditManyTool(ToolSpec);
+
+impl EditManyTool {
+    pub(crate) fn new() -> Self {
+        Self(crate::spec_of(&descriptions::EDIT_MANY))
+    }
+
+    fn prepare(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<PreparedEdit>, String> {
+        let parsed = crate::file_batch(args, "files")?.iter().map(parse_args);
+        let mut prepared = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for item in parsed {
+            let (path, edits) = item?;
+            let edit = PreparedEdit::open(path, edits, cx)?;
+            #[cfg(unix)]
+            let id = {
+                use std::os::unix::fs::MetadataExt;
+                let meta = edit.file.metadata().map_err(|error| io_cause(&error))?;
+                (meta.dev(), meta.ino())
+            };
+            #[cfg(not(unix))]
+            let id = edit.target.clone();
+            if !seen.insert(id) {
+                return Err(format!("The same file appears more than once: {}", edit.path));
+            }
+            prepared.push(edit);
+        }
+        Ok(prepared)
+    }
+}
+
+impl Tool for EditManyTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+
+    fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
+        crate::file_batch(args, "files")?
+            .iter()
+            .map(|file| {
+                let (path, _) = parse_args(file)?;
+                Ok(Access::Write(crate::resolve_tool_path(cx, &path)))
+            })
+            .collect()
+    }
+
+    fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
+        let prepared = match self.prepare(args, cx) {
+            Ok(prepared) => prepared,
+            Err(error) => return ToolOutput::error(format!("No files changed. {error}")),
+        };
+        let mut saved = Vec::new();
+        let mut details = Vec::new();
+        let mut failure = None;
+        for edit in prepared {
+            if cx.cancel.is_cancelled() {
+                failure = Some(errors::ABORTED.to_string());
+                break;
+            }
+            let path = edit.path.clone();
+            match edit.apply() {
+                Ok(output) => {
+                    saved.push(output.text);
+                    details.push(json!({"path": path, "diff": output.ui["diff"],
+                                        "firstChangedLine": output.ui["firstChangedLine"]}));
+                }
+                Err(error) => {
+                    failure = Some(error);
+                    break;
+                }
+            }
+        }
+        let mut text = saved.join("\n");
+        let is_error = failure.is_some();
+        if let Some(error) = failure {
+            if !text.is_empty() {
+                text.push('\n');
+            }
+            text.push_str(&error);
+        }
+        ToolOutput {
+            text,
+            is_error,
+            ui: json!({"files": details}),
+            images: Vec::new(),
         }
     }
 }

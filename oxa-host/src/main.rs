@@ -7,7 +7,9 @@ use oxa_proto::{
     codes, Autonomy, EngineCaps, EngineInfo, Mode, OxaError, Sandbox, ThinkingLevel, YoloSwitch,
 };
 use oxa_resources::{discover, DiscoverOpts};
-use oxa_sandbox::{Bwrap, FullAccess, Layout, LayoutInputs, NoSandbox};
+#[cfg(target_os = "linux")]
+use oxa_sandbox::{Bwrap, Layout, LayoutInputs};
+use oxa_sandbox::{FullAccess, NoSandbox};
 use oxa_session::{FsStore, SessionStore};
 use serde::Deserialize;
 use serde_json::json;
@@ -58,7 +60,7 @@ fn main() {
     }
     oxa_proto::panic::install_hook();
     let mut input = BufReader::new(io::stdin());
-    let result = launch(&mut input).and_then(|(session, dirs, access, bash)| {
+    let result = launch(&mut input).and_then(|(session, dirs, access, bash, bash_unavailable)| {
         let mut output = io::stdout();
         oxa_rpc::write_record(
             &mut output,
@@ -69,6 +71,7 @@ fn main() {
                 "model": session.state().model,
                 "access": access,
                 "bash": bash,
+                "bashUnavailableReason": bash_unavailable,
             }),
         )?;
         oxa_rpc::serve_hosted(
@@ -91,7 +94,9 @@ fn invalid(message: &str) -> OxaError {
     OxaError::new(codes::INVALID, message)
 }
 
-fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'static str, bool), OxaError> {
+fn launch(
+    input: &mut impl BufRead,
+) -> Result<(Session, oxa_config::Dirs, &'static str, bool, Option<String>), OxaError> {
     let mut first = String::new();
     input
         .take(64 * 1024)
@@ -167,6 +172,10 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
         &settings,
         &DiscoverOpts {
             no_extensions: true,
+            append_system_prompt: vec![
+                "Use read_many for related source and test files, and edit_many for changes spanning existing files. For coding changes, run the relevant project check when bash is available. Keep the final response concise and report what the check actually verified."
+                    .into(),
+            ],
             ..Default::default()
         },
     );
@@ -201,18 +210,15 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
         .with_yolo(yolo.clone());
     let path = env.get("PATH").unwrap_or("");
     let mut bash = config.access == Access::Yolo;
+    let mut bash_unavailable = None;
     let mut sandbox: Arc<dyn Sandbox> = Arc::new(NoSandbox);
     if config.access == Access::Workspace {
-        if let Ok(mut bwrap) = Bwrap::detect(path, &dirs.home) {
-            bwrap.layout = Layout::build(&LayoutInputs {
-                home: dirs.home.clone(),
-                agent_dir: Some(dirs.agent_dir.clone()),
-                path_var: path.to_string(),
-                env: env.pairs().to_vec(),
-                ..Default::default()
-            });
-            sandbox = Arc::new(bwrap.with_git_dirs(&cwd).session());
-            bash = true;
+        match workspace_sandbox(&cwd, &dirs, &env, path) {
+            Ok(workspace) => {
+                sandbox = workspace;
+                bash = true;
+            }
+            Err(error) => bash_unavailable = Some(error.to_string()),
         }
     } else if config.access == Access::Yolo {
         sandbox = Arc::new(
@@ -220,10 +226,20 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
         );
     }
     let jobs = oxa_core::fresh_jobs();
-    let tools = oxa_tools::builtin_tools_with_shell_and_jobs(Default::default(), jobs.clone());
+    let tools = oxa_tools::hosted_tools(
+        oxa_tools::ShellConfig {
+            command_prefix: Some("set -o pipefail".into()),
+            ..Default::default()
+        },
+        jobs.clone(),
+    );
     let mut selection = ToolSelection::default();
     if config.access == Access::Read {
-        selection.tools = Some(["read", "grep", "find", "ls"].map(String::from).to_vec());
+        selection.tools = Some(
+            ["read", "read_many", "grep", "find", "ls"]
+                .map(String::from)
+                .to_vec(),
+        );
     } else if !bash {
         selection.exclude.push("bash".into());
     }
@@ -254,5 +270,52 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
     if session.state().mode != mode {
         return Err(invalid("could not apply the host permission mode"));
     }
-    Ok((session, dirs, access, bash))
+    Ok((session, dirs, access, bash, bash_unavailable))
+}
+
+#[cfg(target_os = "linux")]
+fn workspace_sandbox(
+    cwd: &std::path::Path,
+    dirs: &oxa_config::Dirs,
+    env: &Env,
+    path: &str,
+) -> Result<Arc<dyn Sandbox>, OxaError> {
+    let mut bwrap = Bwrap::detect(path, &dirs.home)?;
+    bwrap.layout = Layout::build(&LayoutInputs {
+        home: dirs.home.clone(),
+        agent_dir: Some(dirs.agent_dir.clone()),
+        path_var: path.to_owned(),
+        env: env.pairs().to_vec(),
+        ..Default::default()
+    });
+    bwrap.layout.scratch_root = Some(oxa_sandbox::scratch_root(&dirs.home));
+    Ok(Arc::new(bwrap.with_git_dirs(cwd).session()))
+}
+
+#[cfg(target_os = "macos")]
+fn workspace_sandbox(
+    cwd: &std::path::Path,
+    dirs: &oxa_config::Dirs,
+    _env: &Env,
+    path: &str,
+) -> Result<Arc<dyn Sandbox>, OxaError> {
+    Ok(Arc::new(oxa_sandbox::SeatbeltWorkspace::detect(
+        cwd,
+        &dirs.home,
+        &dirs.agent_dir,
+        path,
+    )?))
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn workspace_sandbox(
+    _cwd: &std::path::Path,
+    _dirs: &oxa_config::Dirs,
+    _env: &Env,
+    _path: &str,
+) -> Result<Arc<dyn Sandbox>, OxaError> {
+    Err(OxaError::new(
+        codes::NO_SANDBOX,
+        "Workspace shell access requires a platform sandbox",
+    ))
 }

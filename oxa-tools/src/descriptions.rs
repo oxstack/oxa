@@ -62,6 +62,24 @@ pub const READ: ToolText = ToolText {
     guidelines: &["Use read to examine files instead of cat or sed."],
 };
 
+pub const READ_MANY: ToolText = ToolText {
+    name: "read_many",
+    description: "Read several known text files in one call. Prefer this for related source, documentation and tests. Results are labeled by path. Use read for images or line ranges.",
+    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16}},"required":["paths"],"additionalProperties":false}"#,
+    class: ToolClass::Read,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
+pub const EDIT_MANY: ToolText = ToolText {
+    name: "edit_many",
+    description: "Apply exact replacements to several existing files in one call. Provide each file once. All replacements are checked before any write. An I/O error reports which files were saved. Use write for new files.",
+    schema_json: r#"{"type":"object","properties":{"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["oldText","newText"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["files"],"additionalProperties":false}"#,
+    class: ToolClass::Write,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
 /// #670: process lifetime is distinct from the persistence of the session's scratch files.
 pub const BASH_PROCESS_LIFETIME: &str = "Sandboxed Bash commands have separate PID namespaces: detached children (including tmux new-session -d and nohup) are stopped when the owning command exits. For a tmux live check, run the entire drive in one call, or use background: true and keep the command alive after starting the server (for example: while tmux -S /tmp/live.sock has-session -t live 2>/dev/null; do sleep 1; done). Later calls can drive that server through the same explicit socket path. background: true alone does not keep a daemon alive after its launching command exits. Stop the job when finished.";
 
