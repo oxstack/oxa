@@ -517,6 +517,9 @@ struct DeferredMcpStart {
 }
 
 impl Hooks for DeferredMcpStart {
+    fn intercepts_tool_calls(&self) -> bool {
+        false
+    }
     fn initialize_tools(&self, mode: Mode) {
         self.started.call_once(|| {
             self.allowed.store(mode != Mode::Plan, Ordering::Release);

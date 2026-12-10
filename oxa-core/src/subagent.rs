@@ -467,6 +467,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Hooks for SubagentHooks {
+    fn intercepts_tool_calls(&self) -> bool {
+        false
+    }
     fn fire(&self, _point: HookPoint, _payload: &Value, _ui: &mut dyn Ui) -> oxa_proto::HookReply {
         oxa_proto::HookReply::Continue
     }

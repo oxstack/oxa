@@ -30,6 +30,7 @@ mod find;
 mod grep;
 mod jobs;
 mod ls;
+mod lsp;
 mod outline;
 mod patch;
 mod read;
@@ -111,6 +112,7 @@ pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available:
 pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
     tools.push(Arc::new(read::ReadManyTool::new()));
     tools.push(Arc::new(outline::OutlineTool::new()));
+    tools.push(Arc::new(lsp::LspTool::new()));
     let verifier = if shell_available {
         tools.iter().find(|tool| tool.spec().name == "bash").cloned()
     } else {

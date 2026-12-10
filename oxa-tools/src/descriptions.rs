@@ -116,6 +116,15 @@ pub const VERIFY: ToolText = ToolText {
     guidelines: &[],
 };
 
+pub const LSP: ToolText = ToolText {
+    name: "lsp",
+    description: "Query an installed language server (rust-analyzer, gopls, typescript-language-server, pyright, clangd) on demand for compiler-verified definition, references, hover type info, or live diagnostics. Pass symbol to resolve its exact column on line automatically.",
+    schema_json: r#"{"type":"object","properties":{"action":{"type":"string","enum":["definition","references","hover","diagnostics"]},"path":{"type":"string"},"line":{"type":"integer","minimum":1},"column":{"type":"integer","minimum":1},"symbol":{"type":"string"}},"required":["action","path"],"additionalProperties":false}"#,
+    class: ToolClass::Read,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
 /// #670: process lifetime is distinct from the persistence of the session's scratch files.
 pub const BASH_PROCESS_LIFETIME: &str = "Sandboxed Bash commands have separate PID namespaces: detached children (including tmux new-session -d and nohup) are stopped when the owning command exits. For a tmux live check, run the entire drive in one call, or use background: true and keep the command alive after starting the server (for example: while tmux -S /tmp/live.sock has-session -t live 2>/dev/null; do sleep 1; done). Later calls can drive that server through the same explicit socket path. background: true alone does not keep a daemon alive after its launching command exits. Stop the job when finished.";
 
