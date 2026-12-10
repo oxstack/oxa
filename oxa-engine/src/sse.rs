@@ -1,12 +1,17 @@
 //! A1: SSE parsing and the streaming POST.
-use crate::http::{
-    build_request, connect, framing_of, header, parse_head, tls_client, tls_error, BodyDecoder, Conn,
-};
+#[cfg(not(feature = "https"))]
+use crate::http::https_disabled;
+use crate::http::{build_request, connect, framing_of, header, parse_head, BodyDecoder, Conn};
+#[cfg(feature = "https")]
+use crate::http::{tls_client, tls_error};
 use crate::Url;
+#[cfg(feature = "https")]
 use oxa_http::client;
 use oxa_http::sse::{Frame, Framer};
 use oxa_proto::{codes, CancelToken, OxaError};
+#[cfg(feature = "https")]
 use std::cell::Cell;
+#[cfg(feature = "https")]
 use std::time::Duration;
 
 /// One parsed SSE item.
@@ -217,6 +222,10 @@ fn post_with_policy(
     cancel: &CancelToken,
     on: &mut dyn FnMut(SseEvent) -> Flow,
 ) -> Result<SseEnd, OxaError> {
+    #[cfg(not(feature = "https"))]
+    if url.tls {
+        return Err(https_disabled());
+    }
     let opts = policy.stream;
     let mut all: Vec<(&str, String)> = headers.to_vec();
     if !has_header(headers, "content-type") {
@@ -225,6 +234,7 @@ fn post_with_policy(
     if !has_header(headers, "accept") {
         all.push(("Accept", "text/event-stream".to_string()));
     }
+    #[cfg(feature = "https")]
     if url.tls {
         return post_https(url, path, &all, body, policy, cancel, on);
     }
@@ -310,6 +320,7 @@ fn post_with_policy(
     Err(broken("the engine closed the stream before [DONE]"))
 }
 
+#[cfg(feature = "https")]
 fn post_https(
     url: &Url,
     path: &str,
@@ -333,6 +344,7 @@ fn post_https(
     post_with_client(tls_client()?, &req, policy.maximum, cancel, on)
 }
 
+#[cfg(feature = "https")]
 fn post_with_client(
     client: &client::Client,
     req: &client::Request<'_>,
@@ -452,9 +464,14 @@ fn broken(what: &str) -> OxaError {
 
 #[cfg(test)]
 mod tests {
-    use super::{client, post_with_client, CancelToken, Flow, SseEvent, SseParser};
+    #[cfg(feature = "https")]
+    use super::{client, post_with_client, CancelToken, Flow};
+    use super::{SseEvent, SseParser};
+    #[cfg(feature = "https")]
     use std::io::{BufRead, BufReader, Write};
+    #[cfg(feature = "https")]
     use std::net::TcpListener;
+    #[cfg(feature = "https")]
     use std::time::Duration;
 
     fn data(text: &str) -> SseEvent {
@@ -499,6 +516,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(feature = "https")]
     fn shared_client_delivers_events_and_http_errors() {
         let client = client::Client::new(client::reqwest_builder(client::Profile::Remote)).unwrap();
         for (status, body) in [

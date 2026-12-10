@@ -9,7 +9,7 @@ publish.workspace = true
 [dependencies]
 oxa-http = { workspace = true, features = ["client"] }
 oxa-proto.workspace = true
-oxa-engine.workspace = true
+oxa-engine = { workspace = true, features = ["https"] }
 serde_json.workspace = true
 tokio = { version = "1", features = ["sync"] }
 nix = { version = "0.30", features = ["signal", "process", "fs", "user"] }

@@ -117,8 +117,10 @@ fn launch(input: &mut impl BufRead) -> Result<(Session, oxa_config::Dirs, &'stat
         return Err(invalid("invalid managed session or model limits"));
     }
     let endpoint = Url::parse(&config.endpoint).map_err(|_| invalid("invalid managed endpoint"))?;
-    if !endpoint.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
-        return Err(invalid("the managed endpoint must be a numeric loopback address"));
+    if endpoint.tls || !endpoint.host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback()) {
+        return Err(invalid(
+            "the managed endpoint must be an HTTP numeric loopback address",
+        ));
     }
     let engine = HttpEngine::new(&config.endpoint, config.token)?.with_managed_model(EngineInfo {
         base_url: config.endpoint,

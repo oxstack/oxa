@@ -9,11 +9,12 @@ license.workspace = true
 publish.workspace = true
 
 [features]
-default = []
+default = ["https"]
+https = ["oxa-http/client"]
 in-process-gateway = ["dep:oxc-gateway", "dep:tokio"]
 
 [dependencies]
-oxa-http = { workspace = true, features = ["client"] }
+oxa-http.workspace = true
 oxa-proto.workspace = true
 serde_json.workspace = true
 oxc-gateway = { path = "../oxc-gateway", default-features = false, features = ["anthropic-gateway", "upstream-openai"], optional = true }

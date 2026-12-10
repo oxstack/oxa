@@ -29,7 +29,7 @@ publish = false
 # internal
 oxa-proto = { path = "oxa-proto" }
 oxa-http = { path = "oxa-http" }
-oxa-engine = { path = "oxa-engine" }
+oxa-engine = { path = "oxa-engine", default-features = false }
 oxc-gateway = { path = "oxc-gateway", default-features = false }
 oxc-local = { path = "oxc-local" }
 oxa-session = { path = "oxa-session" }
