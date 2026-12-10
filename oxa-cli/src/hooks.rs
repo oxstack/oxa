@@ -16,10 +16,8 @@
 //! * **web_search** (`oxa-web`, O-169) unless `--no-web-search`, `OXA_WEB_SEARCH=0`,
 //!   `oxa.webSearch.enabled: false` or `oxa.webSearch.provider: "none"`; the tool itself is
 //!   declared per epoch only with a key and never offline.
-//! * **builtin:subagent** (E11, O-146): on by default except on the Rust Flash engine and models
-//!   below 32K (decided once per epoch: the tool is part of the frozen prefix, W3);
-//!   `oxa.subagent.enabled` wins when set. Never in a subagent child (`HookInputs::nested`,
-//!   depth 1). Agents: `<agent dir>/agents/*.md`, then the trusted project's
+//! * **builtin:subagent**: available with configured agents when `oxa.subagent.enabled` is true.
+//!   Never in a subagent child (`HookInputs::nested`, depth 1). Agents: `<agent dir>/agents/*.md`, then the trusted project's
 //!   `.oxa/agents/*.md` (`discover_agents`). The child binary is this executable
 //!   (`std::env::current_exe`). It comes before codemode, so a codemode script can call it
 //!   (through the same serial gate: one child at a time).
@@ -360,14 +358,7 @@ pub fn build_hooks(i: &HookInputs<'_>, notices: &mut Vec<(Level, String)>) -> Re
         .push(Arc::new(crate::wait_probe::ProbeHooks::new(i.cwd, &i.dirs.home)));
 
     // ---- builtin:subagent ----
-    // O-146: built unless switched off; the hook set itself declares the tool per epoch (on by
-    // default, off on Flash and below 32K: `SubagentHooks::declared_for`).
-    if !i.nested
-        && i.settings
-            .get(SubagentHooks::SETTING_ENABLED)
-            .and_then(|v| v.as_bool())
-            != Some(false)
-    {
+    if !i.nested && i.settings.bool(SubagentHooks::SETTING_ENABLED, true) {
         match std::env::current_exe() {
             Ok(bin) => {
                 let agents = discover_agents(i.dirs, i.cwd, i.trusted);

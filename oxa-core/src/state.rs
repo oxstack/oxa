@@ -44,7 +44,8 @@ pub struct SessionState {
     pub sref: SessionRef,
     pub tree: Tree,
     pub transcript: Transcript,
-    pub prefix: FrozenPrefix,
+    /// Shared by requests and background prefills until the next epoch.
+    pub prefix: Arc<FrozenPrefix>,
     pub info: EngineInfo,
     pub model: String,
     pub thinking: ThinkingLevel,

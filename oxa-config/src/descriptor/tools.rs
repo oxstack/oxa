@@ -49,9 +49,9 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         Group::Tools,
         "Tools",
         "Repeat guard",
-        "Note, then stop, when a tool call repeats with the same result.",
+        "Substitute a note for repeated tool results and warn if repeats continue.",
     )
-    .key(Kind::Bool, "true")
+    .key(Kind::Bool, "false")
     .toggle()
     .apply(Apply::Reload)
     .web(WebEdit::Edit),
@@ -277,21 +277,9 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         Group::Workers,
         "Subagents",
         "Subagents",
-        "The subagent tool. Auto: on, except on small models.",
+        "Offer delegation when at least one agent is configured.",
     )
-    .key(Kind::Bool, "null")
-    .control(Control::TriState)
-    .eff("\"auto\"")
-    .apply(Apply::Reload)
-    .web(WebEdit::Edit),
-    d(
-        "oxa.subagent.smallContext",
-        Group::Workers,
-        "Subagents",
-        "Subagents on small models",
-        "Offer subagents on a model with a window below 32K.",
-    )
-    .key(Kind::Bool, "false")
+    .key(Kind::Bool, "true")
     .toggle()
     .apply(Apply::Reload)
     .web(WebEdit::Edit),

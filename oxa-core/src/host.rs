@@ -1524,7 +1524,8 @@ mod tests {
                 sections: Vec::new(),
                 tools_json: String::new(),
                 sha256: [0u8; 32],
-            },
+            }
+            .into(),
             model: info.model.clone(),
             thinking: ThinkingLevel::Off,
             mode: Mode::Workspace,

@@ -840,8 +840,7 @@ fn tools_018() {
 
 /// TOOLS-019 (P): tool selection with defaults, `--tools`, `-xt`, `-nbt`, `-nt`, globs; exclusion wins.
 /// pi: `cli.md#tools`. INVARIANT (W3): resolved once per prefix epoch; the list is the frozen `tools` array.
-/// INVARIANT: lead defaults include ask plus subagent when an agent is available and O-146
-/// offers it (not Flash, not below 32K); it is selected like a built-in.
+/// INVARIANT: lead defaults include ask plus subagent when an agent is available and select it like a built-in.
 #[test]
 fn tools_019() {
     let env = TestEnv::new();
@@ -883,7 +882,7 @@ fn tools_019() {
             out,
             reqs: srv.requests(),
         };
-        assert_eq!(declared_names(&ran), lead, "{what}: the eight lead built-ins");
+        assert_eq!(declared_names(&ran), all, "{what}: the default tools");
     }
     assert_eq!(
         offered(&env, &["-t", "read,ls"]),

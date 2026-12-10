@@ -11,8 +11,7 @@
 //! the parent's events and session file, and the processes left behind (none). Every wait is
 //! bounded.
 //!
-//! The tool is on by default on a large non-Flash model (O-146; the fake's default model is
-//! one), so no setting is needed unless a row is about the setting.
+//! When an agent is available, the tool is on by default across models.
 //! Conventions: `invariant: <name>` names what forces each adapted row (all rows here are A);
 //! a row the product does not implement fails with a message that starts `RED <ID>:`.
 
@@ -866,52 +865,35 @@ fn eng_016() {
     assert_eq!(tool_result(parent_reqs[2]), "short result");
 }
 
-/// ENG-017: the tool is not declared on a model whose context is below 32000 unless
-/// `oxa.subagent.smallContext`; re-evaluated at a model switch.
-/// invariant: W3 (the declaration is part of the frozen prefix and changes only with a new
-/// epoch); Flash: 16K context, disk parks only.
+/// ENG-017: model switches do not hide a configured delegation tool.
+/// invariant: W3 (each model epoch includes the configured default tool selection).
 #[test]
 fn eng_017() {
-    let opts = || FakeOpts {
+    let env = env_with(Some(r#"{"compaction":{"reserveTokens":1000}}"#));
+    let opts = FakeOpts {
         model: "big".to_string(),
-        models: vec![FakeModel::moe("big", 65_536), FakeModel::moe("small", 30_000)],
+        models: vec![
+            FakeModel::moe("big", 65_536),
+            // Keep the scripted session within the switch's compaction reserve.
+            FakeModel::moe("small", 24_576),
+            FakeModel::flash("flash", 24_576, Some(2048)),
+        ],
         ..FakeOpts::default()
     };
-    // A small reserve keeps the switch to the 30K model within its hard limit.
-    let base = r#""compaction": {"reserveTokens": 1000}"#;
-    for (settings, small_declares) in [
-        (format!("{{{base}}}"), false),
-        (
-            format!("{{{base}, \"oxa\": {{\"subagent\": {{\"smallContext\": true}}}}}}"),
-            true,
-        ),
-    ] {
-        let env = env_with(Some(&settings));
-        let server = fake(vec![text("one"), text("two"), text("three")], opts());
-        let mut rpc = Rpc::start(&env, &server.url());
-        rpc.prompt("on the big model");
-        rpc.ok(json!({"type": "set_model", "provider": "oxe", "modelId": "small"}));
-        rpc.prompt("on the small model");
-        rpc.ok(json!({"type": "set_model", "provider": "oxe", "modelId": "big"}));
-        rpc.prompt("big again");
-        assert_eq!(rpc.finish(), Some(0));
-        let reqs: Vec<Recorded> = sorted(&server).into_iter().filter(|r| r.max_tokens > 0).collect();
-        assert_eq!(reqs.len(), 3, "{settings}");
-        assert_eq!(reqs[1].model, "small");
-        assert!(
-            declares_subagent(&reqs[0]),
-            "{settings}: declared on the 64K model"
-        );
-        assert_eq!(
-            declares_subagent(&reqs[1]),
-            small_declares,
-            "{settings}: the 30K model (below 32000)"
-        );
-        assert!(
-            declares_subagent(&reqs[2]),
-            "{settings}: declared again after the switch back"
-        );
+    let server = fake(vec![text("one"), text("two"), text("three")], opts);
+    let mut rpc = Rpc::start(&env, &server.url());
+    rpc.prompt("on the big model");
+    for model in ["small", "flash"] {
+        rpc.ok(json!({"type": "set_model", "provider": "oxe", "modelId": model}));
+        rpc.prompt(&format!("on {model}"));
     }
+    assert_eq!(rpc.finish(), Some(0));
+    let reqs: Vec<Recorded> = sorted(&server).into_iter().filter(|r| r.max_tokens > 0).collect();
+    assert_eq!(
+        reqs.iter().map(|r| r.model.as_str()).collect::<Vec<_>>(),
+        ["big", "small", "flash"]
+    );
+    assert!(reqs.iter().all(declares_subagent));
 }
 
 /// ENG-018: before the first child of a call the parent is parked (one zero-token request with

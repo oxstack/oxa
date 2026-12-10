@@ -81,7 +81,7 @@ fn build(env: &TestEnv, engine: Arc<dyn Engine>, compact: CompactPolicy, setting
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: ThinkingLevel::Off,
@@ -380,8 +380,9 @@ fn invalidated_by_rebase() {
 #[test]
 fn invalidated_by_prefix_epoch() {
     invalidated_by(|st| {
-        st.prefix.sections[0].1 = "You are another test agent.".to_string();
-        st.prefix.sha256 = Sha256::digest(st.prefix.hash_input()).into();
+        let prefix = Arc::make_mut(&mut st.prefix);
+        prefix.sections[0].1 = "You are another test agent.".to_string();
+        prefix.sha256 = Sha256::digest(prefix.hash_input()).into();
         st.stats.epochs += 1;
     });
 }

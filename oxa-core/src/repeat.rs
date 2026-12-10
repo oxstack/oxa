@@ -1,4 +1,4 @@
-//! The repeat guard for identical tool calls (`oxa.toolRepeatGuard`, default on).
+//! The repeat guard for identical tool calls (`oxa.toolRepeatGuard`, default off).
 //!
 //! A model can fall into a loop where every reply is the same read call and every result is the
 //! same text (Block 1, 2026-11-14: 64 identical `read` calls of one 10-line range under greedy
@@ -45,7 +45,7 @@ use crate::SessionState;
 use oxa_proto::{Role, Value, WireImage, WireMsg};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-/// The setting that turns the guard off (default on).
+/// The setting that enables the guard.
 pub const SETTING: &str = "oxa.toolRepeatGuard";
 /// The setting that caps the model replies of one run (default unset: no limit).
 pub const MAX_TURNS: &str = "oxa.maxTurns";
@@ -74,11 +74,8 @@ pub(crate) fn judge(
     name: &str,
     args_raw: &str,
     result: &str,
-    in_batch: &[(&str, &str, &str, bool)],
+    in_batch: &[(&str, &str, String, bool)],
 ) -> Verdict {
-    if !st.settings.bool(SETTING, true) {
-        return Verdict::Pass;
-    }
     let Some(args) = parse(args_raw) else {
         return Verdict::Pass;
     };

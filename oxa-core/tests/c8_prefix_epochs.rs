@@ -99,7 +99,8 @@ fn fixture(env: &TestEnv, engine: Arc<dyn Engine>, hooks: Vec<Arc<dyn Hooks>>) -
             sections: Vec::new(),
             tools_json: "[]".to_string(),
             sha256: [0u8; 32],
-        },
+        }
+        .into(),
         info,
         model: "fake-model".to_string(),
         thinking: ThinkingLevel::Off,
@@ -238,7 +239,7 @@ fn resume_replays_stored_bytes() {
     env.write("work/AGENTS.md", "v2 rules\n");
     let branch = st.tree.branch(st.tree.leaf());
     let replayed = replay_prefix(&branch).expect("stored prefix");
-    assert_eq!(replayed, st.prefix, "resume replays the stored bytes");
+    assert_eq!(&replayed, st.prefix.as_ref(), "resume replays the stored bytes");
     assert!(replayed.system_text().contains("v1 rules"));
     assert!(
         !replayed.system_text().contains("v2 rules"),
@@ -250,7 +251,7 @@ fn resume_replays_stored_bytes() {
     for e in &branch {
         t.apply(e);
     }
-    assert_eq!(t.prefix(), Some(&st.prefix));
+    assert_eq!(t.prefix(), Some(st.prefix.as_ref()));
 
     // Only /reload picks the change up.
     assert!(reload(&mut st, &mut VecSink(Vec::new()), &mut ui).expect("reload"));

@@ -163,7 +163,7 @@ fn state_with(
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: level,

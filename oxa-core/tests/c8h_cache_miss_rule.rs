@@ -75,7 +75,7 @@ fn build(
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: ThinkingLevel::Off,
@@ -376,7 +376,7 @@ fn cold_after_a_new_epoch_is_reported() {
     let env = TestEnv::new();
     let (mut st, _eng) = session(&env, vec![ScriptTurn::text("a"), cold("b")], false);
     // A session starts with its epoch entry (`start_new`); the switch appends the next one.
-    let prefix = st.prefix.clone();
+    let prefix = st.prefix.as_ref().clone();
     append_entry(&mut st, EntryBody::Prefix(prefix.clone())).expect("first epoch");
     turn(&mut st, "one");
     append_entry(&mut st, EntryBody::Prefix(prefix)).expect("epoch");

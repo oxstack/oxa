@@ -206,7 +206,11 @@ fn prefix_bytes_and_the_anchor() {
             rows.push((
                 subagent,
                 case.label,
-                open(&env, &cwd, case.settings, subagent).inner().prefix.clone(),
+                open(&env, &cwd, case.settings, subagent)
+                    .inner()
+                    .prefix
+                    .as_ref()
+                    .clone(),
             ));
         }
     }

@@ -944,12 +944,12 @@ fn cli_027() {
     assert_eq!(tool_names(&reqs[0]), names(&["read", "ls"]));
     let minus = tool_names(&reqs[1]);
     assert!(!minus.contains(&"ls".to_string()) && minus.contains(&"read".to_string()));
-    // Lead defaults include ask plus subagent where O-146 offers it.
+    // Lead defaults include ask plus subagent when an agent is configured.
     let default_minus_ls = names(&[
         "ask", "bash", "edit", "find", "grep", "read", "subagent", "wait", "write",
     ]);
     assert_eq!(minus, default_minus_ls, "the default selection minus ls");
-    // Below 32K subagent is not offered, but lead-only ask remains.
+    // A smaller model uses the same tool selection.
     let small = fake_opts(
         &turns(&["a"]),
         FakeOpts {
@@ -964,7 +964,7 @@ fn cli_027() {
     ));
     assert_eq!(
         tool_names(&small.requests()[0]),
-        names(&["ask", "bash", "edit", "find", "grep", "read", "wait", "write"]),
+        default_minus_ls,
         "the default selection minus ls on a model below 32K"
     );
     let mixed = run(&env, &server.url(), &["-p", "-t", "read,+ls", "x"]);
@@ -1074,7 +1074,7 @@ fn cli_031() {
 
 // pi: cli.md default enabled tools are read, bash, edit, write (`defaultTools` changes them)
 // invariant: all eight lead built-ins on by default, plus `subagent` with an available agent
-// where O-146 offers it (not Flash, not below 32K); an explicit defaultTools replaces them
+// on every model; an explicit defaultTools replaces them
 #[test]
 fn cli_032() {
     let server = fake(&turns(&["a", "b"]));
@@ -1084,12 +1084,12 @@ fn cli_032() {
         "---\nname: worker\ndescription: Test worker\n---\nDo the assigned task.\n",
     );
     ok(&run(&env, &server.url(), &["-p", "--no-session", "x"]));
-    // The fake's default model is large and not Flash: eight lead built-ins and subagent.
+    // An available agent adds delegation to the eight default lead tools.
     let mut defaults = all_tools();
     defaults.push("subagent".to_string());
     defaults.sort();
     assert_eq!(tool_names(&server.requests()[0]), defaults);
-    // Flash and models below 32K keep ask, but do not offer subagent.
+    // Flash and small-context models use the same defaults.
     let flash = FakeOpts {
         model: "flash".to_string(),
         models: vec![FakeModel::flash("flash", 65536, Some(2048))],
@@ -1104,8 +1104,8 @@ fn cli_032() {
         ok(&run(&env, &srv.url(), &["-p", "--no-session", "x"]));
         assert_eq!(
             tool_names(&srv.requests()[0]),
-            all_tools(),
-            "{what}: the eight lead built-ins"
+            defaults,
+            "{what}: default tools include delegation"
         );
     }
     env.write(

@@ -296,7 +296,7 @@ impl Session {
             },
             tree: Tree::default(),
             transcript: Transcript::default(),
-            prefix: empty_prefix(),
+            prefix: empty_prefix().into(),
             model: model.unwrap_or_else(|| info.model.clone()),
             thinking: thinking.unwrap_or(startup_thinking),
             // `--mode` / `--plan` first, then the `oxa.mode` setting (default `workspace`).
@@ -357,7 +357,7 @@ impl Session {
         };
         let st = &mut self.st;
         // The seed replaces the child's own prefix (one edit, not a run: W3).
-        st.prefix = prefix.clone();
+        st.prefix = Arc::new(prefix.clone());
         st.transcript = oxa_session::Transcript::default();
         crate::agent_loop::persist(st, EntryBody::Prefix(prefix), sink)?;
         for msg in wire {
@@ -1766,7 +1766,7 @@ fn restore_locked(
     // gone, so the session takes the single default from here on. No migration.
     match replayed {
         Some(prefix) => {
-            st.prefix = prefix;
+            st.prefix = Arc::new(prefix);
             // The stored prefix declares `wait` and the goal controls; bind live handlers to them.
             crate::epoch::rebind_tools(st, sink);
             let enabled = st.compact.enabled;

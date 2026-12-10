@@ -1418,8 +1418,7 @@ fn set_018() {
         rig
     }
     // invariant: with an available agent, the lead defaults include ask plus subagent
-    // where O-146 offers it (not on the Rust Flash engine, not below a 32K window); the selection
-    // is resolved once per prefix epoch (W3), so it is visible on the first request.
+    // on every model. Selection is resolved once per prefix epoch.
     let rig = with_agent(&[]);
     ok(&rig.print(&[]));
     assert_eq!(
@@ -1434,8 +1433,8 @@ fn set_018() {
         ok(&rig.print(&[]));
         assert_eq!(
             tools(&rig.bodies()[0]),
-            ["ask", "bash", "edit", "find", "grep", "ls", "read", "wait", "worker", "write"],
-            "{what}: the default set is the lead built-ins and worker"
+            ["ask", "bash", "edit", "find", "grep", "ls", "read", "subagent", "wait", "worker", "write"],
+            "{what}: the default tools include delegation"
         );
     }
 
@@ -1453,7 +1452,7 @@ fn set_018() {
     ok(&rig.print(&[]));
     assert_eq!(
         tools(&rig.bodies()[0]),
-        ["ask", "edit", "find", "grep", "ls", "read", "wait", "worker", "write"],
+        ["ask", "edit", "find", "grep", "ls", "read", "subagent", "wait", "worker", "write"],
         "-name removes (below 32K)"
     );
 

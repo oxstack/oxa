@@ -13,8 +13,7 @@ use crate::SessionState;
 use oxa_config::Settings;
 use oxa_proto::ToolTune;
 
-/// A context window below this is "small" (T4, R5). The same bound `subagent::MIN_CONTEXT`
-/// uses for the subagent tool.
+/// A context window below this is "small" (T4, R5).
 pub(crate) const SMALL_CONTEXT: u32 = 32_000;
 /// T8: lines of the first page of `read` on a large file.
 const PAGE_LINES: u32 = 400;

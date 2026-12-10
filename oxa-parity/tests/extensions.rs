@@ -1552,11 +1552,9 @@ fn ext_091() {
     );
 }
 
-/// EXT-092 (A): the subagent example extension is oxa's `builtin:subagent`. O-146: its
-/// `subagent` tool requires an available agent. With one installed it is on by default on a
-/// large non-Flash model, off on the Rust Flash engine and below a 32K window; an explicit
-/// `oxa.subagent.enabled` wins (`true` on any model, `false` never). An extension does not
-/// bypass the agent requirement.
+/// EXT-092 (A): the subagent example extension is oxa's `builtin:subagent`.
+/// The tool is on by default when an agent is available. An extension still needs an agent
+/// definition, and `oxa.subagent.enabled=false` disables the tool.
 /// Invariant: E11 (child processes, parent parked; O-146 default; oxa.subagent.enabled).
 #[test]
 fn ext_092() {
@@ -1621,7 +1619,7 @@ fn ext_092() {
     ] {
         let r = run_on(opts(), None);
         assert_eq!(r.code, Some(0), "{what}: {}", r.err);
-        assert!(!declares(&r), "{what}: off by default");
+        assert!(declares(&r), "{what}: on by default");
         assert!(
             declares(&run_on(opts(), enabled)),
             "{what}: enabled declares the tool"
