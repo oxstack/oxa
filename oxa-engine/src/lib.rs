@@ -5,8 +5,8 @@
 //! * [`build_body`] and [`build_headers`] are pure. W1 (messages byte-append), W2 (exact echo),
 //!   W3 (prefix bytes) and W6 (explicit sampling) are tested on their output; nothing else in
 //!   the default HTTP transport builds a request.
-//! * The default HTTP transport uses `std::net::TcpStream`. The optional native gateway
-//!   borrows [`ChatRequest`] directly and owns its provider transport.
+//! * Plain HTTP uses `std::net::TcpStream`; HTTPS uses the shared pooled HTTP client. The
+//!   optional native gateway borrows [`ChatRequest`] directly and owns its provider transport.
 //! * **Liveness.** SSE comments (`: prefill`, `: queued`) count as liveness. There is one silence
 //!   limit (no byte for `silence_limit_ms`) and no wall-clock limit: 16 minutes of comments is
 //!   not an error.

@@ -5,7 +5,7 @@ use oxa_interactive::{
     oxa_activity_line, oxa_footer, oxa_hint_bar, oxa_hud, oxa_splash, oxa_title_text, Activity, BudgetMeter,
     BudgetScope, BudgetUnit, HeaderInfo, HintContext, Skin, StatusModel, ViewModel,
 };
-use oxa_proto::{Mode, ThinkingLevel};
+use oxa_proto::{Autonomy, Mode, ThinkingLevel};
 use oxa_tui::{strip_ansi, visible_width, ColorMode, Theme};
 
 /// A coloured theme (the `oxa` palette may still be plain while U1 lands).
@@ -23,6 +23,7 @@ fn full_status() -> StatusModel {
         model: "qwen3-coder-30b".to_string(),
         thinking: Some(ThinkingLevel::Medium),
         mode: Some(Mode::Workspace),
+        autonomy: Autonomy::Yolo,
         context_tokens: 15_000,
         n_ctx: 33_000,
         last_cached: Some(14_737),
@@ -1000,7 +1001,7 @@ fn splash_has_logo_and_part_of_suite_at_120() {
     let text = strip_ansi(&lines.join("\n"));
     assert!(text.contains("▄▀▀▄ ▀▄ ▄▀ ▄▀▀▄"), "{text}");
     assert!(text.contains("OXA v0.2.0"), "{text}");
-    assert!(text.contains("part of ox-llm"), "{text}");
+    assert!(text.contains("written by Oscar"), "{text}");
     assert!(text.contains("qwen3-coder-30b"), "{text}");
     assert!(text.contains("http://127.0.0.1:8090"), "{text}");
     assert!(text.contains("theme oxa"), "{text}");

@@ -165,6 +165,7 @@ fn run_inner(
     let mut idle_streak: u32 = 0;
     // `oxa.maxTurns` (default unset: no limit): model replies of this run (#507).
     let max_turns = st.settings.u32(crate::repeat::MAX_TURNS, 0);
+    let stream_repeat_guard = st.settings.user_bool(crate::loopguard::SETTING, false);
     'turns: loop {
         if crate::goal::terminal(st) {
             return Ok(RunEnd::Stopped);
@@ -305,8 +306,7 @@ fn run_inner(
                 inner: &mut *sink,
                 text: String::new(),
                 got_data: false,
-                detector: crate::loopguard::LoopDetector::new(),
-                reasoning_detector: crate::loopguard::LoopDetector::new(),
+                repeat: stream_repeat_guard.then(StreamRepeat::default),
                 cancel: st.shared.cancel.clone(),
                 looped: false,
             };
@@ -339,7 +339,7 @@ fn run_inner(
                         format!("{REPEAT_STOP} (the same block of text repeated)."),
                     )
                     .with_hint(
-                        "Rephrase the request or try again; the partial reply is shown but not sent back.",
+                        "Rephrase the request or turn off oxa.streamRepeatGuard to allow repeated output. The partial reply is kept for display only.",
                     ))
                 }
                 other => other,
@@ -735,12 +735,13 @@ fn run_inner(
         account_reply(st, turn.timings, usage);
         st.last_usage = usage.reported();
         crate::goal::checkpoint(st, true, sink)?;
-        // F4: capabilities that only a loaded engine reports (`/props` `oxe_hints`): re-read
-        // once after the first reply while `prefill_only` is still false, and after a request
-        // that recovered from a model load or restart. Never per request otherwise.
+        // Some local engines discover capabilities only after loading the model. Recheck once
+        // after that first reply, or when a reload or recovery requested fresh metadata.
         let gate = &st.shared.gate;
         let reread = gate.reread_info.swap(false, std::sync::atomic::Ordering::SeqCst)
             || (!st.info.prefill_only
+                && !st.info.caps.remote
+                && st.engine.late_capabilities()
                 && !gate
                     .info_rechecked
                     .swap(true, std::sync::atomic::Ordering::SeqCst));
@@ -1152,9 +1153,9 @@ fn run_inner(
 /// after `turn_start` (json.md "Event sequence"). Those are the user `Msg` entries of the
 /// active branch since the last reply or failed request; hidden custom messages are not
 /// announced (they are not user messages in pi either).
-fn announce_user_messages(st: &mut SessionState, sink: &mut dyn EventSink) {
+fn announce_user_messages(st: &SessionState, sink: &mut dyn EventSink) {
     let mut fresh: Vec<EventMessage> = Vec::new();
-    for e in st.tree.branch(st.tree.leaf()).iter().rev() {
+    for e in st.tree.branch_from(st.tree.leaf()) {
         match &e.body {
             EntryBody::Msg { wire, .. } if wire.role == Role::User => fresh.push(EventMessage {
                 msg: wire.clone(),
@@ -1576,11 +1577,15 @@ struct Capture<'a> {
     inner: &'a mut dyn EventSink,
     text: String,
     got_data: bool,
-    detector: crate::loopguard::LoopDetector,
-    /// #513: a loop inside the reasoning is stopped the same way (kept apart from the answer).
-    reasoning_detector: crate::loopguard::LoopDetector,
+    repeat: Option<StreamRepeat>,
     cancel: oxa_proto::CancelToken,
     looped: bool,
+}
+
+#[derive(Default)]
+struct StreamRepeat {
+    text: crate::loopguard::LoopDetector,
+    reasoning: crate::loopguard::LoopDetector,
 }
 
 impl EventSink for Capture<'_> {
@@ -1588,27 +1593,31 @@ impl EventSink for Capture<'_> {
         if let AgentEvent::MessageStart { .. } = e {
             self.text.clear();
             self.got_data = false;
-            self.detector.reset();
-            self.reasoning_detector.reset();
+            if let Some(repeat) = &mut self.repeat {
+                repeat.text.reset();
+                repeat.reasoning.reset();
+            }
             self.looped = false;
         }
         if let AgentEvent::MessageUpdate { delta, .. } = e {
             self.got_data = true;
-            match delta {
+            let repeats = match delta {
                 oxa_proto::MessageDelta::TextDelta { delta, .. } => {
                     self.text.push_str(delta);
-                    if !self.looped && self.detector.push(delta) {
-                        self.looped = true;
-                        self.cancel.cancel();
-                    }
+                    !self.looped && self.repeat.as_mut().is_some_and(|repeat| repeat.text.push(delta))
                 }
-                oxa_proto::MessageDelta::ThinkingDelta { delta, .. }
-                    if !self.looped && self.reasoning_detector.push(delta) =>
-                {
-                    self.looped = true;
-                    self.cancel.cancel();
+                oxa_proto::MessageDelta::ThinkingDelta { delta, .. } => {
+                    !self.looped
+                        && self
+                            .repeat
+                            .as_mut()
+                            .is_some_and(|repeat| repeat.reasoning.push(delta))
                 }
-                _ => {}
+                _ => false,
+            };
+            if repeats {
+                self.looped = true;
+                self.cancel.cancel();
             }
         }
         self.inner.emit(e);

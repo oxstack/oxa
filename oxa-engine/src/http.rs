@@ -1,9 +1,11 @@
 //! A1: minimal HTTP/1.1 client over TcpStream.
+use oxa_http::client::{self, Client, Profile};
 use oxa_proto::{codes, CancelToken, OxaError};
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError};
+use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,12 +15,12 @@ pub(crate) const POLL: Duration = Duration::from_millis(100);
 const MAX_HEAD: usize = 64 * 1024;
 const ENGINE_HINT: &str = "start the engine or set OXA_ENGINE_URL";
 
-/// A parsed `http://host[:port][/base]` URL. `https` is rejected with `invalid` and a hint
-/// (the engine is plain HTTP).
+/// A parsed HTTP or HTTPS endpoint URL.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Url {
     pub host: String,
     pub port: u16,
+    pub tls: bool,
     /// Path prefix without a trailing slash (`""` or `/base`).
     pub base_path: String,
 }
@@ -27,35 +29,31 @@ impl Url {
     pub fn parse(s: &str) -> Result<Url, OxaError> {
         let s = s.trim();
         let bad = |msg: String, hint: &str| OxaError::new(codes::INVALID, msg).with_hint(hint);
-        if s.get(..8).is_some_and(|p| p.eq_ignore_ascii_case("https://")) {
+        let (scheme, rest) = s.split_once("://").unwrap_or_default();
+        let tls = scheme.eq_ignore_ascii_case("https");
+        if !tls && !scheme.eq_ignore_ascii_case("http") {
             return Err(bad(
-                format!("https is not supported for the engine URL: {s}"),
-                "the engine speaks plain HTTP; use http://host:port (TLS is not supported)",
+                "engine URL must start with http:// or https://".into(),
+                "use an HTTP endpoint, for example http://127.0.0.1:8080 or https://provider.example/v1",
             ));
         }
-        let rest = match s.get(..7) {
-            Some(p) if p.eq_ignore_ascii_case("http://") => &s[7..],
-            _ => {
-                return Err(bad(
-                    format!("engine URL must start with http://: {s}"),
-                    "use http://host:port, for example http://127.0.0.1:8080",
-                ))
-            }
-        };
+        if rest
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '?' | '#' | '\\'))
+        {
+            return Err(bad(
+                "engine URL has a query, fragment, backslash or whitespace".into(),
+                "provide an origin and an optional URL path",
+            ));
+        }
         let (authority, path) = match rest.find('/') {
             Some(i) => (&rest[..i], &rest[i..]),
             None => (rest, ""),
         };
-        if path.chars().any(|c| c == '?' || c == '#' || c.is_whitespace()) {
-            return Err(bad(
-                format!("engine URL has a query, fragment or whitespace: {s}"),
-                "the engine URL is http://host:port plus an optional base path",
-            ));
-        }
         if authority.contains('@') {
             return Err(bad(
-                format!("credentials in the engine URL are not supported: {s}"),
-                "remove the user part; the engine is local or on the LAN without auth",
+                "credentials in the engine URL are not supported".into(),
+                "set a separate API key for the endpoint",
             ));
         }
         let (host, port_text): (&str, Option<&str>) = match authority.strip_prefix('[') {
@@ -87,7 +85,13 @@ impl Url {
             ));
         }
         let port = match port_text {
-            None => 80,
+            None => {
+                if tls {
+                    443
+                } else {
+                    80
+                }
+            }
             Some(p) => p.parse::<u16>().ok().filter(|&p| p != 0).ok_or_else(|| {
                 bad(
                     format!("invalid port in engine URL: {p:?}"),
@@ -98,6 +102,7 @@ impl Url {
         Ok(Url {
             host: host.to_string(),
             port,
+            tls,
             base_path: path.trim_end_matches('/').to_string(),
         })
     }
@@ -107,10 +112,38 @@ impl Url {
     }
 
     pub(crate) fn openai_path<'a>(&self, path: &'a str) -> &'a str {
-        if self.has_openai_base() {
+        if self.has_openai_base() || (self.tls && !self.base_path.is_empty()) {
             path.strip_prefix("/v1").unwrap_or(path)
         } else {
             path
+        }
+    }
+
+    /// HTTPS endpoints and explicit OpenAI API paths use the portable request dialect.
+    pub(crate) fn standard_chat(&self) -> bool {
+        self.tls || self.has_openai_base()
+    }
+
+    pub fn check_engine_host(&self) -> Result<(), OxaError> {
+        oxa_proto::check_engine_host(&self.host).map_err(|e| {
+            if self.tls && e.code == codes::REMOTE_ENGINE {
+                OxaError::new(
+                    codes::REMOTE_ENGINE,
+                    format!("Refused to use the HTTPS engine at {}", self.host),
+                )
+                .with_hint("set \"oxa.engine.allowRemote\": true in the user settings.json")
+            } else {
+                e
+            }
+        })
+    }
+
+    pub(crate) fn request_url(&self, path: &str) -> String {
+        let scheme = if self.tls { "https" } else { "http" };
+        if self.host.contains(':') {
+            format!("{scheme}://[{}]:{}{}{path}", self.host, self.port, self.base_path)
+        } else {
+            format!("{scheme}://{}:{}{}{path}", self.host, self.port, self.base_path)
         }
     }
 }
@@ -140,6 +173,30 @@ pub struct HttpResponse {
 ///
 /// `timeout_ms` is the silence limit: no byte from the engine for that long is a `timeout`.
 pub fn http_request(r: &HttpRequest) -> Result<HttpResponse, OxaError> {
+    if r.url.tls {
+        r.url.check_engine_host()?;
+        let timeout = Duration::from_millis(r.timeout_ms.max(1));
+        let response = tls_client()?
+            .send(
+                &client::Request {
+                    method: r.method,
+                    url: &r.url.request_url(r.path),
+                    headers: r.headers,
+                    body: r.body,
+                    connect_timeout: timeout,
+                    silence: timeout,
+                    total: None,
+                    max_body: 16 * 1024 * 1024,
+                },
+                &CancelToken::new(),
+            )
+            .map_err(|e| tls_error(e, false))?;
+        return Ok(HttpResponse {
+            status: response.status,
+            headers: response.headers,
+            body: response.body,
+        });
+    }
     let never = CancelToken::new();
     let stream = connect(r.url, r.timeout_ms, &never)?;
     let mut conn = Conn::new(stream, &never, r.timeout_ms, codes::TIMEOUT, codes::ENGINE_HTTP)?;
@@ -170,6 +227,38 @@ pub fn http_request(r: &HttpRequest) -> Result<HttpResponse, OxaError> {
         headers: parsed.headers,
         body,
     })
+}
+
+pub(crate) fn tls_client() -> Result<&'static Client, OxaError> {
+    static TLS: OnceLock<Result<Client, client::Error>> = OnceLock::new();
+    TLS.get_or_init(|| {
+        Client::new(client::reqwest_builder(Profile::Remote).connect_timeout(Duration::from_secs(5)))
+    })
+    .as_ref()
+    .map_err(|e| OxaError::new(codes::INTERNAL, format!("initialize HTTPS client: {e:?}")))
+}
+
+pub(crate) fn tls_error(e: client::Error, streaming: bool) -> OxaError {
+    match e {
+        client::Error::Cancelled => aborted(),
+        client::Error::Connect(_, _) => {
+            OxaError::new(codes::ENGINE_DOWN, "cannot connect to the HTTPS engine")
+        }
+        client::Error::Timeout(client::Phase::Connect) => {
+            OxaError::new(codes::TIMEOUT, "HTTPS engine connection timed out")
+        }
+        client::Error::Timeout(_) if !streaming => {
+            OxaError::new(codes::TIMEOUT, "HTTPS engine response timed out")
+        }
+        e => OxaError::new(
+            if streaming {
+                codes::STREAM_BROKEN
+            } else {
+                codes::ENGINE_HTTP
+            },
+            format!("HTTPS engine request failed: {e:?}"),
+        ),
+    }
 }
 
 // ---- crate-internal plumbing shared with `sse.rs` ----
@@ -637,4 +726,22 @@ fn bad_chunk(what: &str) -> OxaError {
 /// Position of the first `needle` in `hay`.
 pub(crate) fn find(hay: &[u8], needle: &[u8]) -> Option<usize> {
     hay.windows(needle.len()).position(|w| w == needle)
+}
+
+#[cfg(test)]
+mod endpoint_tests {
+    use super::Url;
+
+    #[test]
+    fn api_base_can_be_versioned_or_use_a_provider_path() {
+        for (base, path) in [
+            ("http://localhost:8080", "/v1/models"),
+            ("http://localhost:8080/backend/v1", "/models"),
+            ("https://api.example", "/v1/models"),
+            ("https://api.example/v1beta/openai", "/models"),
+        ] {
+            let url = Url::parse(base).unwrap();
+            assert_eq!(url.openai_path("/v1/models"), path);
+        }
+    }
 }

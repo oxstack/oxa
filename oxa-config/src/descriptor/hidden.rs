@@ -121,7 +121,7 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         "oxa.done.waitForJobs",
         "",
     )
-    .key(Kind::Bool, "true")
+    .key(Kind::Bool, "false")
     .hidden(),
     // V020-OPTIMIZE #1 / #2: unset = on.
     // The per-prompt environment note (date, time, runtime facts): unset = on.

@@ -1206,14 +1206,31 @@ fn prepare(
     };
     notices.extend(crate::themes::theme_diagnostics(&theme_sources));
     let theme_paths = crate::themes::theme_paths(&theme_sources);
-    // O-182, #202: one switch for the policy of every session and for the subagent children.
-    // The command line wins; else `permissions.defaultMode` (a project may only lower it).
-    // `--permission-mode workspace|ask` alone keeps its old meaning: the table asks you.
     let kind = crate::run_kind::run_kind(env, &child, mode);
-    let level = a.level.unwrap_or_else(|| match kind {
-        crate::run_kind::RunKind::Attended => settings.default_permission_mode(),
-        crate::run_kind::RunKind::Unattended => settings.permission_mode_or(oxa_proto::PermissionMode::Auto),
-    });
+    let configured_table = settings.string("oxa.mode").as_deref().and_then(Mode::parse);
+    // A selected plan remains read-only even with a conflicting autonomy flag.
+    // An explicit autonomy mode otherwise starts in workspace, including on resume.
+    use oxa_proto::PermissionMode;
+    let level = match (a.permission_mode, a.level) {
+        (Some(Mode::Plan), _) => PermissionMode::Plan,
+        (_, Some(level)) => level,
+        _ => {
+            let default = match kind {
+                crate::run_kind::RunKind::Attended => settings.default_permission_mode(),
+                crate::run_kind::RunKind::Unattended => settings.permission_mode_or(PermissionMode::Auto),
+            };
+            match configured_table {
+                Some(Mode::Plan) => PermissionMode::Plan,
+                Some(Mode::Ask) if default.rank() > PermissionMode::Ask.rank() => PermissionMode::Ask,
+                _ => default,
+            }
+        }
+    };
+    let table_mode = if level == oxa_proto::PermissionMode::Plan {
+        Some(Mode::Plan)
+    } else {
+        a.permission_mode.or_else(|| a.level.map(|_| Mode::Workspace))
+    };
     let yolo = oxa_proto::YoloSwitch::new(level.autonomy());
     let yolo_level = matches!(level, oxa_proto::PermissionMode::Standard);
     // Keep the configured policy separate from the live yolo override. If the user leaves
@@ -1223,11 +1240,26 @@ fn prepare(
     if let Some(text) = crate::run_kind::no_sandbox_notice(kind, os_sandbox, yolo_level) {
         notices.push((Level::Info, text.to_string()));
     }
-    let layout = crate::sandbox_layout::layout(env, dirs, cwd, user_settings, &mut notices);
+    let layout = crate::sandbox_layout::layout(
+        env,
+        dirs,
+        cwd,
+        user_settings,
+        &mut notices,
+        os_sandbox && (!yolo_level || explicit_sandbox),
+    );
     let interactive = mode == RunMode::Interactive
         && kind == crate::run_kind::RunKind::Attended
         && level != oxa_proto::PermissionMode::Plan;
-    let sandbox: Arc<dyn Sandbox> = match Bwrap::detect(env.get("PATH").unwrap_or(""), &dirs.home) {
+    let path = env.get("PATH").unwrap_or("");
+    // Standard Bash starts on the host. Locate Bubblewrap for extensions or a
+    // later mode change and leave the process probe to the first actual use.
+    let sandbox_result = if yolo_level && !explicit_sandbox {
+        Bwrap::find(path, &dirs.home)
+    } else {
+        Bwrap::detect(path, &dirs.home)
+    };
+    let sandbox: Arc<dyn Sandbox> = match sandbox_result {
         Ok(mut b) => {
             b.layout = layout.clone();
             // #457: each session gets its own directory at /tmp (`Built::deps`).
@@ -1240,7 +1272,9 @@ fn prepare(
                 )),
             }
             let b = b.with_git_dirs(cwd);
-            notices.extend(b.layout.git.notes.iter().map(|n| (Level::Warning, n.clone())));
+            if os_sandbox && (!yolo_level || explicit_sandbox) {
+                notices.extend(b.layout.git.notes.iter().map(|n| (Level::Warning, n.clone())));
+            }
             Arc::new(b)
         }
         // No usable bubblewrap: interactive sessions run unsandboxed and say so, never claim
@@ -1309,10 +1343,6 @@ fn prepare(
         }
     }
 
-    let table_mode = match (a.permission_mode, level) {
-        (None, oxa_proto::PermissionMode::Plan) => Some(Mode::Plan),
-        (m, _) => m,
-    };
     if let Some(text) = oxa_proto::no_os_sandbox_notice() {
         notices.push((Level::Warning, text.to_string()));
     }
@@ -1351,6 +1381,8 @@ fn prepare(
         sandbox: &hook_sandbox,
         trusted: direct_project_trust,
         explicit_sandbox,
+        mode: table_mode.or(configured_table).unwrap_or(Mode::Workspace),
+        defer_mcp: table_mode.is_none() && !matches!(open, Open::New | Open::Ephemeral),
         nested: child.nested(),
         env,
         yolo: yolo.clone(),
@@ -2356,7 +2388,12 @@ pub(crate) fn engine_for(endpoint: &Endpoint) -> Result<Arc<dyn Engine>, OxaErro
 
 fn http_engine(endpoint: &Endpoint) -> Result<HttpEngine, OxaError> {
     Ok(HttpEngine::new(&endpoint.base_url, endpoint.api_key.clone())?
-        .with_compatible_limits(endpoint.context_window, endpoint.max_output_tokens))
+        .with_compatible_model(
+            endpoint.context_window,
+            endpoint.max_output_tokens,
+            endpoint.image_input,
+        )
+        .with_max_completion_tokens(endpoint.use_max_completion_tokens))
 }
 
 /// CLI-013: `--api-key` replaces the endpoint's key for this run (sent only as

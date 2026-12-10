@@ -639,11 +639,6 @@ impl<'a> Loop<'a> {
             return;
         };
         let level = switch.level();
-        let approved = switch.approved();
-        if self.vm.status.yolo_approved != approved {
-            self.vm.status.yolo_approved = approved;
-            self.dirty = true;
-        }
         if self.vm.status.autonomy != level {
             self.vm.status.autonomy = level;
             self.dirty = true;
@@ -654,44 +649,27 @@ impl<'a> Loop<'a> {
             return;
         }
         let initialized = self.yolo_shown.is_some();
-        let was_full = self.yolo_shown == Some(PermissionMode::Standard);
         self.yolo_shown = Some(mode);
         let full = mode == PermissionMode::Standard;
         self.dirty = true;
-        if full == was_full && self.vm.status.yolo == full {
-            return;
-        }
-        self.vm.status.yolo = full;
-        if full && initialized {
+        self.vm.status.yolo = full && initialized;
+        if self.vm.status.yolo {
             self.yolo_banner_since = now_ms();
             self.yolo_banner_until = now_ms() + 2500;
             if !self.yolo_noticed {
                 self.yolo_noticed = true;
                 self.push_notice(
                     Level::Info,
-                    "YOLO full access: no prompts for routine actions. /mode auto or Ctrl+Alt+O turns it off."
-                        .to_string(),
+                    "Standard mode: no routine approvals. /mode auto or Ctrl+Alt+O changes it.".to_string(),
                 );
             }
         } else {
             self.yolo_banner_until = 0;
         }
         self.install_theme(self.cool_theme.clone());
-        // pi's look has no HUD: the state is an extension-style status entry in its footer.
-        if !self.view.skin.is_oxa() {
-            if full {
-                self.vm
-                    .status
-                    .ext_status
-                    .insert("yolo".to_string(), "YOLO full access".to_string());
-            } else {
-                self.vm.status.ext_status.remove("yolo");
-            }
-        }
     }
 
-    /// #1512 S3: the pi skin shows the guard as an extension status entry, like the yolo one.
-    /// The oxa skin draws it in the HUD instead.
+    /// Show the Bash sandbox state in the plain footer. The Oxa skin displays it in its HUD.
     fn sync_guard(&mut self) {
         if self.view.skin.is_oxa() {
             return;
@@ -1268,7 +1246,6 @@ impl<'a> Loop<'a> {
             self.dirty = true;
         }
         self.follow_desktop_theme();
-        // O-182: the count of auto-approved questions moves while a run is active.
         self.sync_yolo();
     }
 
@@ -2211,7 +2188,7 @@ impl<'a> Loop<'a> {
                 self.overlay = Some(Overlay::Thinking(sel));
             }
             SelectorKind::Mode => {
-                let sel = crate::ModeSelector::new(self.permission_mode());
+                let sel = crate::ModeSelector::new(self.permission_mode(), self.vm.status.os_sandbox);
                 self.overlay = Some(Overlay::Mode(sel));
             }
             SelectorKind::Theme => {

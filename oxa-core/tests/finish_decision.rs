@@ -158,7 +158,7 @@ fn prove_it_is_off_by_default_and_can_be_turned_off() {
     assert_eq!(r.engine.requests().len(), 2);
 }
 
-fn goal_run(turns: Vec<ScriptTurn>, job_secs: u32) -> (Run, Arc<JobRegistry>) {
+fn goal_run(turns: Vec<ScriptTurn>, job_secs: u32, nudge: bool) -> (Run, Arc<JobRegistry>) {
     let env = TestEnv::new();
     let jobs = Arc::new(JobRegistry::new());
     jobs.set_sandbox(Arc::new(Direct));
@@ -178,7 +178,11 @@ fn goal_run(turns: Vec<ScriptTurn>, job_secs: u32) -> (Run, Arc<JobRegistry>) {
         deps(
             &env,
             engine.clone(),
-            json!({"envNote": false, "jobs": {"wakeOnFinish": false}}),
+            if nudge {
+                json!({"envNote": false, "jobs": {"wakeOnFinish": false}, "done": {"waitForJobs": true}})
+            } else {
+                json!({"envNote": false, "jobs": {"wakeOnFinish": false}})
+            },
             jobs.clone(),
         ),
         Open::New,
@@ -214,6 +218,7 @@ fn goal_done_with_a_running_job_waits_one_turn_for_it() {
             goal_done("d2"),
         ],
         1,
+        true,
     );
     let requests = r.engine.requests();
     assert_eq!(requests.len(), 3);
@@ -233,12 +238,25 @@ fn goal_done_with_a_running_job_waits_one_turn_for_it() {
 
 #[test]
 fn goal_done_twice_with_the_job_still_running_ends_with_a_record() {
-    let (r, jobs) = goal_run(vec![goal_done("d1"), goal_done("d2")], 30);
+    let (r, jobs) = goal_run(vec![goal_done("d1"), goal_done("d2")], 30, true);
     assert_eq!(r.engine.requests().len(), 2);
     assert_eq!(r.session.goal().unwrap().status, GoalStatus::Done);
     assert_eq!(r.session.stats().jobs_left, 1);
     assert_eq!(
         notices(&r.sink, "Run ended with background jobs still running: job-1"),
+        1
+    );
+    jobs.kill_all();
+}
+
+#[test]
+fn a_running_job_is_reported_without_an_extra_turn_by_default() {
+    let (r, jobs) = goal_run(vec![goal_done("d1")], 30, false);
+    assert_eq!(r.engine.requests().len(), 1);
+    assert_eq!(r.session.goal().unwrap().status, GoalStatus::Done);
+    assert_eq!(r.session.stats().jobs_left, 1);
+    assert_eq!(
+        notices(&r.sink, "Run ended with background jobs still running"),
         1
     );
     jobs.kill_all();

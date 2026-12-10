@@ -776,7 +776,11 @@ fn looping_reply_ends_failed_with_notice_and_is_not_sent_back() {
     let looping = format!("Start.\n\n{}", para.repeat(8));
     let mut turn = ScriptTurn::text(&looping);
     turn.chunk = 16;
-    let (mut st, eng) = state(&env, vec![turn, ScriptTurn::text("fine")], json!({}));
+    let (mut st, eng) = state(
+        &env,
+        vec![turn, ScriptTurn::text("fine")],
+        json!({"oxa": {"streamRepeatGuard": true}}),
+    );
     say(&mut st, "hi");
 
     let mut sink = VecSink::default();

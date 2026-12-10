@@ -58,13 +58,17 @@ const NON_ENGINE_PROVIDERS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Endpoint {
     pub name: String,
-    /// e.g. `http://127.0.0.1:8080`. Plain HTTP; the engine is local or on the LAN.
+    /// The engine's HTTP origin or HTTPS Chat Completions API base.
     pub base_url: String,
     /// Optional bearer key (literal or from the environment per models.json).
     pub api_key: Option<String>,
     /// Optional user-declared limits for standard Chat Completions endpoints.
     pub context_window: Option<u32>,
     pub max_output_tokens: Option<u32>,
+    /// Use `max_completion_tokens` for standard Chat Completions requests.
+    pub use_max_completion_tokens: bool,
+    /// Override the advertised image input capability for this endpoint.
+    pub image_input: Option<bool>,
 }
 
 /// Compiled protocol for a config-defined HTTPS provider.
@@ -186,6 +190,8 @@ impl ModelsConfig {
                 api_key: None,
                 context_window: None,
                 max_output_tokens: None,
+                use_max_completion_tokens: false,
+                image_input: None,
             });
         }
         let default = match default {
@@ -368,10 +374,7 @@ fn parse_endpoint(
         return None;
     };
     let api = obj.get("api").and_then(|v| v.as_str());
-    if is_non_engine(name)
-        || (name != ENGINE_ENDPOINT && api.is_none())
-        || api.is_some_and(|a| a != ENGINE_API)
-    {
+    if api != Some(ENGINE_API) && !(name == ENGINE_ENDPOINT && api.is_none()) {
         diags.push(diag(Level::Warning, source, unsupported_provider_message(name)));
         return None;
     }
@@ -387,19 +390,11 @@ fn parse_endpoint(
             return None;
         }
     };
-    if base.starts_with("https://") {
+    if !base.starts_with("http://") && !https_base(&base) {
         diags.push(diag(
             Level::Warning,
             source,
-            format!("provider {name:?}: https is not supported, the engine is plain HTTP; skipped"),
-        ));
-        return None;
-    }
-    if !base.starts_with("http://") {
-        diags.push(diag(
-            Level::Warning,
-            source,
-            format!("provider {name:?}: baseUrl must start with http://; skipped"),
+            format!("provider {name:?}: use an HTTP or HTTPS baseUrl without inline credentials; skipped"),
         ));
         return None;
     }
@@ -428,6 +423,29 @@ fn parse_endpoint(
             None => Some(raw.to_string()),
         },
     };
+    let use_max_completion_tokens = match obj.get("maxTokensField").map(|value| value.as_str()) {
+        Some(Some("max_completion_tokens")) => true,
+        None | Some(Some("max_tokens")) => false,
+        _ => {
+            diags.push(diag(
+                Level::Warning,
+                source,
+                format!("provider {name:?}: maxTokensField must be max_tokens or max_completion_tokens"),
+            ));
+            false
+        }
+    };
+    let image_input = obj.get("imageInput").and_then(|value| {
+        let enabled = value.as_bool();
+        if enabled.is_none() {
+            diags.push(diag(
+                Level::Warning,
+                source,
+                format!("provider {name:?}: imageInput must be a boolean"),
+            ));
+        }
+        enabled
+    });
     let mut limit = |field: &str| {
         let value = obj.get(field)?;
         let parsed = value
@@ -449,6 +467,8 @@ fn parse_endpoint(
         api_key,
         context_window: limit("contextWindow"),
         max_output_tokens: limit("maxOutputTokens"),
+        use_max_completion_tokens,
+        image_input,
     })
 }
 
@@ -475,14 +495,17 @@ fn is_non_engine(name: &str) -> bool {
 
 fn unsupported_provider_message(name: &str) -> String {
     format!(
-        "unsupported_in_oxa: provider {name:?} is not an engine endpoint; oxa talks only to its local engine. \
-         Hint: give the entry a baseUrl of an oxa engine with \"api\": \"openai-completions\", or remove it."
+        "unsupported_in_oxa: provider {name:?} is not an engine endpoint. \
+         Hint: configure its baseUrl with \"api\": \"openai-completions\", or use a cloud provider adapter."
     )
 }
 
 fn unsupported_provider(name: &str) -> OxaError {
-    OxaError::new(codes::UNSUPPORTED_IN_OXA, format!("provider {name:?} is not supported in oxa"))
-        .with_hint("oxa talks only to its local engine; use the default provider, or point models.json at an engine endpoint")
+    OxaError::new(
+        codes::UNSUPPORTED_IN_OXA,
+        format!("provider {name:?} is not supported in oxa"),
+    )
+    .with_hint("use the default provider or configure a Chat Completions endpoint in models.json")
 }
 
 /// A model on an endpoint, optionally with a `:thinking` suffix level.

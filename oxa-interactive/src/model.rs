@@ -353,10 +353,8 @@ pub struct StatusModel {
     /// The last compaction had no model summary (`details.mechanical`); shown in the footer
     /// until a compaction with a model summary, or a new session.
     pub degraded_context: bool,
-    /// O-182: YOLO is on (prompts are auto-approved) and how many were approved. Display only;
-    /// set by the UI loop from the process's `YoloSwitch`.
+    /// The user switched to standard during this session. Enables the optional visual effect.
     pub yolo: bool,
-    pub yolo_approved: u64,
     /// #202: the process's autonomy level (standard, auto or yolo); with `mode` it gives the
     /// permission mode the status bar shows.
     pub autonomy: oxa_proto::Autonomy,
@@ -372,16 +370,13 @@ pub struct StatusModel {
 
 impl StatusModel {
     /// #1512 S3: the guard the status line shows, and it never claims a sandbox that is off.
-    /// `None` in plan mode (read-only; the wrapped sandbox decides). Yolo: no prompts. Else the
-    /// OS sandbox status.
+    /// `None` in plan mode (read-only; the wrapped sandbox decides).
     pub fn guard_label(&self) -> Option<&'static str> {
         if matches!(self.mode, Some(Mode::Plan)) {
             return None;
         }
         if self.os_sandbox {
             Some("sandbox")
-        } else if self.autonomy == oxa_proto::Autonomy::Yolo {
-            Some("no sandbox · no prompts")
         } else {
             Some("no sandbox")
         }
@@ -924,7 +919,7 @@ mod guard_tests {
             autonomy: oxa_proto::Autonomy::Yolo,
             ..off.clone()
         };
-        assert_eq!(yolo.guard_label(), Some("no sandbox · no prompts"));
+        assert_eq!(yolo.guard_label(), Some("no sandbox"));
         let plan = StatusModel {
             mode: Some(Mode::Plan),
             ..off.clone()

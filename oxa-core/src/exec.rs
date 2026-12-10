@@ -500,13 +500,14 @@ pub(crate) fn run_calls(
             ));
         }
         let mut j = i;
-        while j < n && prepared[j].parallel_read() && !st.tune.image_input {
+        while j < n && prepared[j].parallel_read() {
             j += 1;
         }
         if j - i > 1 {
             let batch = run_parallel(st, &prepared[i..j], sink, ui);
-            for (k, res) in batch.into_iter().enumerate() {
-                outputs[i + k] = Some(res);
+            for (k, (mut output, duration)) in batch.into_iter().enumerate() {
+                admit_batch_images(&mut output, st.tune.max_image_bytes);
+                outputs[i + k] = Some((output, duration));
             }
             i = j;
         } else {

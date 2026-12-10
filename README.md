@@ -2,7 +2,7 @@
 
 `oxa` is a standalone terminal coding agent for cloud and local models. It connects to OpenAI, Anthropic, OpenRouter, OpenCode Go, a ChatGPT plan, and compatible Chat Completions servers. It can also manage a separate OXE installation for local GGUF models. It reads and edits projects, runs shell commands with optional Linux sandboxing, keeps sessions as trees, and compacts context to fit the model. It runs in interactive, print, JSON, and RPC modes, with support for skills, extensions, and MCP servers.
 
-Oxa is the standalone Rust coding agent in the OX suite. It began as a Rust port of the pi coding agent (MIT). See `LICENSE` and `NOTICE` for the licence and the attribution.
+Oxa began as a Rust port of the pi coding agent (MIT). See `LICENSE` and `NOTICE` for the licence and the attribution.
 
 ## Quickstart
 
@@ -15,7 +15,9 @@ $ cd ~/project
 $ oxa
 ```
 
-Choose a model source in the [quickstart](docs/pages/quickstart.md). You can configure a hosted provider or set `OXA_ENGINE_URL` to a local Chat Completions server such as `http://127.0.0.1:8080/v1`. Oxa can also start an installed OXE server if you add a GGUF with `oxa local add`. For one answer from a script, use print mode.
+Choose a model source in the [quickstart](docs/pages/quickstart.md). Use `OXA_ENGINE_URL` for a local Chat Completions server such as `http://127.0.0.1:8080/v1`, or configure a hosted [HTTPS endpoint](docs/pages/engine-support.md). Oxa can also start an installed OXE server if you add a GGUF with `oxa local add`.
+
+Direct sessions default to standard mode and use your account’s shell and filesystem access. Choose `--sandbox` to isolate Bash or `--ask` to prompt before actions outside the workspace. For one answer from a script, use print mode.
 
 ```console
 $ oxa -p --tools read,ls "List the files"

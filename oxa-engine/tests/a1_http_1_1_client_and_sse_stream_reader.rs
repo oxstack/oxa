@@ -352,8 +352,8 @@ fn http_request_content_length_and_chunked() {
 
 /// Url::parse("https://..") -> invalid + hint
 #[test]
-fn https_url_rejected() {
-    let err = Url::parse("https://127.0.0.1:8080").unwrap_err();
+fn engine_url_rejects_websocket_scheme() {
+    let err = Url::parse("wss://127.0.0.1:8080").unwrap_err();
     assert_eq!(err.code, codes::INVALID);
     assert!(err.hint.is_some());
 }

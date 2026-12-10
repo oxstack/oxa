@@ -105,7 +105,7 @@ fn server(replies: Vec<Vec<u8>>) -> (String, Arc<Mutex<Vec<String>>>) {
     (format!("http://127.0.0.1:{port}"), seen)
 }
 
-fn open(env: &TestEnv, url: &str) -> Session {
+fn open(env: &TestEnv, url: &str, settings: Settings) -> Session {
     let http = oxa_engine::HttpEngine::new(url, None).unwrap();
     let engine: Arc<dyn Engine> = Arc::new(Http {
         inner: ScriptedEngine::new(Vec::<ScriptTurn>::new()),
@@ -119,7 +119,7 @@ fn open(env: &TestEnv, url: &str) -> Session {
         hooks: Vec::new(),
         policy: Box::new(ModePolicy::new()),
         sandbox: Arc::new(NoSandbox),
-        settings: Settings::from_values(json!({}), json!({})),
+        settings,
         dirs: Dirs::under(env.root()),
         cwd: env.work(),
         selection: ToolSelection::default(),
@@ -157,13 +157,17 @@ fn assistant_texts(s: &Session) -> Vec<String> {
         .collect()
 }
 
+fn guard_enabled() -> Settings {
+    Settings::from_values(json!({"oxa": {"streamRepeatGuard": true}}), json!({}))
+}
+
 #[test]
 fn coalesced_looping_reply_fails_shown_only_and_next_request_is_healthy() {
     let env = TestEnv::new();
     let para: String = (0..40).map(|i| format!("word{} ", (i * 7) % 97)).collect();
     let looping = format!("Start.\n\n{}", para.repeat(8));
     let (url, seen) = server(vec![coalesced(&looping), coalesced("all good")]);
-    let mut s = open(&env, &url);
+    let mut s = open(&env, &url, guard_enabled());
     let (mut sink, mut ui) = (VecSink::default(), HeadlessUi::default());
 
     // `prompt` settles Ok for a failed run; the failure is the Shown entry below.
@@ -191,11 +195,36 @@ fn coalesced_looping_reply_fails_shown_only_and_next_request_is_healthy() {
 fn coalesced_ordinary_reply_is_unaffected() {
     let env = TestEnv::new();
     let (url, _seen) = server(vec![coalesced("A normal short answer.")]);
-    let mut s = open(&env, &url);
+    let mut s = open(&env, &url, guard_enabled());
     let (mut sink, mut ui) = (VecSink::default(), HeadlessUi::default());
     s.prompt("hi".into(), Vec::new(), &mut sink, &mut ui).expect("ok");
     assert!(shown(&s).is_empty());
     assert_eq!(assistant_texts(&s), vec!["A normal short answer.".to_string()]);
+}
+
+#[test]
+fn requested_repetitions_are_kept_without_owner_opt_in() {
+    let sample: String = (1..=40).map(|i| format!("Line {i} in the sample.\n")).collect();
+    let repeated = sample.repeat(3);
+    for settings in [
+        Settings::default(),
+        Settings::from_values(json!({}), json!({"oxa": {"streamRepeatGuard": true}})),
+    ] {
+        let env = TestEnv::new();
+        let (url, seen) = server(vec![coalesced(&repeated)]);
+        let mut session = open(&env, &url, settings);
+        session
+            .prompt(
+                format!("Return the sample three times verbatim:\n{sample}"),
+                Vec::new(),
+                &mut VecSink::default(),
+                &mut HeadlessUi::default(),
+            )
+            .unwrap();
+        assert_eq!(assistant_texts(&session), [repeated.as_str()]);
+        assert!(shown(&session).is_empty());
+        assert_eq!(seen.lock().unwrap().len(), 1);
+    }
 }
 
 /// #513: a model that loops inside its reasoning is stopped like one that loops in its answer,
@@ -209,7 +238,7 @@ fn looping_reasoning_is_stopped_shown_only_and_next_request_is_healthy() {
         coalesced_field("reasoning_content", &looping),
         coalesced("all good"),
     ]);
-    let mut s = open(&env, &url);
+    let mut s = open(&env, &url, guard_enabled());
     let (mut sink, mut ui) = (VecSink::default(), HeadlessUi::default());
 
     s.prompt("hi".into(), Vec::new(), &mut sink, &mut ui)

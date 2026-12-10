@@ -24,7 +24,7 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         "Permission mode at start",
         "Standard is full access for direct sessions. Auto, ask and plan narrow access. A project may only lower it.",
     )
-    .key(Kind::Enum(&["standard", "auto", "ask", "plan", "yolo"]), "\"standard\"")
+    .key(Kind::Enum(&["standard", "auto", "ask", "plan"]), "\"standard\"")
     .choice(&[("standard", ""), ("auto", ""), ("ask", ""), ("plan", "")])
     .apply(Apply::Reload)
     .web(WebEdit::Confirm)

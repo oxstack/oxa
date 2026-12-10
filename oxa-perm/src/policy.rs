@@ -5,7 +5,7 @@ use crate::paths::{is_inside, is_read_only_command, resolve_real};
 use oxa_proto::guard::{
     home_protected_paths, is_home_or_above, sensitive_paths, GIT_PROTECTED_IN_CWD, PROTECTED_IN_CWD,
 };
-use oxa_proto::{tool_errors, Access, Decision, Mode, PathFilter, Policy, ToolClass, YoloSwitch};
+use oxa_proto::{tool_errors, Access, Autonomy, Decision, Mode, PathFilter, Policy, ToolClass, YoloSwitch};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -583,7 +583,7 @@ fn table(mode: Mode, a: &Access, cwd: &Path) -> Decision {
 }
 
 /// A verdict before autonomy is applied: `AskAlways` is the safety floor's prompt, which
-/// `auto` never turns into an allow. Only user-selected `yolo` outside plan mode bypasses it.
+/// `auto` keeps. Standard uses the operator’s authority directly outside plan mode.
 #[derive(Clone, Copy)]
 enum Verdict {
     Is(Decision),
@@ -656,21 +656,29 @@ impl Policy for ModePolicy {
     /// #518: the path is resolved once; the verdict covers both the path as named and that real
     /// location (the stricter one wins), and the real location is what the tool may open.
     fn decide_pinned(&self, mode: Mode, a: &Access, cwd: &Path) -> (Decision, Option<PathBuf>) {
-        let (mut verdict, pin) = match a {
-            Access::Read(p) | Access::Write(p) => {
-                let abs = crate::paths::normalize(p, cwd);
-                // A path that does not resolve (a link loop) pins its lexical form: the open
-                // then fails or lands elsewhere and is refused.
-                let real = resolve_real(&abs).unwrap_or(abs);
-                let at_real = match a {
-                    Access::Read(_) => Access::Read(real.clone()),
-                    _ => Access::Write(real.clone()),
-                };
-                let d = stricter(self.verdict(mode, a, cwd), self.verdict(mode, &at_real, cwd));
-                (d, Some(real))
+        let pin = match a {
+            Access::Read(path) | Access::Write(path) => {
+                let abs = crate::paths::normalize(path, cwd);
+                // Keep the real location pinned in every mode. If it cannot be resolved,
+                // the eventual open must still use the lexical path we checked.
+                Some(resolve_real(&abs).unwrap_or(abs))
             }
-            _ => (self.verdict(mode, a, cwd), None),
+            _ => None,
         };
+        let level = self.yolo.as_ref().map_or(Autonomy::Standard, YoloSwitch::level);
+        // Standard acts with the operator's authority. Leave approval grants available for
+        // restricted modes.
+        if mode != Mode::Plan && level == Autonomy::Yolo {
+            return (Decision::Allow, pin);
+        }
+        let mut verdict = self.verdict(mode, a, cwd);
+        if let Some(path) = &pin {
+            let at_real = match a {
+                Access::Read(_) => Access::Read(path.clone()),
+                _ => Access::Write(path.clone()),
+            };
+            verdict = stricter(verdict, self.verdict(mode, &at_real, cwd));
+        }
         // The danger floor applies to execs the table would consider. Keep the grant used
         // for this decision so another retry cannot make it disappear before consumption.
         let mut desk_grant = None;
@@ -681,19 +689,10 @@ impl Policy for ModePolicy {
                 verdict = stricter(verdict, Verdict::AskAlways);
             }
         }
-        // Owner decision (#202/#314): yolo outside plan mode lifts every file-tool
-        // guard. Resolve and pin first, so the open still uses the checked location.
-        let full = self.yolo.as_ref().filter(|s| s.full() && mode != Mode::Plan);
         let decision = match verdict {
-            Verdict::Is(Decision::Deny(_)) if full.is_some() => Decision::Allow,
-            Verdict::AskAlways if full.is_some() => {
-                // #443: only questions count as auto-approved; bypassed denials do not.
-                full.unwrap().count();
-                Decision::Allow
-            }
             Verdict::AskAlways => Decision::Ask,
             Verdict::Is(Decision::Ask) => match &self.yolo {
-                Some(switch) if switch.is_on() => {
+                Some(switch) if level != Autonomy::Standard => {
                     switch.count();
                     Decision::Allow
                 }

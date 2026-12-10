@@ -710,10 +710,16 @@ fn idem_keys_are_32_lower_hex_and_fresh() {
 }
 
 #[test]
-fn https_engine_url_is_rejected() {
-    let err = HttpEngine::new("https://engine.local:8080", None).unwrap_err();
+fn https_engine_uses_default_tls_port_and_accepts_loopback() {
+    let url = oxa_engine::Url::parse("https://[::1]/v1/").unwrap();
+    assert!(url.tls);
+    assert_eq!(url.port, 443);
+    assert_eq!(url.host, "::1");
+    assert_eq!(url.base_path, "/v1");
+    assert!(HttpEngine::new("https://127.0.0.1:8443/v1", None).is_ok());
+    let err = HttpEngine::new("https://secret@127.0.0.1/v1", None).unwrap_err();
     assert_eq!(err.code, codes::INVALID);
-    assert!(err.hint.is_some());
+    assert!(!err.message.contains("secret"));
 }
 
 #[test]

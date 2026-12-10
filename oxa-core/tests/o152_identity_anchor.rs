@@ -182,7 +182,8 @@ fn anchor_bytes_are_identical_across_cwd_date_and_session() {
     );
     // What the anchor holds: the identity, the skills index (names and descriptions; bodies
     // stay on disk) and the tool schemas.
-    assert!(anchor.contains("<identity>\noxa is the agent of the ox suite"));
+    assert!(anchor.contains("<identity>\nOxa is a standalone coding agent."));
+    assert!(!anchor.contains("oxe loads one at a time"));
     assert!(
         anchor.contains("Snapdragon X Elite (X1E80100)") && anchor.contains("  - moe: context 131072 tokens")
     );

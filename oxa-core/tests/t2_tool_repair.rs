@@ -369,6 +369,21 @@ fn length_cut_recovers_without_tool_repair_and_setting_off_still_stops() {
 }
 
 #[test]
+fn a_session_without_tools_preserves_literal_tool_markup() {
+    let env = TestEnv::new();
+    let (mut st, eng) = state(&env, vec![ScriptTurn::text(UNCLOSED)], Settings::default());
+    st.active.direct.clear();
+    let (end, events) = run(&mut st, "Show this as plain text");
+    assert_eq!(end, RunEnd::Stopped);
+    assert_eq!(eng.requests().len(), 1);
+    assert!(repairs(&events).is_empty());
+    assert_eq!(
+        st.transcript.wire().last().unwrap().content.as_deref(),
+        Some(UNCLOSED)
+    );
+}
+
+#[test]
 fn detection_rule_edges() {
     // Openers: `<tool_call>` anywhere outside code; `<function=` only before a name char.
     assert_eq!(find_opener("x<tool_call>"), Some(1));

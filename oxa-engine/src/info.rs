@@ -297,13 +297,14 @@ pub fn fetch_info_for(
     api_key: Option<&str>,
     target: Option<&str>,
 ) -> Result<EngineInfo, OxaError> {
-    fetch_info_full(url, api_key, target, CompatibleLimits::default()).map(|discovery| discovery.info)
+    fetch_info_full(url, api_key, target, CompatibleModel::default()).map(|discovery| discovery.info)
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub(crate) struct CompatibleLimits {
+pub(crate) struct CompatibleModel {
     pub context_window: Option<u32>,
     pub max_output_tokens: Option<u32>,
+    pub image_input: Option<bool>,
 }
 
 pub(crate) struct HttpDiscovery {
@@ -311,21 +312,22 @@ pub(crate) struct HttpDiscovery {
     pub cancel: bool,
     pub handshake: Option<String>,
     pub standard: bool,
+    pub catalog: Option<Value>,
 }
 
 pub(crate) fn fetch_info_full(
     url: &Url,
     api_key: Option<&str>,
     target: Option<&str>,
-    limits: CompatibleLimits,
+    model: CompatibleModel,
 ) -> Result<HttpDiscovery, OxaError> {
     let headers = auth_headers(api_key);
     let models = get_json(url, url.openai_path("/v1/models"), &headers)?.ok_or_else(|| {
         OxaError::new(codes::ENGINE_HTTP, "the engine has no /v1/models endpoint")
             .with_hint("the engine must serve the OpenAI-compatible /v1/models")
     })?;
-    if url.has_openai_base() {
-        return compatible_info(url, &models, target, limits);
+    if url.standard_chat() {
+        return compatible_discovery(url, models, target, model);
     }
     let props = get_json(url, "/props", &headers).ok().flatten();
     // A4: a plain engine answers 404 here; asked once per endpoint and process.
@@ -354,7 +356,7 @@ pub(crate) fn fetch_info_full(
         }
         None => match props {
             Some(props) => props,
-            None => return compatible_info(url, &models, target, limits),
+            None => return compatible_discovery(url, models, target, model),
         },
     };
     let info = parse_info_for(&url_string(url), &models, &status, target)?;
@@ -363,17 +365,33 @@ pub(crate) fn fetch_info_full(
         cancel,
         handshake,
         standard: false,
+        catalog: None,
     })
 }
 
 /// OpenAI model listings may omit context and output limits. Use conservative estimates
 /// for context management in that case and let the provider report its actual limit.
-fn compatible_info(
+fn compatible_discovery(
+    url: &Url,
+    models: Value,
+    target: Option<&str>,
+    model: CompatibleModel,
+) -> Result<HttpDiscovery, OxaError> {
+    Ok(HttpDiscovery {
+        info: compatible_info(url, &models, target, model)?,
+        cancel: false,
+        handshake: None,
+        standard: true,
+        catalog: Some(models),
+    })
+}
+
+pub(crate) fn compatible_info(
     url: &Url,
     models: &Value,
     target: Option<&str>,
-    limits: CompatibleLimits,
-) -> Result<HttpDiscovery, OxaError> {
+    model_override: CompatibleModel,
+) -> Result<EngineInfo, OxaError> {
     const DEFAULT_CONTEXT: u32 = 8192;
     let catalog: Vec<_> = models
         .get("data")
@@ -396,13 +414,13 @@ fn compatible_info(
         .unwrap_or(catalog[0]);
     let reported_context =
         first_u32(row, &["/context_length", "/max_model_len", "/context_window"]).filter(|n| *n > 0);
-    let context = limits.context_window.or(reported_context);
+    let context = model_override.context_window.or(reported_context);
     let n_ctx = context.unwrap_or(DEFAULT_CONTEXT);
-    let max_output = limits
+    let max_output = model_override
         .max_output_tokens
         .or_else(|| first_u32(row, &["/max_output_tokens"]).filter(|n| *n > 0))
         .unwrap_or_else(|| DEFAULT_MAX_OUTPUT.min((n_ctx / 4).max(1)));
-    let info = EngineInfo {
+    Ok(EngineInfo {
         base_url: url_string(url),
         models: catalog.into_iter().map(|(id, _)| id.to_string()).collect(),
         model: model.to_string(),
@@ -413,19 +431,52 @@ fn compatible_info(
         compact_at: None,
         prefill_only: false,
         caps: EngineCaps {
+            remote: !oxa_proto::is_loopback_host(&url.host),
             preserve_thinking: Some(false),
             context_window: context,
             ..EngineCaps::default()
         },
         thinking: None,
-        images: None,
-    };
-    Ok(HttpDiscovery {
-        info,
-        cancel: false,
-        handshake: None,
-        standard: true,
+        images: model_override.image_input.or_else(|| {
+            row.get("input_modalities")
+                .or_else(|| row.pointer("/architecture/input_modalities"))
+                .and_then(Value::as_array)
+                .map(|modalities| {
+                    modalities
+                        .iter()
+                        .any(|modality| modality.as_str() == Some("image"))
+                })
+        }),
     })
+}
+
+#[cfg(test)]
+#[test]
+fn compatible_catalog_images_use_model_metadata_unless_the_owner_overrides_it() {
+    let url = Url::parse("https://provider.example/v1").unwrap();
+    let models = serde_json::json!({"data": [
+        {"id": "unknown"},
+        {"id": "vision", "architecture": {"input_modalities": ["text", "image"]}},
+        {"id": "text", "input_modalities": ["text"]},
+    ]});
+    for (model, configured, expected) in [
+        ("unknown", None, None),
+        ("unknown", Some(true), Some(true)),
+        ("vision", None, Some(true)),
+        ("vision", Some(false), Some(false)),
+        ("text", None, Some(false)),
+    ] {
+        let compatible = CompatibleModel {
+            image_input: configured,
+            ..CompatibleModel::default()
+        };
+        assert_eq!(
+            compatible_info(&url, &models, Some(model), compatible)
+                .unwrap()
+                .images,
+            expected
+        );
+    }
 }
 
 /// PROVISIONAL, capability-gated proposal (cancel-contract.md section 7, see [`CANCEL_PATH`]):
@@ -623,14 +674,8 @@ pub(crate) fn mark_absent(url: &Url, path: &'static str) {
     }
 }
 
-/// The base URL as text, `http://host:port/base` (brackets around an IPv6 host).
 pub(crate) fn url_string(url: &Url) -> String {
-    let host = if url.host.contains(':') {
-        format!("[{}]", url.host)
-    } else {
-        url.host.clone()
-    };
-    format!("http://{host}:{}{}", url.port, url.base_path)
+    url.request_url("")
 }
 
 /// `Authorization: Bearer` when a key is set; nothing otherwise.

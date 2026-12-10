@@ -2,13 +2,13 @@
 
 This page takes an installed `oxa` to its first prompt, on a cloud model or on a local one. To install it, see [install.md](install.md). For every flag see [cli.md](cli.md); for the terminal UI see [usage.md](usage.md).
 
-`oxa` is the front door of the ox suite. It talks to the cloud providers itself and it starts the local engine itself. There is no other program to start first.
+Oxa connects directly to cloud providers and compatible Chat Completions servers. For local GGUF models, it can manage an installed OXE server.
 
 ## Requirements
 
 - `oxa` on your `PATH`, or its full path ([install.md](install.md)).
-- A model: a provider key for a cloud model, or a GGUF file and the `oxe` engine for a local model.
-- For the bash tool on Linux: `bubblewrap` (`bwrap`) installed and unprivileged user namespaces enabled. Without a usable `bwrap` the bash tool is disabled and oxa says so at startup. On macOS there is no OS sandbox; see [modes.md](modes.md#macos).
+- A model available through a supported provider, a compatible Chat Completions server, or an OXE installation with a GGUF file.
+- For Bash isolation on Linux, install `bubblewrap` (`bwrap`) and enable unprivileged user namespaces. Direct sessions use host Bash by default. See [Permission modes](modes.md).
 
 ## Cloud models
 

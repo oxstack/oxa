@@ -1,6 +1,6 @@
 # oxa documentation
 
-`oxa` is the terminal coding agent and the front door of the ox suite. It runs cloud models through its own gateway and local models through the `oxe` engine, which it starts itself. Its tools may use the network, and bash has network access by default; [security.md](pages/security.md) says what each part can reach. oxa supports sandboxed bash on Linux, keeps sessions as trees, and can be extended with JavaScript, skills, prompt templates and MCP servers. These pages are for people who use it from a terminal.
+Oxa is a standalone terminal coding agent for cloud providers and compatible Chat Completions servers. It can also manage a separate OXE installation for local models. It keeps branching sessions and supports JavaScript extensions, skills, prompt templates, and MCP servers. Direct sessions use your account’s access by default. See [Security](pages/security.md) for permission modes and optional shell isolation.
 
 ## Quickstart
 

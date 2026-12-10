@@ -399,10 +399,10 @@ fn the_oxa_skin_draws_chrome_and_panels() {
         write_notes,
     );
     let text = term.all_text();
-    // The splash: logo, identity and the suite, once and subtly.
+    // The splash: logo, title and author credit, once and subtly.
     assert!(text.contains("OXA v"), "splash title");
     assert!(text.contains("▄▀▀▄ ▀▄ ▄▀ ▄▀▀▄"), "logo");
-    assert!(text.contains("part of ox-llm"));
+    assert!(text.contains("written by Oscar"));
     // The HUD: title, labelled meters, state.
     assert!(text.contains(" OXA │ "), "HUD title");
     assert!(text.contains("CTX "), "context meter");
@@ -494,7 +494,7 @@ fn resize_redraws_the_chrome_for_the_new_width() {
             step("start", &["READY"], typed("look at notes.txt", &["enter"])),
             narrow,
             wide,
-            step("quit", &["part of ox-llm", "standard"], vec![key("ctrl+d")]),
+            step("quit", &["ask"], vec![key("ctrl+d")]),
         ],
         write_notes,
     );
@@ -505,8 +505,8 @@ fn resize_redraws_the_chrome_for_the_new_width() {
         "the panels are redrawn narrow"
     );
     assert!(
-        !until_wide.contains("part of ox-llm"),
-        "the narrow splash drops the suite note"
+        !until_wide.contains("written by Oscar"),
+        "the narrow splash drops the author credit"
     );
     assert!(!until_wide.contains("tok/s"), "the narrow HUD drops the speed");
 }
@@ -666,20 +666,20 @@ fn yolo_toggle_shows_the_flame_the_banner_and_goes_away() {
             step("start", &["READY"], typed("/yolo", &["enter"])),
             step(
                 "on",
-                &["YOLO MODE", "🔥  YOLO full access  0"],
+                &["STANDARD MODE", "Full access for file tools"],
                 typed("/yolo", &["enter"]),
             ),
-            step("off", &["Mode: standard"], vec![key("ctrl+d")]),
+            step("off", &["Mode: ask"], vec![key("ctrl+d")]),
         ],
         |_| {},
     );
     let text = term.all_text();
     assert!(
-        text.contains("no prompts, no sandbox, no deny-list or protected paths"),
-        "the banner says that full access removes the file-tool guards too"
+        text.contains("Full access for file tools"),
+        "the banner describes the file-tool access"
     );
     assert!(
-        text.contains("YOLO full access: no prompts"),
+        text.contains("Standard mode: no routine approvals"),
         "a notice stays in the transcript"
     );
     // Nothing drawn after it was switched off carries the flame.
@@ -690,7 +690,7 @@ fn yolo_toggle_shows_the_flame_the_banner_and_goes_away() {
 }
 
 #[test]
-fn plan_after_yolo_hides_full_access_badge_and_animation() {
+fn plan_after_standard_clears_the_mode_switch_animation() {
     for skin in ["oxa", "oxa-ascii", "pi"] {
         let term = run(
             Vec::new(),
@@ -706,7 +706,7 @@ fn plan_after_yolo_hides_full_access_badge_and_animation() {
                 step("auto", &["Mode: auto"], typed("/yolo on", &["enter"])),
                 step(
                     "yolo",
-                    &["YOLO full access: no prompts"],
+                    &["Standard mode: no routine approvals"],
                     typed("/mode plan", &["enter"]),
                 ),
                 step("plan", &["Mode: plan"], vec![key("ctrl+d")]),
@@ -719,19 +719,10 @@ fn plan_after_yolo_hides_full_access_badge_and_animation() {
             "{skin}: {plan}"
         );
         assert!(
-            !plan.contains("YOLO MODE"),
+            !plan.contains("STANDARD MODE"),
             "plan has no full-access animation ({skin})"
         );
         assert!(!plan.contains("🔥"), "plan has no full-access flame ({skin})");
-        assert!(
-            !plan.contains("[YOLO full access]"),
-            "plan has no ASCII YOLO badge"
-        );
-        assert_eq!(
-            plan.matches("YOLO full access").count(),
-            plan.matches("YOLO full access: no prompts").count(),
-            "only the historical notice, not a live full-access status, remains ({skin})"
-        );
     }
 }
 
@@ -744,23 +735,23 @@ fn yolo_full_access_display_returns_after_leaving_plan() {
         (120, 30),
         vec![
             step("start", &["READY"], typed("/yolo on", &["enter"])),
-            step("yolo", &["YOLO MODE"], typed("/mode plan", &["enter"])),
+            step("yolo", &["STANDARD MODE"], typed("/mode plan", &["enter"])),
             step("plan", &["Mode: plan"], typed("/mode yolo", &["enter"])),
             step(
                 "restored",
-                &["YOLO MODE", "🔥  YOLO full access  0"],
+                &["STANDARD MODE", "Full access for file tools"],
                 vec![key("ctrl+d")],
             ),
         ],
         |_| {},
     );
     let restored = strip_ansi(&term.raw_since("plan"));
-    assert!(restored.contains("YOLO MODE"));
-    assert!(restored.contains("🔥  YOLO full access  0"));
+    assert!(restored.contains("STANDARD MODE"));
+    assert!(restored.contains("Full access for file tools"));
 }
 
 #[test]
-fn yolo_key_toggles_and_no_color_shows_a_text_badge() {
+fn yolo_key_toggles_and_no_color_shows_a_text_banner() {
     let term = run(
         Vec::new(),
         json!({}),
@@ -770,7 +761,7 @@ fn yolo_key_toggles_and_no_color_shows_a_text_badge() {
             step("start", &["READY"], vec![key("ctrl+alt+o")]),
             step(
                 "on",
-                &["[YOLO MODE]", "[YOLO full access] 0"],
+                &["[STANDARD MODE]", "Full access for file tools"],
                 vec![key("ctrl+d")],
             ),
         ],
@@ -788,7 +779,7 @@ fn yolo_key_toggles_and_no_color_shows_a_text_badge() {
 }
 
 #[test]
-fn yolo_under_the_plain_look_is_a_footer_status() {
+fn standard_uses_the_regular_plain_footer_status() {
     let term = run(
         Vec::new(),
         json!({"ui": {"skin": "pi"}}),
@@ -798,7 +789,7 @@ fn yolo_under_the_plain_look_is_a_footer_status() {
             step("start", &["oxa v"], typed("/yolo", &["enter"])),
             step(
                 "on",
-                &["YOLO full access: no prompts", "yolo"],
+                &["Standard mode: no routine approvals", "standard"],
                 vec![key("ctrl+d")],
             ),
         ],
@@ -806,19 +797,19 @@ fn yolo_under_the_plain_look_is_a_footer_status() {
     );
     let text = term.all_text();
     assert!(
-        !text.contains("YOLO MODE") && !text.contains("🔥"),
+        !text.contains("STANDARD MODE") && !text.contains("🔥"),
         "the plain look gets no banner"
     );
 }
 
 #[test]
-fn hud_counts_auto_approved_actions_and_reduced_motion_stills_the_flames() {
+fn hud_shows_standard_and_reduced_motion_stills_the_banner() {
     use oxa_interactive::{oxa_hud, oxa_yolo_banner, Skin, StatusModel};
     let theme = oxa_tui::builtin_theme("dark", oxa_tui::ColorMode::TrueColor, None).expect("dark");
     let st = StatusModel {
         model: "m".to_string(),
-        yolo: true,
-        yolo_approved: 12,
+        mode: Some(oxa_proto::Mode::Workspace),
+        autonomy: oxa_proto::Autonomy::Yolo,
         ..StatusModel::default()
     };
     for width in 20..=160u16 {
@@ -826,13 +817,13 @@ fn hud_counts_auto_approved_actions_and_reduced_motion_stills_the_flames() {
         assert!(visible_width(&line) <= width as usize);
         if width >= 40 {
             assert!(
-                strip_ansi(&line).contains("YOLO full access  12"),
-                "the count is never dropped ({width})"
+                strip_ansi(&line).contains("standard"),
+                "the permission mode fits ({width})"
             );
         }
     }
     let ascii = oxa_hud(&st, 100, &oxa_tui::Theme::plain(), Skin::OxaAscii);
-    assert!(ascii.contains("^ [YOLO full access] 12") && ascii.is_ascii());
+    assert!(ascii.contains("standard") && ascii.is_ascii());
     let claude = StatusModel {
         model: "anthropic/claude-haiku-5-5".to_string(),
         thinking: Some(oxa_proto::ThinkingLevel::Off),
@@ -842,12 +833,15 @@ fn hud_counts_auto_approved_actions_and_reduced_motion_stills_the_flames() {
     let claude_ascii = oxa_hud(&claude, 160, &oxa_tui::Theme::plain(), Skin::OxaAscii);
     assert!(claude_ascii.is_ascii(), "{claude_ascii:?}");
     assert!(claude_ascii.contains("adaptive - low"), "{claude_ascii:?}");
-    let off = oxa_hud(&StatusModel::default(), 100, &theme, Skin::Oxa);
-    assert!(!strip_ansi(&off).contains("YOLO"));
+    let wide = strip_ansi(&oxa_hud(&st, 100, &theme, Skin::Oxa));
+    assert!(!wide.contains("YOLO") && !wide.contains("🔥"));
 
     let moving = strip_ansi(&oxa_yolo_banner(0, true, 120, &theme, Skin::Oxa));
     let later = strip_ansi(&oxa_yolo_banner(240, true, 120, &theme, Skin::Oxa));
-    assert!(moving.contains("YOLO MODE") && moving != later, "the flames move");
+    assert!(
+        moving.contains("STANDARD MODE") && moving != later,
+        "the flames move"
+    );
     let still = oxa_yolo_banner(0, false, 120, &theme, Skin::Oxa);
     assert_eq!(
         still,

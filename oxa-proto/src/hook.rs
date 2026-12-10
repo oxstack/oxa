@@ -439,6 +439,8 @@ pub trait Hooks: Send + Sync {
     fn name(&self) -> &str {
         "hooks"
     }
+    /// Initialize tools using the opening permission mode before the session binds them.
+    fn initialize_tools(&self, _mode: Mode) {}
     /// Called once after the session exists and again after every session switch.
     fn attach(&self, _host: Arc<dyn Host>) {}
     fn flags(&self) -> Vec<FlagSpec> {

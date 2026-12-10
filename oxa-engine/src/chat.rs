@@ -59,10 +59,10 @@ pub fn build_body_for(r: &ChatRequest, remote: bool, out: &mut Vec<u8>) {
     } else {
         ChatDialect::Oxe
     };
-    write_body(r, dialect, out);
+    write_body(r, dialect, false, out);
 }
 
-fn write_body(r: &ChatRequest, dialect: ChatDialect, out: &mut Vec<u8>) {
+fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: bool, out: &mut Vec<u8>) {
     out.extend_from_slice(b"{\"model\":");
     write_json_str(r.model, out);
     out.extend_from_slice(b",\"messages\":[{\"role\":\"system\",\"content\":");
@@ -82,15 +82,18 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, out: &mut Vec<u8>) {
         out.extend_from_slice(b",\"tools\":");
         out.extend_from_slice(r.prefix.tools_json.as_bytes());
     }
-    out.extend_from_slice(b",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"temperature\":");
+    out.extend_from_slice(b",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
     match &r.sampling {
-        None => out.push(b'0'),
+        None if dialect == ChatDialect::Standard => {}
+        None => out.extend_from_slice(b",\"temperature\":0"),
         Some(s) if dialect == ChatDialect::Standard => {
-            out.extend_from_slice(format!("{},\"top_p\":{}", s.temperature, s.top_p).as_bytes());
+            out.extend_from_slice(
+                format!(",\"temperature\":{},\"top_p\":{}", s.temperature, s.top_p).as_bytes(),
+            );
         }
         Some(s) => {
             let mut keys = format!(
-                "{},\"top_p\":{},\"top_k\":{},\"min_p\":{},\"presence_penalty\":{}",
+                ",\"temperature\":{},\"top_p\":{},\"top_k\":{},\"min_p\":{},\"presence_penalty\":{}",
                 s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty
             );
             if let Some(seed) = s.seed {
@@ -100,7 +103,11 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, out: &mut Vec<u8>) {
         }
     }
     if dialect == ChatDialect::Standard {
-        out.extend_from_slice(b",\"max_tokens\":");
+        out.extend_from_slice(if use_max_completion_tokens {
+            b",\"max_completion_tokens\":"
+        } else {
+            b",\"max_tokens\":"
+        });
         out.extend_from_slice(r.max_tokens.to_string().as_bytes());
         out.push(b'}');
         return;
@@ -564,7 +571,10 @@ pub struct HttpEngine {
     /// in the last [`Engine::info`] of this endpoint. Shared by the clones of this engine.
     cancel_ok: Arc<AtomicBool>,
     standard: Arc<AtomicBool>,
-    compatible_limits: crate::info::CompatibleLimits,
+    compatible_model: crate::info::CompatibleModel,
+    use_max_completion_tokens: bool,
+    /// Reuse a discovery catalog for the next named lookup, typically startup model selection.
+    catalog: Arc<Mutex<Option<Value>>>,
     /// Wave D D4: model ids the controller advertised as `remote` in the last info call. Their
     /// requests skip the local X-Oxe-* hints and local-only body fields.
     remote_models: Arc<Mutex<HashSet<String>>>,
@@ -576,8 +586,8 @@ impl HttpEngine {
     pub fn new(base_url: &str, api_key: Option<String>) -> Result<HttpEngine, OxaError> {
         let url = Url::parse(base_url)?;
         // P3: an engine that is not on loopback only with `oxa.engine.allowRemote`.
-        oxa_proto::check_engine_host(&url.host)?;
-        let standard = url.has_openai_base();
+        url.check_engine_host()?;
+        let standard = url.standard_chat();
         Ok(HttpEngine {
             url,
             api_key: api_key.filter(|k| !k.is_empty()),
@@ -585,17 +595,31 @@ impl HttpEngine {
             connect_retries: 2,
             cancel_ok: Arc::new(AtomicBool::new(false)),
             standard: Arc::new(AtomicBool::new(standard)),
-            compatible_limits: Default::default(),
+            compatible_model: Default::default(),
+            use_max_completion_tokens: false,
+            catalog: Arc::default(),
             remote_models: Arc::new(Mutex::new(HashSet::new())),
             handshake: Arc::default(),
         })
     }
-    /// Set user-declared limits for a standard Chat Completions endpoint.
-    pub fn with_compatible_limits(mut self, context: Option<u32>, output: Option<u32>) -> Self {
-        self.compatible_limits = crate::info::CompatibleLimits {
+    /// Apply user-declared limits and capabilities to standard Chat Completions models.
+    pub fn with_compatible_model(
+        mut self,
+        context: Option<u32>,
+        output: Option<u32>,
+        image_input: Option<bool>,
+    ) -> Self {
+        self.compatible_model = crate::info::CompatibleModel {
             context_window: context.filter(|n| *n > 0),
             max_output_tokens: output.filter(|n| *n > 0),
+            image_input,
         };
+        self
+    }
+
+    /// Select the completion budget field for standard Chat Completions.
+    pub fn with_max_completion_tokens(mut self, enabled: bool) -> Self {
+        self.use_max_completion_tokens = enabled;
         self
     }
 
@@ -631,16 +655,31 @@ impl HttpEngine {
 
 impl Engine for HttpEngine {
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError> {
-        let discovery = fetch_info_full(&self.url, self.api_key.as_deref(), target, self.compatible_limits)?;
+        let target = target.filter(|id| !id.is_empty());
+        if let Some(id) = target {
+            let catalog = self.catalog.lock().unwrap_or_else(|p| p.into_inner()).take();
+            if let Some(catalog) = catalog {
+                let info =
+                    crate::info::compatible_info(&self.url, &catalog, Some(id), self.compatible_model)?;
+                if info.limits_for == id {
+                    return Ok(info);
+                }
+            }
+        }
+        let discovery = fetch_info_full(&self.url, self.api_key.as_deref(), target, self.compatible_model)?;
         let crate::info::HttpDiscovery {
             info,
             cancel,
             handshake,
             standard,
+            catalog,
         } = discovery;
         self.standard.store(standard, Ordering::Relaxed);
         self.cancel_ok.store(cancel, Ordering::SeqCst);
-        let key = target.filter(|t| !t.is_empty()).unwrap_or(&info.model);
+        if target.is_none() {
+            *self.catalog.lock().unwrap_or_else(|p| p.into_inner()) = catalog;
+        }
+        let key = target.unwrap_or(&info.model);
         let mut remote = self.remote_models.lock().unwrap_or_else(|p| p.into_inner());
         if info.caps.remote {
             remote.insert(key.to_string());
@@ -649,6 +688,9 @@ impl Engine for HttpEngine {
         }
         *self.handshake.lock().unwrap_or_else(|p| p.into_inner()) = handshake;
         Ok(info)
+    }
+    fn late_capabilities(&self) -> bool {
+        !self.standard.load(Ordering::Relaxed)
     }
     fn handshake_warning(&self) -> Option<String> {
         self.handshake.lock().unwrap_or_else(|p| p.into_inner()).clone()
@@ -690,7 +732,7 @@ impl Engine for HttpEngine {
             ChatDialect::Oxe
         };
         let mut body = Vec::new();
-        write_body(r, dialect, &mut body);
+        write_body(r, dialect, self.use_max_completion_tokens, &mut body);
 
         // One idempotency key for the whole logical request: every attempt sends it (H2).
         let key = if r.hints.idem_key.is_empty() {

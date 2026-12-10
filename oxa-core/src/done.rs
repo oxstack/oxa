@@ -288,9 +288,7 @@ impl DoneState {
     }
 }
 
-/// `oxa.done.proveIt` (user settings, default off until the extra turn is the default for the
-/// scripted suites too): a run that changed files and ran no passing check afterwards gets one
-/// turn asking for proof.
+/// Opt into one extra turn asking for proof after unchecked edits.
 fn prove_it(st: &SessionState) -> bool {
     st.settings.user_bool("oxa.done.proveIt", false)
 }
@@ -311,8 +309,7 @@ pub(crate) enum FinishDecision {
     Nudge(String),
 }
 
-/// The one decision before a run or goal ends. Each fact that is true now gets one nudge turn in
-/// this run; after that the run ends and the caller records what was left ([`record_end`]).
+/// Before a run or goal ends, record unfinished work. An owner-selected nudge gets one turn.
 /// Nothing is asked of a cancelled run, a failed done check, a blocked goal or a read-only run.
 pub(crate) fn finish_decision(
     st: &SessionState,
@@ -336,7 +333,7 @@ pub(crate) fn finish_decision(
         facts.push(FinishFact::Unproven);
     }
     let headless = crate::is_headless();
-    if st.settings.user_bool("oxa.done.waitForJobs", true) && (goal_completion || headless) {
+    if goal_completion || headless {
         let running: Vec<String> = st
             .jobs
             .list()
@@ -354,7 +351,9 @@ pub(crate) fn finish_decision(
                 state.nudged_unproven = true;
                 return FinishDecision::Nudge(crate::prompt::PROVE_IT_NUDGE.to_string());
             }
-            FinishFact::JobsRunning(ids) if !state.nudged_jobs => {
+            FinishFact::JobsRunning(ids)
+                if !state.nudged_jobs && st.settings.user_bool("oxa.done.waitForJobs", false) =>
+            {
                 state.nudged_jobs = true;
                 return FinishDecision::Nudge(crate::prompt::jobs_nudge(ids, headless));
             }

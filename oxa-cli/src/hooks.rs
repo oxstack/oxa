@@ -37,11 +37,15 @@ use oxa_core::{discover_agents, SubagentHooks};
 use oxa_ext::{parse_exec_hooks, ExecHooks, ExtensionHost, LoadOpts};
 use oxa_mcp::{load_config, project_config_path, user_config_path, AccessGate, ManagerOpts, McpManager};
 use oxa_perm::ModePolicy;
-use oxa_proto::{Access, Decision, Exposure, Hooks, Level, Mode, OxaError, Policy, Sandbox, ToolSpec};
+use oxa_proto::{
+    Access, CommandSpec, Decision, Exposure, HookPoint, HookReply, Hooks, Level, Mode, OxaError, Policy,
+    Sandbox, Tool, ToolSpec, Ui, Value,
+};
 use oxa_resources::Resources;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once};
 use std::time::Duration;
 
 /// Name of the extension host's log file inside the agent directory.
@@ -73,6 +77,8 @@ pub struct HookInputs<'a> {
     pub sandbox: &'a Arc<dyn Sandbox>,
     pub trusted: bool,
     pub explicit_sandbox: bool,
+    pub mode: Mode,
+    pub defer_mcp: bool,
     /// This process is a subagent child (`OXA_SUBAGENT_DEPTH` / `OXA_SESSION_HINT`, see
     /// `child.rs`): `builtin:subagent` is not built (depth 1).
     pub nested: bool,
@@ -305,25 +311,33 @@ pub fn build_hooks(i: &HookInputs<'_>, notices: &mut Vec<(Level, String)>) -> Re
                     && (s.exposure == Exposure::Direct
                         || s.tool_exposure.iter().any(|(_, e)| *e == Exposure::Direct))
             });
+            let deferred = i.defer_mcp.then(|| Arc::new(AtomicBool::new(false)));
+            let gate: AccessGate = match &deferred {
+                Some(allowed) => {
+                    let allowed = Arc::clone(allowed);
+                    let configured = configured_server_gate(Mode::Workspace, i.cwd);
+                    Arc::new(move |access| allowed.load(Ordering::Acquire) && configured(access))
+                }
+                None => configured_server_gate(i.mode, i.cwd),
+            };
             let manager = Arc::new(McpManager::new(ManagerOpts {
                 config,
                 cwd: i.cwd.to_path_buf(),
                 agent_dir: i.dirs.agent_dir.clone(),
                 home: i.dirs.home.clone(),
                 trusted: i.trusted,
-                gate: configured_server_gate(
-                    i.args
-                        .permission_mode
-                        .or_else(|| i.settings.string("oxa.mode").as_deref().and_then(Mode::parse))
-                        .unwrap_or(Mode::Workspace),
-                    i.cwd,
-                ),
+                gate,
                 client_version: env!("CARGO_PKG_VERSION").to_string(),
             }));
-            manager.start();
-            if wait_for_direct {
-                // Declared (direct) tools are read once, when the first prefix is built (W3).
-                manager.wait_for_direct(Duration::from_secs(oxa_mcp::FIRST_PROMPT_WAIT_S));
+            if let Some(allowed) = deferred {
+                sets.hooks.push(Arc::new(DeferredMcpStart {
+                    manager: Arc::clone(&manager),
+                    allowed,
+                    wait_for_direct,
+                    started: Once::new(),
+                }));
+            } else {
+                start_mcp(&manager, wait_for_direct);
             }
             sets.hooks.push(manager.clone());
             sets.mcp = Some(manager);
@@ -494,6 +508,61 @@ fn catalog_of(sources: &[Arc<dyn Hooks>]) -> Vec<ToolSpec> {
     specs
 }
 
+/// The branch of an implicit resume determines the MCP startup policy.
+struct DeferredMcpStart {
+    manager: Arc<McpManager>,
+    allowed: Arc<AtomicBool>,
+    wait_for_direct: bool,
+    started: Once,
+}
+
+impl Hooks for DeferredMcpStart {
+    fn initialize_tools(&self, mode: Mode) {
+        self.started.call_once(|| {
+            self.allowed.store(mode != Mode::Plan, Ordering::Release);
+            start_mcp(&self.manager, self.wait_for_direct);
+        });
+    }
+
+    fn fire(&self, _: HookPoint, _: &Value, _: &mut dyn Ui) -> HookReply {
+        HookReply::Continue
+    }
+
+    fn tools(&self) -> Vec<Arc<dyn Tool>> {
+        Vec::new()
+    }
+
+    fn commands(&self) -> Vec<CommandSpec> {
+        Vec::new()
+    }
+
+    fn run_command(&self, name: &str, _: &str, _: &mut dyn Ui) -> Result<(), OxaError> {
+        Err(OxaError::new(
+            oxa_proto::codes::NOT_FOUND,
+            format!("unknown command: /{name}"),
+        ))
+    }
+
+    fn prompt_sections(&self) -> Vec<(String, String)> {
+        Vec::new()
+    }
+
+    fn wants(&self, _: HookPoint) -> bool {
+        false
+    }
+
+    fn name(&self) -> &str {
+        "mcp"
+    }
+}
+
+fn start_mcp(manager: &McpManager, wait_for_direct: bool) {
+    manager.start();
+    if wait_for_direct {
+        manager.wait_for_direct(Duration::from_secs(oxa_mcp::FIRST_PROMPT_WAIT_S));
+    }
+}
+
 /// The gate for starting or connecting a configured MCP server. A server is in `mcp.json`
 /// because the user put it there (`oxa mcp add`, or a project the user trusted), so the
 /// configuration is the approval: what the policy would ask about is allowed, what it denies
@@ -540,6 +609,8 @@ mod tests {
             sandbox,
             trusted: false,
             explicit_sandbox: false,
+            mode: Mode::Workspace,
+            defer_mcp: false,
             nested: false,
             env,
             yolo: oxa_proto::YoloSwitch::new(oxa_proto::PermissionMode::Ask.autonomy()),

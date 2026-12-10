@@ -654,6 +654,59 @@ fn parallel_reads_in_call_order() {
     w1_holds(&eng.requests());
 }
 
+#[test]
+fn image_capable_models_keep_read_batching_and_image_limits() {
+    let env = TestEnv::new();
+    let (ready, signal) = std::sync::mpsc::channel();
+    let signal = Mutex::new(signal);
+    let load = tool_with(
+        "load",
+        ToolClass::Read,
+        no_access(),
+        Box::new(move |args, _| {
+            let tag = args["tag"].as_str().unwrap();
+            if tag == "first" {
+                signal
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(2))
+                    .unwrap();
+            } else {
+                ready.send(()).unwrap();
+            }
+            let mut output = ToolOutput::ok(tag);
+            output.images.push(oxa_proto::WireImage {
+                mime: "image/png".into(),
+                base64: if tag == "first" { "AAAAAAAA" } else { "AAAA" }.into(),
+            });
+            output
+        }),
+    )
+    .0;
+    let turns = vec![
+        turn_calls(vec![
+            ("call_a", "load", r#"{"tag":"first"}"#),
+            ("call_b", "load", r#"{"tag":"second"}"#),
+        ]),
+        ScriptTurn::text("done"),
+    ];
+    let (mut st, engine) = scripted_state(&env, turns, vec![load], Mode::Workspace);
+    st.info.images = Some(true);
+    st.tune.image_input = true;
+    st.tune.max_image_bytes = 5;
+    say(&mut st, "go");
+    let (end, _) = run(&mut st);
+    assert_eq!(end, RunEnd::Stopped);
+    let requests = engine.requests();
+    let wire = &requests[1].messages;
+    assert_eq!(wire[2].tool_call_id.as_deref(), Some("call_a"));
+    assert!(tool_text(&wire[2]).contains("5-byte image budget"));
+    assert!(wire[2].images.is_empty());
+    assert_eq!(wire[3].tool_call_id.as_deref(), Some("call_b"));
+    assert_eq!(tool_text(&wire[3]), "second");
+    assert_eq!(wire[3].images.len(), 1);
+}
+
 /// A local length cut continues after an append-only instruction and an advertised prefill.
 #[test]
 fn length_continue_once() {

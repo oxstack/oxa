@@ -66,7 +66,7 @@ fn dangerous_exec_asks_in_auto_and_is_not_counted() {
 }
 
 #[test]
-fn dangerous_exec_allowed_and_counted_in_yolo() {
+fn standard_allows_without_approving_the_command() {
     let switch = YoloSwitch::new(Autonomy::Yolo);
     let p = ModePolicy::new()
         .with_guard(guard())
@@ -76,7 +76,7 @@ fn dangerous_exec_allowed_and_counted_in_yolo() {
         p.decide(Mode::Workspace, &exec(DANGEROUS), cwd()),
         Decision::Allow
     );
-    assert_eq!(switch.approved(), 1);
+    assert_eq!(switch.approved(), 0);
 }
 
 #[test]

@@ -253,7 +253,7 @@ impl Settings {
                 .get("permissions")
                 .and_then(|p| p.get("defaultMode"))
                 .and_then(Value::as_str)
-                .and_then(PermissionMode::parse)
+                .and_then(|name| PermissionMode::ALL.into_iter().find(|m| m.as_str() == name))
         };
         let user = read(&self.user).unwrap_or(fallback);
         match read(&self.project) {

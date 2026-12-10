@@ -1,6 +1,6 @@
 //! A14: request records.
 use crate::Recorded;
-use oxa_proto::{codes, OxaError, Role, ToolCall, Value, WireMsg};
+use oxa_proto::{codes, OxaError, Role, ToolCall, Value, WireImage, WireMsg};
 use serde_json::json;
 use std::io::Write;
 use std::path::Path;
@@ -26,9 +26,10 @@ pub fn parse_recorded(seq: usize, headers: &[(String, String)], body: &[u8]) -> 
     let model = obj.get("model").and_then(Value::as_str).unwrap_or("").to_string();
     let max_tokens = obj
         .get("max_tokens")
+        .or_else(|| obj.get("max_completion_tokens"))
         .and_then(Value::as_u64)
         .and_then(|x| u32::try_from(x).ok())
-        .ok_or_else(|| invalid("`max_tokens` must be a non-negative integer"))?;
+        .ok_or_else(|| invalid("the completion token limit must be a non-negative integer"))?;
     let thinking = obj
         .get("chat_template_kwargs")
         .and_then(|k| k.get("enable_thinking"))
@@ -103,13 +104,40 @@ fn wire_from_value(m: &Value) -> Result<WireMsg, OxaError> {
         .and_then(Value::as_str)
         .ok_or_else(|| invalid("message without a role"))?;
     let role = Role::parse(role_s).ok_or_else(|| invalid(format!("unknown role `{role_s}`")))?;
+    let mut images = Vec::new();
     let content = match m.get("content") {
         None | Some(Value::Null) => None,
         Some(Value::String(s)) => Some(s.clone()),
-        Some(_) => return Err(invalid("message content must be a string or null")),
+        Some(Value::Array(parts)) => {
+            let mut text = String::new();
+            for part in parts {
+                match part.get("type").and_then(Value::as_str) {
+                    Some("text") => text.push_str(
+                        part.get("text")
+                            .and_then(Value::as_str)
+                            .ok_or_else(|| invalid("missing text in message part"))?,
+                    ),
+                    Some("image_url") => {
+                        let (mime, base64) = part
+                            .pointer("/image_url/url")
+                            .and_then(Value::as_str)
+                            .and_then(|url| url.strip_prefix("data:"))
+                            .and_then(|data| data.split_once(";base64,"))
+                            .ok_or_else(|| invalid("image part must have a base64 data URL"))?;
+                        images.push(WireImage {
+                            mime: mime.to_string(),
+                            base64: base64.to_string(),
+                        });
+                    }
+                    _ => return Err(invalid("unknown message part type")),
+                }
+            }
+            (!text.is_empty()).then_some(text)
+        }
+        Some(_) => return Err(invalid("message content must be a string, array or null")),
     };
     let mut out = WireMsg {
-        images: Vec::new(),
+        images,
         role,
         content,
         reasoning: None,

@@ -239,6 +239,8 @@ A headless session (`--mode json` or `--mode rpc`) started by `oxa work` or a le
 - A trusted live Lead outside Git can start workers in a primary checkout you have explicitly trusted and named in your user settings (`oxa.workers.repository`). The model and the project cannot choose the checkout. The normal write checks cover the source and the worktree, and the child keeps the normal permission ceiling and sandbox policy.
 - Exec hooks (`hooks` setting) run as `bash -c` in the sandbox, with no network. In unrestricted standard, hooks run with your rights and honor `--offline`. A hook that exits with status 2 blocks the `tool_call` or `user_bash` event it belongs to. A hook that times out or fails does not block anything. They run on every event, without the model asking, so only put commands you have read in a hook.
 - MCP stdio servers and `!cmd` commands run with your rights. Outside offline mode they are not in the bash sandbox, and an MCP stdio server starts after an approval. MCP HTTP servers and their OAuth tokens (`mcp-auth.json`, mode `0600`) are subject to the network rules above.
+- Plan mode keeps configured MCP servers stopped at startup, including when a session opens
+  with Plan restored from a saved branch.
 - An MCP tool's read-only mark (`readOnlyHint`) is the server's own claim. oxa does not check it. For a remote server oxa does not believe the mark unless the server entry says `"trustAnnotations": true` (see [mcp.md](mcp.md#permissions)).
 
 ## Panic isolation

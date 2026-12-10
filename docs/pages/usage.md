@@ -172,7 +172,6 @@ The permission mode is shown on the footer as well. A notice reports each cache 
 With the default `oxa` skin the footer is a single-line HUD instead of two lines. It shows the same status, laid out left to right:
 
 - `OXA` — the brand, always.
-- YOLO badge — a flame, `YOLO full access` and the count of auto-approved questions, only in yolo mode.
 - The model, with the thinking level and the thinking note.
 - `CTX` — a meter and the percentage of the window used, and `used/n_ctx` when the window is known.
 - `CACHE` — a meter and the percentage of the last request, when a cache hit is known.
@@ -180,7 +179,7 @@ With the default `oxa` skin the footer is a single-line HUD instead of two lines
 - Decode speed (`tok/s`), only while the engine reports timings.
 - The activity badge, always present; `READY` when idle.
 - `repairs N` and `no summary`, only when they apply.
-- The permission mode (`standard`, `auto`, `ask` or `plan`), always shown, and the profile word when set.
+- The permission mode (`standard`, `auto`, `ask` or `plan`), always shown, followed by the Bash sandbox status and the profile word when set.
 
 Parts with no data are hidden, and on a narrow terminal parts are dropped in this order until the line fits: the profile word, the decode speed, the cache meter, the `used/n_ctx` figures, `repairs N` / `no summary`, then the context meter shrinks to 5 cells, then the thinking note, the whole `CACHE` part, the thinking level, the whole `BUDGET` part. The permission mode, the model name, the `CTX` percentage, the activity badge and `OXA` are kept; the model name is only cut when nothing else is left.
 

@@ -129,7 +129,11 @@ fn non_engine_provider_clear_error() {
     let models = catalog();
     let err = resolve_model("claude-opus", Some("anthropic"), &models).unwrap_err();
     assert_eq!(err.code, codes::UNSUPPORTED_IN_OXA);
-    assert!(err.hint.as_deref().unwrap_or("").contains("local engine"));
+    assert!(err
+        .hint
+        .as_deref()
+        .unwrap_or("")
+        .contains("Chat Completions endpoint"));
     // the same refusal when the provider is written as a prefix
     let err = resolve_model("openai/gpt-6", None, &models).unwrap_err();
     assert_eq!(err.code, codes::UNSUPPORTED_IN_OXA);
@@ -278,6 +282,8 @@ fn default_endpoint() {
             api_key: None,
             context_window: None,
             max_output_tokens: None,
+            use_max_completion_tokens: false,
+            image_input: None,
         }]
     );
     let (cfg, _) = ModelsConfig::load(
@@ -297,19 +303,26 @@ fn models_json_endpoints_keys_and_default() {
         r#"{"default": "laptop", "providers": {
             "laptop": {"baseUrl": "http://192.168.1.7:8080/", "api": "openai-completions", "apiKey": "$LAPTOP_KEY"},
             "lan": {"baseUrl": "http://10.0.0.2:8080", "api": "openai-completions", "apiKey": "literal-key"},
-            "bad": {"baseUrl": "https://example.invalid", "api": "openai-completions"},
+            "openai": {"baseUrl": "https://example.invalid/v1/", "api": "openai-completions",
+                "maxTokensField": "max_completion_tokens", "imageInput": true},
+            "bad": {"baseUrl": "https://secret@example.invalid/v1", "api": "openai-completions"},
             "cmd": {"baseUrl": "http://10.0.0.3:8080", "api": "openai-completions", "apiKey": "!pass show x"}
         }}"#,
     );
     let (cfg, diags) = ModelsConfig::load(&dirs, &Env::from_pairs(&[("LAPTOP_KEY", "s3cret")]));
     assert_eq!(cfg.default, "laptop");
     let names: Vec<&str> = cfg.endpoints.iter().map(|e| e.name.as_str()).collect();
-    assert_eq!(names, vec!["laptop", "lan", "cmd"], "https entries are skipped");
+    assert_eq!(names, vec!["laptop", "lan", "openai", "cmd"]);
     assert_eq!(cfg.endpoints[0].base_url, "http://192.168.1.7:8080");
     assert_eq!(cfg.endpoints[0].api_key.as_deref(), Some("s3cret"));
     assert_eq!(cfg.endpoints[1].api_key.as_deref(), Some("literal-key"));
-    assert_eq!(cfg.endpoints[2].api_key, None, "commands are not run");
-    assert!(diags.iter().any(|d| d.message.contains("https")));
+    assert_eq!(cfg.endpoints[2].base_url, "https://example.invalid/v1");
+    assert!(cfg.endpoints[2].use_max_completion_tokens);
+    assert_eq!(cfg.endpoints[2].image_input, Some(true));
+    assert_eq!(cfg.endpoints[3].api_key, None, "commands are not run");
+    assert!(diags
+        .iter()
+        .any(|d| d.message.contains("without inline credentials")));
     assert!(diags.iter().any(|d| d.message.contains("apiKey commands")));
 }
 

@@ -256,17 +256,9 @@ fn base64(data: &[u8]) -> String {
     out
 }
 
-/// The footer's second-to-last row: model, thinking and mode (`fake-model • medium ...`).
-/// The status row: the last row, or the one above it when the `YOLO full access` badge row is
-/// drawn below the footer.
-/// #1512 S3: the pi footer's extension status row (`no sandbox · …`, `sandbox`, `YOLO full
-/// access`) is drawn below the footer. Such a row is skipped to find the footer rows.
+/// The Bash sandbox status can appear below the main footer rows.
 fn is_status_row(text: &str) -> bool {
-    let t = text.trim();
-    t == "sandbox"
-        || t.starts_with("no sandbox")
-        || t.starts_with("YOLO full access")
-        || t.ends_with("YOLO full access")
+    matches!(text.trim(), "sandbox" | "no sandbox")
 }
 
 /// The last row that is not an extension status row.

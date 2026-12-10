@@ -56,6 +56,18 @@ pub(super) const ENTRIES: &[Descriptor] = &[
     .apply(Apply::Reload)
     .web(WebEdit::Edit),
     d(
+        "oxa.streamRepeatGuard",
+        Group::Tools,
+        "Tools",
+        "Stream repeat guard",
+        "Stop a reply when a long block repeats three times in its text or reasoning.",
+    )
+    .key(Kind::Bool, "false")
+    .toggle()
+    .apply(Apply::Reload)
+    .web(WebEdit::Edit)
+    .user_only(),
+    d(
         "oxa.diet.output",
         Group::Tools,
         "Tools",

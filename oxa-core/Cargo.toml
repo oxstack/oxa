@@ -9,6 +9,8 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64.workspace = true
+libc.workspace = true
 oxa-proto.workspace = true
 oxa-engine.workspace = true
 oxa-session.workspace = true

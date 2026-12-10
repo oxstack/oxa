@@ -238,7 +238,7 @@ pub fn wire_is_prefix(shorter: &[WireMsg], longer: &[WireMsg]) -> bool {
 }
 
 /// A part of what the user typed or attached. Text parts are joined into the user message;
-/// an image is stored in the session and shown, and the wire gets [`image_placeholder`].
+/// an image is stored in the session and shown. Text-only models get [`image_placeholder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     Text(String),
@@ -247,7 +247,7 @@ pub enum Part {
     /// typed text is the wire text minus exactly this suffix; a user message without it is shown
     /// and refilled as its wire text. Never sent, never shown.
     EnvNote(String),
-    /// Never serialised to the wire today (the engine is text-only).
+    /// The saved attachment and the digest of the user-submitted bytes.
     Image {
         path: PathBuf,
         mime: String,

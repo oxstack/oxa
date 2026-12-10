@@ -101,6 +101,16 @@ fn the_saved_default_mode_applies_and_a_flag_wins() {
 }
 
 #[test]
+fn a_configured_ask_table_restricts_the_new_default() {
+    let env = TestEnv::new();
+    env.write("home/.oxa/agent/settings.json", r#"{"oxa":{"mode":"ask"}}"#);
+    let (out, reqs) = run(&env, write_call(Path::new("prompt-required")), &["-p", "write"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!env.work().join("prompt-required").exists());
+    assert!(tool_result(&reqs).contains("Permission denied"));
+}
+
+#[test]
 fn unattended_entry_point_defaults_to_auto() {
     let env = TestEnv::new();
     env.write("home/.ssh/fixture", "protected");
@@ -130,6 +140,41 @@ fn unattended_entry_point_defaults_to_auto() {
         "protected"
     );
     assert!(String::from_utf8_lossy(&output.stderr).contains("permission mode auto"));
+}
+
+#[test]
+fn explicit_standard_can_resume_a_plan() {
+    let env = TestEnv::new();
+    let (out, _) = run(
+        &env,
+        ScriptTurn::text("plan ready"),
+        &[
+            "-p",
+            "--session-id",
+            "continue-plan",
+            "--permission-mode",
+            "plan",
+            "plan it",
+        ],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let (out, _) = run(
+        &env,
+        write_call(Path::new("implemented")),
+        &[
+            "-p",
+            "--session-id",
+            "continue-plan",
+            "--standard",
+            "implement it",
+        ],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        std::fs::read_to_string(env.work().join("implemented")).unwrap(),
+        "x"
+    );
 }
 
 /// The deny-list holds at `auto`; `yolo` removes it (owner's decision on #202): the same write
@@ -192,9 +237,8 @@ fn auto_keeps_bash_in_the_sandbox_and_yolo_does_not() {
 #[test]
 fn bash_and_file_tools_share_tmp_paths_in_auto_and_yolo() {
     for flag in ["--auto", "--yolo"] {
-        let env = TestEnv::new();
+        let env = TestEnv::new_in("/tmp");
         let target = env.root().join("outside/result.txt");
-        assert!(target.starts_with("/tmp"));
         let turns = vec![
             ScriptTurn::tool(
                 "bash",

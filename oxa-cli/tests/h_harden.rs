@@ -150,7 +150,7 @@ fn the_file_tools_ask_before_writing_project_config() {
     let (code, err) = go(
         &env,
         work.clone(),
-        &["-p", "write config"],
+        &["-p", "--ask", "write config"],
         vec![ScriptTurn::tool("c1", "write", &call), ScriptTurn::text("done")],
     );
     assert_eq!(code, 0, "{err}");
@@ -163,7 +163,12 @@ fn started_in_home_bash_gets_no_writable_directory() {
     if !bwrap_usable(&env) {
         return;
     }
-    let (code, err) = go(&env, env.home(), &["-p", "hi"], vec![ScriptTurn::text("ok")]);
+    let (code, err) = go(
+        &env,
+        env.home(),
+        &["-p", "--sandbox", "hi"],
+        vec![ScriptTurn::text("ok")],
+    );
     assert_eq!(code, 0, "{err}");
     assert!(
         err.contains("Sandboxed bash has no writable directory: oxa was started in")
@@ -177,12 +182,54 @@ fn started_in_home_bash_gets_no_writable_directory() {
         "home/.oxa/agent/settings.json",
         r#"{"oxa":{"sandbox":{"allowHomeWrite":true}}}"#,
     );
-    let (code, err) = go(&env, env.home(), &["-p", "hi"], vec![ScriptTurn::text("ok")]);
+    let (code, err) = go(
+        &env,
+        env.home(),
+        &["-p", "--sandbox", "hi"],
+        vec![ScriptTurn::text("ok")],
+    );
     assert_eq!(code, 0, "{err}");
     assert!(!err.contains("Sandboxed bash has no writable directory"), "{err}");
     // O-199: one clear notice says what the workspace is and what stays protected.
     assert_eq!(err.matches("workspace = your home directory").count(), 1, "{err}");
     assert!(err.contains("(protected: ") && err.contains(".bashrc"), "{err}");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn standard_leaves_bubblewrap_idle_until_isolation_is_requested() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let marker = env.root().join("bwrap-probe");
+    let bwrap = env.write(
+        "bin/bwrap",
+        &format!("#!/bin/sh\nprintf probe > '{}'\nexit 1\n", marker.display()),
+    );
+    std::fs::set_permissions(&bwrap, std::fs::Permissions::from_mode(0o700)).unwrap();
+    for flags in [&[][..], &["--sandbox"][..]] {
+        let server = FakeServer::start(vec![ScriptTurn::text("ok")], FakeOpts::default()).unwrap();
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_oxa"))
+            .current_dir(env.home())
+            .env_clear()
+            .envs(env.envs(&server.url()))
+            .env(
+                "PATH",
+                format!("{}:/usr/bin:/bin", bwrap.parent().unwrap().display()),
+            )
+            .args(flags)
+            .args(["-p", "hi"])
+            .output()
+            .unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{stderr}");
+        assert_eq!(marker.exists(), !flags.is_empty(), "{stderr}");
+        assert_eq!(
+            stderr.contains("Sandboxed bash has no writable directory"),
+            !flags.is_empty(),
+            "{stderr}"
+        );
+    }
 }
 
 /// O-199: a parent of `$HOME` is never a workspace, even with the home-write setting.
@@ -197,7 +244,12 @@ fn started_above_home_bash_gets_no_writable_directory_even_with_the_setting() {
         r#"{"oxa":{"sandbox":{"allowHomeWrite":true}}}"#,
     );
     let parent = env.home().parent().expect("home has a parent").to_path_buf();
-    let (code, err) = go(&env, parent, &["-p", "hi"], vec![ScriptTurn::text("ok")]);
+    let (code, err) = go(
+        &env,
+        parent,
+        &["-p", "--sandbox", "hi"],
+        vec![ScriptTurn::text("ok")],
+    );
     assert_eq!(code, 0, "{err}");
     assert!(
         err.contains("Sandboxed bash has no writable directory")

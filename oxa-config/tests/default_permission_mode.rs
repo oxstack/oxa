@@ -43,3 +43,10 @@ fn an_unknown_value_is_reported_and_ignored() {
     let s = Settings::from_values(dm("root"), Value::Null);
     assert_eq!(s.default_permission_mode(), PermissionMode::Standard);
 }
+
+#[test]
+fn the_cli_yolo_alias_is_not_a_settings_value() {
+    let s = Settings::from_values(dm("yolo"), Value::Null);
+    assert_eq!(s.permission_mode_or(PermissionMode::Auto), PermissionMode::Auto);
+    assert!(!oxa_config::validate(&dm("yolo"), "settings.json").is_empty());
+}

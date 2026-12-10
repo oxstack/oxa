@@ -1,8 +1,13 @@
 //! A1: SSE parsing and the streaming POST.
-use crate::http::{build_request, connect, framing_of, header, parse_head, BodyDecoder, Conn};
+use crate::http::{
+    build_request, connect, framing_of, header, parse_head, tls_client, tls_error, BodyDecoder, Conn,
+};
 use crate::Url;
+use oxa_http::client;
 use oxa_http::sse::{Frame, Framer};
 use oxa_proto::{codes, CancelToken, OxaError};
+use std::cell::Cell;
+use std::time::Duration;
 
 /// One parsed SSE item.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -220,6 +225,9 @@ fn post_with_policy(
     if !has_header(headers, "accept") {
         all.push(("Accept", "text/event-stream".to_string()));
     }
+    if url.tls {
+        return post_https(url, path, &all, body, policy, cancel, on);
+    }
     let req = build_request("POST", url, path, &all, body)?;
 
     let stream = connect(url, opts.connect_timeout_ms, cancel)?;
@@ -302,6 +310,97 @@ fn post_with_policy(
     Err(broken("the engine closed the stream before [DONE]"))
 }
 
+fn post_https(
+    url: &Url,
+    path: &str,
+    headers: &[(&str, String)],
+    body: &[u8],
+    policy: ReadPolicy<'_>,
+    cancel: &CancelToken,
+    on: &mut dyn FnMut(SseEvent) -> Flow,
+) -> Result<SseEnd, OxaError> {
+    url.check_engine_host()?;
+    let req = client::Request {
+        method: "POST",
+        url: &url.request_url(path),
+        headers,
+        body,
+        connect_timeout: Duration::from_millis(policy.stream.connect_timeout_ms),
+        silence: Duration::from_millis(policy.stream.silence_limit_ms),
+        total: None,
+        max_body: 0,
+    };
+    post_with_client(tls_client()?, &req, policy.maximum, cancel, on)
+}
+
+fn post_with_client(
+    client: &client::Client,
+    req: &client::Request<'_>,
+    maximum: Option<usize>,
+    cancel: &CancelToken,
+    on: &mut dyn FnMut(SseEvent) -> Flow,
+) -> Result<SseEnd, OxaError> {
+    let status = Cell::new(0);
+    let mut end = SseEnd {
+        status: 0,
+        got_data: false,
+        done: false,
+        error_body: None,
+        retry_after: None,
+    };
+    let mut retry_after = None;
+    let mut parser = SseParser::new();
+    let mut error_body = Vec::new();
+    let maximum = maximum.unwrap_or(16 * 1024 * 1024);
+    let mut failed = None;
+    let mut stopped = false;
+    let result = client.stream(
+        req,
+        cancel,
+        &mut |code, response_headers| {
+            status.set(code);
+            retry_after = header(response_headers, "retry-after").and_then(|v| v.trim().parse().ok());
+            client::Flow::Continue
+        },
+        &mut |bytes| {
+            if !(200..300).contains(&status.get()) {
+                if error_body.len().saturating_add(bytes.len()) > maximum {
+                    failed = Some(broken("HTTP error body exceeds its buffer limit"));
+                    return client::Flow::Stop;
+                }
+                error_body.extend_from_slice(bytes);
+                return client::Flow::Continue;
+            }
+            match deliver_payload(bytes, &mut parser, &mut end, Some(maximum), on) {
+                Ok(true) => {
+                    stopped = true;
+                    client::Flow::Stop
+                }
+                Ok(false) => client::Flow::Continue,
+                Err(e) => {
+                    failed = Some(e);
+                    client::Flow::Stop
+                }
+            }
+        },
+    );
+    if let Some(failed) = failed {
+        return Err(failed);
+    }
+    end.status = status.get();
+    end.retry_after = retry_after;
+    if end.status != 0 && !(200..300).contains(&end.status) && result != Err(client::Error::Cancelled) {
+        end.error_body = Some(String::from_utf8_lossy(&error_body).into_owned());
+        return Ok(end);
+    }
+    result.map_err(|e| tls_error(e, true))?;
+    if stopped {
+        Ok(end)
+    } else {
+        Err(broken("the engine closed the stream before [DONE]"))
+    }
+}
+
 /// Decode `bytes`, parse them and hand each event to `on`. Returns `true` when the stream is
 /// over (`[DONE]` seen, or the caller asked to stop).
 fn deliver(
@@ -314,9 +413,19 @@ fn deliver(
 ) -> Result<bool, OxaError> {
     let mut payload = Vec::new();
     dec.feed(bytes, &mut payload)?;
+    deliver_payload(&payload, parser, end, maximum, on)
+}
+
+fn deliver_payload(
+    payload: &[u8],
+    parser: &mut SseParser,
+    end: &mut SseEnd,
+    maximum: Option<usize>,
+    on: &mut dyn FnMut(SseEvent) -> Flow,
+) -> Result<bool, OxaError> {
     let events = match maximum {
-        Some(limit) => parser.feed_bounded(&payload, limit)?,
-        None => parser.feed(&payload),
+        Some(limit) => parser.feed_bounded(payload, limit)?,
+        None => parser.feed(payload),
     };
     for ev in events {
         let is_done = ev == SseEvent::Done;
@@ -343,7 +452,10 @@ fn broken(what: &str) -> OxaError {
 
 #[cfg(test)]
 mod tests {
-    use super::{SseEvent, SseParser};
+    use super::{client, post_with_client, CancelToken, Flow, SseEvent, SseParser};
+    use std::io::{BufRead, BufReader, Write};
+    use std::net::TcpListener;
+    use std::time::Duration;
 
     fn data(text: &str) -> SseEvent {
         SseEvent::Data(text.to_string())
@@ -384,5 +496,53 @@ mod tests {
         assert!(p.feed_bounded(b"data: ab\r\n", 9).is_ok());
         assert!(p.feed_bounded(b"x", 9).is_ok());
         assert!(p.feed_bounded(b"y", 9).is_err());
+    }
+
+    #[test]
+    fn shared_client_delivers_events_and_http_errors() {
+        let client = client::Client::new(client::reqwest_builder(client::Profile::Remote)).unwrap();
+        for (status, body) in [
+            (200, "data: {\"model\":\"local\"}\n\ndata: [DONE]\n\n"),
+            (429, "provider is busy"),
+        ] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/v1/chat/completions", server.local_addr().unwrap());
+            let serve = std::thread::spawn(move || {
+                let (mut stream, _) = server.accept().unwrap();
+                let lines = BufReader::new(&stream).lines();
+                for line in lines {
+                    if line.unwrap().is_empty() {
+                        break;
+                    }
+                }
+                write!(stream, "HTTP/1.1 {status} Test\r\nContent-Length: {}\r\nRetry-After: 4\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+            });
+            let req = client::Request {
+                method: "POST",
+                url: &url,
+                headers: &[],
+                body: &[],
+                connect_timeout: Duration::from_secs(5),
+                silence: Duration::from_secs(5),
+                total: None,
+                max_body: 0,
+            };
+            let mut events = Vec::new();
+            let end = post_with_client(&client, &req, Some(1024), &CancelToken::new(), &mut |event| {
+                events.push(event);
+                Flow::Continue
+            })
+            .unwrap();
+            serve.join().unwrap();
+            assert_eq!(end.status, status);
+            if status == 200 {
+                assert_eq!(events, vec![data(r#"{"model":"local"}"#), SseEvent::Done]);
+                assert!(end.done);
+            } else {
+                assert!(events.is_empty());
+                assert_eq!(end.error_body.as_deref(), Some(body));
+                assert_eq!(end.retry_after, Some(4));
+            }
+        }
     }
 }

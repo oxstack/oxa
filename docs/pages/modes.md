@@ -35,6 +35,7 @@ $ oxa --permission-mode plan
 Use `/mode` to open the picker, `/mode <mode>` to change modes, or
 `/mode <mode> --save` to save your default in `permissions.defaultMode`.
 Project settings can lower the owner's mode. An explicit command-line flag
-sets the mode for that run.
+sets the mode for that run. Use `--permission-mode ask` to select the stricter
+approval table for commands and workspace writes.
 
 See [security](security.md) for project trust, credential handling, and platform behavior.

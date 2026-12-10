@@ -40,6 +40,7 @@ impl Transport {
             url: Url {
                 host: address.ip().to_string(),
                 port: address.port(),
+                tls: false,
                 base_path: String::new(),
             },
             opts,

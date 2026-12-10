@@ -20,12 +20,16 @@ const MODEL: &str = "synthetic-cloud";
 const UPSTREAM: &str = "synthetic-anthropic";
 
 fn cloud_env() -> TestEnv {
-    // Credentials AND the usage ledger deliberately refuse repository paths, and this
-    // Linux-only proof needs them outside any repository. Harnesses can put TMPDIR
-    // inside the checkout; honoring it here would correctly trip the production
-    // key-file guard (and inherit repository project settings), so do not relax those
-    // production checks or mutate the process environment to accommodate it.
-    TestEnv::new_in(Path::new("/tmp"))
+    // Protected credentials must be outside a checkout, even when a runner
+    // sets TMPDIR to a subdirectory of its workspace.
+    let tmp = std::env::temp_dir();
+    let root = tmp.canonicalize().unwrap_or(tmp);
+    let parent = if root.ancestors().any(|path| path.join(".git").exists()) {
+        Path::new("/tmp")
+    } else {
+        &root
+    };
+    TestEnv::new_in(parent)
 }
 
 fn settings(env: &TestEnv, base: &str, enabled: bool) {

@@ -309,7 +309,7 @@ See [tools.md](tools.md) for the tool names.
 
 | Option | Meaning |
 |---|---|
-| `--permission-mode <mode>` | choose standard, auto, ask or plan |
+| `--permission-mode <mode>` | choose standard, auto, plan, or the stricter ask table that also prompts for workspace writes and commands |
 | `--standard` | full access for direct sessions, the default |
 | `--ask` | ask before actions outside the workspace |
 | `--auto` | allow routine operations with protected file paths |

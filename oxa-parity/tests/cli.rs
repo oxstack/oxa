@@ -132,26 +132,50 @@ fn chat_completions_endpoint_without_oxe_extensions_runs_a_tool() {
             env.write(
                 "home/.oxa/agent/models.json",
                 &serde_json::json!({
-                    "default": "local",
-                    "providers": {"local": {
+                    "default": "openai",
+                    "providers": {"openai": {
                         "baseUrl": url,
                         "api": "openai-completions",
                         "contextWindow": 32768,
-                        "maxOutputTokens": 512
+                        "maxOutputTokens": 512,
+                        "maxTokensField": "max_completion_tokens",
+                        "imageInput": true
                     }}
                 })
                 .to_string(),
             );
         }
+        write_fixture_png(&env);
         let output = run(
             &env,
             &url,
-            &["-p", "--no-session", "--tools", "read", "Read note.txt"],
+            &[
+                "-p",
+                "--no-session",
+                "--model",
+                "fake-model",
+                "--tools",
+                "read",
+                "Read note.txt",
+                "@img.png",
+            ],
         );
         ok(&output);
         assert_eq!(out(&output).trim(), "Read the file.");
         let requests = server.requests();
         assert_eq!(requests.len(), 2);
+        let images = &requests[0]
+            .messages
+            .iter()
+            .find(|message| message.role == Role::User)
+            .unwrap()
+            .images;
+        if base_path == "/v1" {
+            assert_eq!(images.len(), 1, "configured image input sends the attachment");
+            assert_eq!(images[0].mime, "image/png");
+        } else {
+            assert!(images.is_empty(), "unknown image capability sends text only");
+        }
         let receipt = requests[1]
             .messages
             .iter()
@@ -164,16 +188,26 @@ fn chat_completions_endpoint_without_oxe_extensions_runs_a_tool() {
             .contains("a plain endpoint can use tools"));
         for req in &requests {
             let body = std::str::from_utf8(&req.body).unwrap();
+            let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+            if base_path == "/v1" {
+                assert_eq!(payload["max_completion_tokens"], 512);
+                assert!(payload.get("max_tokens").is_none());
+            } else {
+                assert!(payload["max_tokens"].is_u64());
+                assert!(payload.get("max_completion_tokens").is_none());
+            }
             for key in [
                 "cache_prompt",
                 "chat_template_kwargs",
                 "reasoning_effort",
                 "reasoning_content",
+                "temperature",
             ] {
                 assert!(!body.contains(key), "{body}");
             }
             assert!(req.headers.iter().all(|(key, _)| !key.starts_with("x-oxe-")));
         }
+        assert_eq!(server.hits("GET", "/v1/models"), 1);
         assert_eq!(server.hits("POST", "/tokenize"), 0);
         assert_eq!(server.hits("POST", "/apply-template"), 0);
         if base_path == "/v1" {
@@ -421,11 +455,7 @@ fn cli_002() {
     assert!(first.contains("question"));
 }
 
-// invariant: W2 (stored and shown; the wire gets the fixed placeholder, never the bytes)
-#[test]
-fn cli_003() {
-    let server = fake(&turns(&["ok"]));
-    let env = TestEnv::new();
+fn write_fixture_png(env: &TestEnv) {
     // a 1x1 PNG
     let png: &[u8] = &[
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
@@ -435,6 +465,14 @@ fn cli_003() {
         0x82,
     ];
     std::fs::write(env.work().join("img.png"), png).expect("write png");
+}
+
+// invariant: W2 (stored and shown; the wire gets the fixed placeholder, never the bytes)
+#[test]
+fn cli_003() {
+    let server = fake(&turns(&["ok"]));
+    let env = TestEnv::new();
+    write_fixture_png(&env);
     let o = run(
         &env,
         &server.url(),

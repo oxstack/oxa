@@ -481,16 +481,14 @@ pub(crate) fn install(flag_offline: bool, env: &Env, session_dir: Option<&Path>,
 /// P3 at startup: the engine endpoint must be loopback unless `oxa.engine.allowRemote` (and
 /// never a remote one while offline). The same check runs at every engine connect.
 pub(crate) fn check_endpoint(base_url: &str) -> Result<(), OxaError> {
-    match oxa_proto::url_host(base_url) {
-        Some(host) => oxa_proto::check_engine_host(&host),
-        None => Ok(()), // not a URL: `HttpEngine::new` reports it
-    }
+    oxa_engine::Url::parse(base_url)?.check_engine_host()
 }
 
 /// P3: the one startup notice for an allowed remote engine.
 pub(crate) fn endpoint_notice(base_url: &str) -> Option<(Level, String)> {
-    let host = oxa_proto::url_host(base_url)?;
-    (!oxa_proto::is_loopback_host(&host)).then(|| (Level::Warning, oxa_proto::remote_engine_notice(&host)))
+    let url = oxa_engine::Url::parse(base_url).ok()?;
+    (!url.tls && !oxa_proto::is_loopback_host(&url.host))
+        .then(|| (Level::Warning, oxa_proto::remote_engine_notice(&url.host)))
 }
 
 #[cfg(test)]

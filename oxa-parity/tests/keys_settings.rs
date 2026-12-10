@@ -606,14 +606,13 @@ mod tui {
         Some(rows[a + 1..b].to_vec())
     }
 
-    /// #1512 S3: the pi footer's last row (model and thinking), above the extension status
-    /// row (`no sandbox · …`, `sandbox`, `YOLO full access`) that is drawn below it.
+    /// The model and thinking row above the Bash sandbox status.
     pub fn footer_row(s: &Screen) -> String {
         let mut row = s.size().0 - 1;
         while row > 1 && {
             let r = s.row(row);
             let t = r.trim();
-            t == "sandbox" || t.starts_with("no sandbox") || t.starts_with("YOLO full access")
+            matches!(t, "sandbox" | "no sandbox")
         } {
             row -= 1;
         }
@@ -3567,35 +3566,26 @@ fn key_014() {
     t.wait("f4 cycles", |s| footer(s).ends_with("• minimal"));
 }
 
-/// KEY-015: `app.mode.cycle` (alt+m): standard -> auto -> yolo.
+/// KEY-015: `app.mode.cycle` (alt+m): standard → ask → auto → standard.
 #[test]
 fn key_015() {
-    // invariant: oxa only; the cycle is auto -> yolo -> standard (the default is alt+m).
-    // The mode is display and permission state, never wire text (W3). Under yolo the badge
-    // row `YOLO full access` sits below the footer, so look at the bottom two rows.
-    let footer = |s: &Screen| {
-        let n = s.size().0;
-        format!("{}\n{}", s.row(n - 2), s.row(n - 1))
-    };
-    let is_mode = |s: &Screen, mode: &str| footer(s).split_whitespace().any(|word| word == mode);
-    // Also keep the auto-compaction marker visible at a wider size: it must not be
-    // mistaken for auto mode. Retain the normal 80-column layout (including its YOLO row).
+    // invariant: the mode changes permissions and status without changing the frozen prefix.
+    let is_mode = |s: &Screen, mode: &str| footer_row(s).split_whitespace().any(|word| word == mode);
+    // At both widths, the auto-compaction marker is distinct from auto permission mode.
     for cols in [80, 120] {
         let t = Setup::new().size(24, cols).replies("ok", 2).start();
-        assert!(is_mode(&t.screen(), "auto"));
+        assert!(is_mode(&t.screen(), "standard"));
         t.prompt("one", "ok");
-        // Each transition changes the footer's height under YOLO. Observe a complete, quiet
-        // frame before sending another key, not a matching substring during the repaint.
         t.key("alt+m");
-        t.wait_steady("yolo mode", |s| is_mode(s, "yolo"));
-        t.key("alt+m");
-        let standard = t.wait_steady("standard mode", |s| is_mode(s, "standard"));
+        let ask = t.wait_steady("ask mode", |s| is_mode(s, "ask"));
         assert!(
-            !is_mode(&standard, "auto"),
-            "auto-compaction is not auto permission mode: {standard:?}"
+            !is_mode(&ask, "auto"),
+            "auto-compaction is still distinct: {ask:?}"
         );
         t.key("alt+m");
         t.wait_steady("auto mode", |s| is_mode(s, "auto"));
+        t.key("alt+m");
+        t.wait_steady("standard mode", |s| is_mode(s, "standard"));
         t.type_text("two");
         t.key("enter");
         let chats = t.wait_chats(2);
@@ -3609,9 +3599,9 @@ fn key_015() {
     let t = Setup::new().keys(json!({ "app.mode.cycle": "f3" })).start();
     t.key("alt+m");
     let s = t.settle();
-    assert!(is_mode(&s, "auto"), "{s:?}");
+    assert!(is_mode(&s, "standard"), "{s:?}");
     t.key("f3");
-    t.wait_steady("yolo mode", |s| is_mode(s, "yolo"));
+    t.wait_steady("ask mode", |s| is_mode(s, "ask"));
 }
 
 /// KEY-016: display and queue: tools expand, message copy, follow-up, dequeue.

@@ -102,12 +102,10 @@ pub fn oxa_splash(
     let mut out = vec![edge(g.dtl, g.dtr)];
     for (logo_row, info_line) in g.logo.iter().zip(info_lines.iter()) {
         let logo = theme.bold(&theme.fg("accent", &pad_right(logo_row, logo_w)));
-        // Line 1 carries the right-aligned "part of ox-llm", line 2 the author credit; each
-        // is dropped when it does not fit.
-        let right = match out.len() {
-            1 => theme.fg("dim", "part of ox-llm"),
-            2 => theme.fg("dim", "written by Oscar"),
-            _ => String::new(),
+        let right = if out.len() == 2 {
+            theme.fg("dim", "written by Oscar")
+        } else {
+            String::new()
         };
         let body = left_right(&format!("{logo}   {info_line}"), &right, content);
         out.push(format!("{v}  {}  {v}", pad_right(&body, content)));
@@ -194,9 +192,7 @@ struct HudParts {
     /// Badge word and colour token of the activity; `None` when idle.
     state: Option<(&'static str, &'static str)>,
     spinner: &'static str,
-    /// O-182: YOLO is on, with the count of auto-approved questions.
-    yolo: Option<u64>,
-    /// #1512 S3: the guard after the mode (`sandbox`, or `no sandbox · …`); `None` in plan mode.
+    /// The Bash sandbox state. Plan mode has its own read-only indicator.
     guard: Option<&'static str>,
     /// D4b: where the model runs: `local`, or `cloud · <provider>`.
     remote: Option<&'static str>,
@@ -247,24 +243,11 @@ impl HudParts {
             // The HUD does not animate: the activity line holds the one moving sprite, so a
             // frame changes a handful of cells and nothing else on the screen.
             spinner: g.dot,
-            yolo: st.yolo.then_some(st.yolo_approved),
             guard: st.guard_label(),
             remote: st.model_provider,
             is_remote: st.model_remote,
             budget: st.budget,
         }
-    }
-}
-
-/// The colour of a guard label: the yolo one is an error, the sandbox a success, and the
-/// "no sandbox" ones a warning.
-fn guard_token(label: &str) -> &'static str {
-    if label.contains("no prompts") {
-        "error"
-    } else if label.starts_with("no sandbox") {
-        "warning"
-    } else {
-        "success"
     }
 }
 
@@ -274,17 +257,6 @@ fn hud_build(p: &HudParts, drops: usize, model: &str, g: &Glyphs, theme: &Theme)
     let shown = |n: usize| drops < n;
     let sep = theme.fg("borderMuted", &format!(" {} ", g.sep));
     let mut segs: Vec<String> = vec![theme.bold(&theme.fg("accent", "OXA"))];
-
-    // YOLO (O-182): never dropped, right after the title: the flame, the badge and the count
-    // of auto-approved questions.
-    if let Some(approved) = p.yolo {
-        segs.push(format!(
-            "{} {} {}",
-            g.flame,
-            badge("YOLO full access", "error", theme),
-            theme.fg("warning", &approved.to_string())
-        ));
-    }
 
     // 2: the model, with the thinking note (7th) and the level (9th).
     let mut model_seg = theme.fg("text", model);
@@ -382,7 +354,7 @@ fn hud_build(p: &HudParts, drops: usize, model: &str, g: &Glyphs, theme: &Theme)
     // never replaced by a sandbox claim: the label says what bash runs under.
     if let Some(text) = p.guard {
         if shown(11) {
-            segs.push(theme.fg(guard_token(text), &text.replace('·', g.mid)));
+            segs.push(theme.dim(text));
         }
     }
 
@@ -800,14 +772,13 @@ pub fn oxa_footer(
     out
 }
 
-/// The banner shown for a moment when YOLO is switched on (O-182): flames around `YOLO MODE`
-/// and what it means, one line that fits `width`. `ms` is the time since it was switched on
+/// The mode-switch banner fits on one line. `ms` is the time since the user switched to standard
 /// (the flame frame); `motion == false` (reduced motion, a plain theme) draws no flames, only
 /// the badge and the text.
 pub fn oxa_yolo_banner(ms: u64, motion: bool, width: u16, theme: &Theme, skin: Skin) -> String {
     let g = glyphs(skin);
-    let what = "no prompts, no sandbox, no deny-list or protected paths";
-    let label = badge("YOLO MODE", "error", theme);
+    let what = "Full access for file tools";
+    let label = badge("STANDARD MODE", "accent", theme);
     let line = if motion && !theme.is_plain() && !g.flames.is_empty() {
         let frame = g.flames[(ms / 120) as usize % g.flames.len()];
         // Each flame cell takes the next of three hot colours, shifted with the frame.
@@ -1029,7 +1000,7 @@ mod guard_hud_tests {
         let st = StatusModel {
             model: "claude".to_string(),
             mode: Some(oxa_proto::Mode::Workspace),
-            autonomy: oxa_proto::Autonomy::Standard,
+            autonomy: oxa_proto::Autonomy::Yolo,
             os_sandbox: false,
             ..StatusModel::default()
         };

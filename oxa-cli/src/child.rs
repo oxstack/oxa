@@ -159,6 +159,9 @@ impl Engine for ChildEngine {
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError> {
         self.inner.info(target)
     }
+    fn late_capabilities(&self) -> bool {
+        self.inner.late_capabilities()
+    }
     fn handshake_warning(&self) -> Option<String> {
         self.inner.handshake_warning()
     }

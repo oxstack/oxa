@@ -4,14 +4,17 @@ use crate::agent_loop::{persist, run_loop, RunEnd};
 use crate::host::{attach_hosts, first_reply, observe_hooks, pumped, serve_host, serve_idle, Serve};
 use crate::queue::lock;
 use crate::{Expanded, Handle, SessionState, Shared, Toolset};
+use base64::Engine as _;
 use oxa_compact::CompactPolicy;
 use oxa_config::{Dirs, Settings};
 use oxa_proto::{
     codes, image_placeholder, names, AgentEvent, CommandSpec, CompactReason, Engine, EngineInfo, Entry,
     EntryBody, EventSink, FrozenPrefix, HeadlessUi, HookPoint, HookReply, Hooks, Level, Mode, OxaError, Part,
-    Policy, Role, Sandbox, ThinkingLevel, Tool, Ui, Value, VecSink, WireMsg,
+    Policy, Role, Sandbox, ThinkingLevel, Tool, Ui, Value, VecSink, WireImage, WireMsg,
 };
 use oxa_session::{MemStore, SessionRef, SessionStore, Transcript, Tree};
+use sha2::{Digest, Sha256};
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -1284,7 +1287,7 @@ impl Session {
             )?;
         }
         let images = crate::fire::images_json(&parts);
-        let (wire, note) = crate::envnote::add_note(st, user_message(&text, &parts));
+        let (wire, note) = crate::envnote::add_note(st, user_message(st, &text, &parts));
         // The note's provenance is stored with the entry (refill and display strip exactly it).
         let mut parts = parts;
         parts.extend(note.map(Part::EnvNote));
@@ -1646,6 +1649,14 @@ fn enter(
     }
 }
 
+fn initialize_hook_tools(st: &SessionState, sink: &mut dyn EventSink) {
+    for hook in &st.hooks {
+        if let Err(error) = oxa_proto::panic::contain(|| hook.initialize_tools(st.mode)) {
+            crate::host::report_panic(sink, hook.as_ref(), "initialize_tools", &error);
+        }
+    }
+}
+
 /// A new session file: the prefix epoch first (W3), then the settings entries that let a
 /// resume restore model, thinking and mode.
 fn start_new(
@@ -1671,6 +1682,7 @@ fn start_new(
     st.stats.epochs = 0;
     st.stats.tool_repairs = 0;
     attach_ids(st);
+    initialize_hook_tools(st, sink);
     attach_hosts(st, sink, ui);
     crate::fire::session_start(st, start, sink, ui);
     // What `session_start` handlers asked for (e.g. `setActiveTools`) shapes the first epoch,
@@ -1744,7 +1756,16 @@ fn restore_locked(
     st.tree = tree;
     st.goal = goal;
     st.sref = sref;
+    if cli.is_none_or(|c| c.mode.is_none()) {
+        if let Some(mode) = branch.iter().rev().find_map(|entry| match &entry.body {
+            EntryBody::ModeChange(mode) => Some(*mode),
+            _ => None,
+        }) {
+            st.mode = mode;
+        }
+    }
     attach_ids(st);
+    initialize_hook_tools(st, sink);
     attach_hosts(st, sink, ui);
     apply_branch_counts(&mut st.stats, &branch);
     st.stats.context_tokens = st.transcript.context();
@@ -1789,17 +1810,15 @@ fn restore_locked(
     Ok(())
 }
 
-/// The model, thinking level and mode last recorded on the branch. A CLI choice wins over the
+/// The model and thinking level last recorded on the branch. A CLI choice wins over the
 /// recorded value; a switch (no `cli`) always takes the recorded one.
 fn restore_settings(st: &mut SessionState, branch: &[Entry], cli: Option<&Cli>) {
     let mut model = None;
     let mut thinking = None;
-    let mut mode = None;
     for e in branch {
         match &e.body {
             EntryBody::ModelChange(m) => model = Some(m.clone()),
             EntryBody::ThinkingLevelChange(l) => thinking = Some(*l),
-            EntryBody::ModeChange(m) => mode = Some(*m),
             _ => {}
         }
     }
@@ -1811,11 +1830,6 @@ fn restore_settings(st: &mut SessionState, branch: &[Entry], cli: Option<&Cli>) 
     if let Some(l) = thinking {
         if cli.is_none_or(|c| c.thinking.is_none()) {
             st.thinking = l;
-        }
-    }
-    if let Some(m) = mode {
-        if cli.is_none_or(|c| c.mode.is_none()) {
-            st.mode = m;
         }
     }
 }
@@ -1939,11 +1953,6 @@ fn prompt_text(st: &SessionState, text: String) -> Result<String, OxaError> {
     }
 }
 
-/// The user message a prompt appends (image parts become placeholder lines).
-fn user_message(text: &str, parts: &[Part]) -> WireMsg {
-    WireMsg::user(wire_text(text, parts))
-}
-
 /// V020-OPTIMIZE #13: the user message the prompt `text` + `parts` would append if it were sent
 /// now, built by the prompt's own functions; `None` when the draft is not prefilled (see
 /// [`Session::prefill_draft`]).
@@ -1975,7 +1984,7 @@ fn draft_message(st: &mut SessionState, text: &str, parts: &[Part]) -> Option<Wi
         return None;
     }
     let text = prompt_text(st, text.to_string()).ok()?;
-    let msg = user_message(&text, parts);
+    let msg = user_message(st, &text, parts);
     let len = msg.content.as_deref().map_or(0, str::len);
     // The draft carries the note the prompt would get, so the prefilled bytes match the send.
     (len >= Session::DRAFT_PREFILL_MIN_BYTES).then(|| crate::envnote::with_note(st, msg))
@@ -1991,10 +2000,12 @@ pub(crate) fn engine_on_this_machine(base_url: &str) -> bool {
     }
 }
 
-/// The text of a user message on the wire: the typed text, then each text part, then one
-/// placeholder line per image (W2: images are shown, never sent).
-fn wire_text(text: &str, parts: &[Part]) -> String {
+/// Append the submitted text and images the active model and owner settings allow.
+fn user_message(st: &SessionState, text: &str, parts: &[Part]) -> WireMsg {
     let mut lines: Vec<String> = Vec::new();
+    let mut images = Vec::new();
+    let limit = u64::from(st.tune.max_image_bytes);
+    let mut remaining = (limit > 0).then_some(limit);
     if !text.is_empty() {
         lines.push(text.to_string());
     }
@@ -2003,7 +2014,20 @@ fn wire_text(text: &str, parts: &[Part]) -> String {
             Part::Text(t) => lines.push(t.clone()),
             // Provenance of a stored message; never among a prompt's parts.
             Part::EnvNote(_) => {}
-            Part::Image { path, w, h, .. } => {
+            Part::Image {
+                path,
+                mime,
+                sha256,
+                w,
+                h,
+            } => {
+                if st.tune.image_input {
+                    if let Some((image, len)) = load_attachment(path, mime, sha256, remaining) {
+                        remaining = remaining.map(|room| room - len);
+                        images.push(image);
+                        continue;
+                    }
+                }
                 let name = path
                     .file_name()
                     .map(|n| n.to_string_lossy().into_owned())
@@ -2012,7 +2036,62 @@ fn wire_text(text: &str, parts: &[Part]) -> String {
             }
         }
     }
-    lines.join("\n")
+    let mut message = WireMsg::user(lines.join("\n"));
+    message.images = images;
+    message
+}
+
+/// Only package the exact file the owner attached. Bound reads before base64 encoding.
+fn load_attachment(
+    path: &std::path::Path,
+    mime: &str,
+    digest: &[u8; 32],
+    remaining: Option<u64>,
+) -> Option<(WireImage, u64)> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    let mut file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)
+        .ok()?;
+    if !file.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    match remaining {
+        Some(room) => (&mut file).take(room + 1).read_to_end(&mut bytes).ok()?,
+        None => file.read_to_end(&mut bytes).ok()?,
+    };
+    let len = bytes.len() as u64;
+    if remaining.is_some_and(|room| len > room) {
+        return None;
+    }
+    let actual: [u8; 32] = Sha256::digest(&bytes).into();
+    (actual == *digest).then(|| {
+        let image = WireImage {
+            mime: mime.to_string(),
+            base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        };
+        (image, len)
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn submitted_image_bytes_must_match_the_attachment_and_fit_the_budget() {
+    let env = oxa_fake::TestEnv::new();
+    let path = env.write("attachment", "user-selected image bytes");
+    let digest: [u8; 32] = Sha256::digest(b"user-selected image bytes").into();
+    assert!(load_attachment(&path, "image/png", &digest, Some(4)).is_none());
+    let (image, len) = load_attachment(&path, "image/png", &digest, Some(25)).unwrap();
+    assert_eq!(image.mime, "image/png");
+    assert_eq!(len, 25);
+    let link = env.root().join("attachment-link");
+    std::os::unix::fs::symlink(&path, &link).unwrap();
+    assert!(load_attachment(&link, "image/png", &digest, None).is_none());
+    env.write("attachment", "different bytes");
+    assert!(load_attachment(&path, "image/png", &digest, None).is_none());
 }
 
 /// S3: what to do when the conversation does not fit the target model.

@@ -20,7 +20,7 @@ pub struct ModeSelector {
 }
 
 impl ModeSelector {
-    pub fn new(current: PermissionMode) -> ModeSelector {
+    pub fn new(current: PermissionMode, os_sandbox: bool) -> ModeSelector {
         let rows = rows();
         let items = rows
             .iter()
@@ -32,7 +32,7 @@ impl ModeSelector {
                 } else {
                     format!("{}{}", if mode == current { "✓ " } else { "  " }, mode.as_str())
                 },
-                description: Some(mode.describe().to_string()),
+                description: Some(mode.describe_with(os_sandbox).to_string()),
             })
             .collect();
         let mut list = SelectList::new(items, MAX_VISIBLE);
@@ -62,5 +62,22 @@ impl ModeSelector {
         let mut lines = vec![theme.fg("accent", &truncate_to_width("Permission mode", w, ""))];
         lines.extend(self.list.render(width, theme));
         lines
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn standard_description_uses_the_bash_sandbox_selection() {
+        for (sandboxed, expected) in [
+            (false, "Bash and file tools"),
+            (true, "selected workspace sandbox"),
+        ] {
+            let mut selector = ModeSelector::new(PermissionMode::Standard, sandboxed);
+            let lines = selector.render(180, &Theme::plain());
+            assert!(lines.iter().any(|line| line.contains(expected)));
+        }
     }
 }

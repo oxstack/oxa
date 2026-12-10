@@ -25,7 +25,7 @@ pub(crate) fn run(
     let committed = matches!(&request.operation, SupervisorOperation::CommittedChecks { .. });
     let mut b = Bwrap::detect(env.get("PATH").unwrap_or(""), &dirs.home).map_err(|e| e.to_string())?;
     let user_settings = Settings::load(dirs, &root, false);
-    b.layout = crate::sandbox_layout::layout(env, dirs, &root, &user_settings, &mut vec![]);
+    b.layout = crate::sandbox_layout::layout(env, dirs, &root, &user_settings, &mut vec![], false);
     // #1442: check rounds get a private writable output mount, so generated build outputs
     // never dirty the work the round judges. Committed checks keep their export-local
     // directory; working-tree checks get a per-task directory beside the worktree. The

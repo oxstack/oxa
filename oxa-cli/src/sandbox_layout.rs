@@ -48,7 +48,7 @@ fn exe_under_writable(exe: &Path, roots: &[&Path]) -> bool {
 
 #[cfg(test)]
 fn test_layout(env: &Env, dirs: &Dirs, cwd: &Path, notices: &mut Vec<(Level, String)>) -> Layout {
-    layout(env, dirs, cwd, &Settings::load(dirs, cwd, false), notices)
+    layout(env, dirs, cwd, &Settings::load(dirs, cwd, false), notices, true)
 }
 
 #[cfg(test)]
@@ -109,6 +109,7 @@ pub(crate) fn layout(
     cwd: &Path,
     user: &Settings,
     notices: &mut Vec<(Level, String)>,
+    show_workspace_notice: bool,
 ) -> Layout {
     let paths = |key: &str| {
         user.list(key)
@@ -123,9 +124,9 @@ pub(crate) fn layout(
             .is_some_and(|r| is_home_or_above(r, &dirs.home));
     let home_itself = is_home_itself(cwd, &dirs.home);
     let allow_home_write = home_itself && user.bool(SETTING_ALLOW_HOME_WRITE, false);
-    if home_root && allow_home_write {
+    if show_workspace_notice && home_root && allow_home_write {
         notices.push((Level::Info, home_workspace_notice()));
-    } else if home_root {
+    } else if show_workspace_notice && home_root {
         notices.push((Level::Warning, home_root_warning(cwd, home_itself)));
     }
     let read_extra = paths(SETTING_READ_PATHS);

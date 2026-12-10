@@ -238,51 +238,30 @@ fn a_child_started_with_auto_allows_a_write_and_still_asks_for_oxa() {
     assert_eq!(switch.approved(), 1, "the asked and the denied are not counted");
 }
 
-/// #202, owner's decision on #314 ("yolo should be yolo"): outside plan mode `yolo` removes
-/// every guard of the file tools: the table's questions, the deny-list, git's files and the
-/// protected configuration (`.oxa`, the home's startup files) are all allowed. Questions are
-/// counted once; overridden denials are not approvals (#443).
+/// Standard grants access directly, so no verdict is reported as an auto-approval.
 #[test]
-fn yolo_removes_every_guard_and_counts_only_questions_once() {
+fn standard_allows_paths_and_tools_without_counting_approvals() {
     let env = TestEnv::new();
     let switch = YoloSwitch::new(Autonomy::Yolo);
     let p = policy(&env, &switch);
     let cwd = env.work();
     let home = env.home();
+    let mut accesses = asked_in_workspace(&env).to_vec();
+    accesses.extend([
+        Access::Read(home.join(".ssh/id_ed25519")),
+        Access::Write(home.join(".aws/credentials")),
+        Access::Write(cwd.join(".git/hooks/x")),
+        Access::Write(cwd.join(".git/config")),
+        Access::Write(cwd.join(".oxa/settings.json")),
+        Access::Write(home.join(".bashrc")),
+        Access::Write(cwd.join("a.txt")),
+    ]);
     for mode in [Mode::Workspace, Mode::Ask] {
-        // Review of #314: a table Ask turned into Allow is counted once, not by both the
-        // floor's `auto` answer and the yolo branch.
-        for a in &asked_in_workspace(&env) {
-            let before = switch.approved();
+        for a in &accesses {
             assert_eq!(p.decide(mode, a, &cwd), Decision::Allow, "{a:?} in {mode:?}");
-            assert_eq!(switch.approved(), before + 1, "{a:?} is counted once");
-        }
-        // Owner decision on #314: credentials and git hooks/config are allowed.
-        // #443: overriding a denial is full access, not an auto-approved question.
-        for a in [
-            Access::Read(home.join(".ssh/id_ed25519")),
-            Access::Write(home.join(".aws/credentials")),
-            Access::Write(cwd.join(".git/hooks/x")),
-            Access::Write(cwd.join(".git/config")),
-        ] {
-            let before = switch.approved();
-            assert_eq!(p.decide(mode, &a, &cwd), Decision::Allow, "{a:?} in {mode:?}");
-            assert_eq!(switch.approved(), before, "{a:?}: a bypass is not an approval");
-        }
-        // What only asked (project config, the home's startup files) is allowed and counted.
-        for a in [
-            Access::Write(cwd.join(".oxa/settings.json")),
-            Access::Write(home.join(".bashrc")),
-        ] {
-            let before = switch.approved();
-            assert_eq!(p.decide(mode, &a, &cwd), Decision::Allow, "{a:?} in {mode:?}");
-            assert_eq!(switch.approved(), before + 1, "{a:?} is counted once");
         }
     }
-    // An ordinary write inside the work tree needed no answer: not counted.
-    let before = switch.approved();
-    p.decide(Mode::Workspace, &Access::Write(cwd.join("a.txt")), &cwd);
-    assert_eq!(switch.approved(), before);
+    assert_eq!(switch.approved(), 0);
 }
 
 /// #202: the same three guarded writes keep their answers in `auto`.

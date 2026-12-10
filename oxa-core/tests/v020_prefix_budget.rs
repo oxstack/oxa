@@ -19,20 +19,17 @@ use std::sync::Arc;
 
 /// The rule texts of V020-OPTIMIZE #1 and #10, pinned here word for word.
 const DIET_RULES: [&str; 5] = [
-    "Call tools directly: write no text before a tool call unless the user must know something first",
-    "Put independent tool calls in one reply, not one per reply",
-    "Copy oldText from your latest read of the file and use the shortest block that is unique",
-    "After a successful edit or write, do not read the file again to check it",
-    "Final answer: at most 6 lines unless asked for more; never paste file contents back",
+    "Call tools directly when an update would add nothing",
+    "Batch independent tool calls",
+    "Use the smallest unique edit anchor from the current file",
+    "Read edited files again when needed to verify a result",
+    "Keep the final answer concise",
 ];
-const SUBAGENT_RULE: &str =
-    "For a wide search or to read many files, delegate to a subagent and use its summary";
-const SUBAGENT_CHECK_RULE: &str =
-    "A subagent's summary can be wrong: before you rely on a claim from it for an edit, read the cited lines yourself";
+const SUBAGENT_RULE: &str = "Delegate independent work when it saves time";
+const SUBAGENT_CHECK_RULE: &str = "Verify consequential details from delegated work";
 /// 2026-11-19: the done check, added with the output diet when `bash` is declared.
-const WAIT_RULE: &str = "Use wait, never sleep-poll";
-const VERIFY_RULE: &str =
-    "Before you call a task done, run the project's own tests or checks and report the result; if you ran none, say so";
+const WAIT_RULE: &str = "Use wait for supported events";
+const VERIFY_RULE: &str = "Verify changes with the project's checks and report what ran";
 const SHOW_PATHS: &str = "Show file paths clearly when working with files";
 const CONCISE: &str = "Be concise in your responses";
 
@@ -163,9 +160,9 @@ fn stable_sha(p: &FrozenPrefix, root: &std::path::Path) -> String {
 /// 2026-11-19: N1 changed the bash tool text (wait cap 300, timeout moves to a background job).
 /// 2026-11-19: `wait` is declared in every session (tool entry and rule line).
 /// 2026-11-20: the `wait` tool description names `ci` and `pr_merged` first, with an example, and lists `pr_activity{pr,head}`.
-/// Standalone Oxa points its report-issue skill at its own repository and shortens prompt guidance.
-const DEFAULT_STABLE_SHA: &str = "cd10342cff0fb7d102cf0a9d595a8c036a240d88df14db67d207568042de12c5";
-const DEFAULT_STABLE_SHA_SUBAGENT: &str = "14929c95266c8a8ab6ff7bb15a13eb264a4045dc390d933f0d2942cd1b2bafd6";
+/// Standalone Oxa points its report-issue skill at its own repository and uses provider-neutral identity and shorter prompt guidance.
+const DEFAULT_STABLE_SHA: &str = "1ff7e46b58b5d3e6c84ca11c51f0d2159c9b99dede91abb4da1f7d6798bceeca";
+const DEFAULT_STABLE_SHA_SUBAGENT: &str = "58abdf19b3c7d3404a6324b6dcaf68b1c657a902c371f9a133f771aa08e870cd";
 
 /// A calendar date (`YYYY-MM-DD`) or an 8-digit run anywhere in `s`.
 fn has_date(s: &str) -> bool {

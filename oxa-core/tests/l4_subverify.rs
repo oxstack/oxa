@@ -9,13 +9,10 @@ use oxa_fake::TestEnv;
 use oxa_proto::{Exposure, Source, ToolClass, ToolSpec};
 use oxa_resources::{discover, DiscoverOpts};
 
-const RULE_SUBAGENT: &str =
-    "For a wide search or to read many files, delegate to a subagent and use its summary";
-const RULE_SUBAGENT_CHECK: &str =
-    "A subagent's summary can be wrong: before you rely on a claim from it for an edit, read the cited lines yourself";
-const RULE_CHILD_VERIFY: &str = "Before you answer, check every claim about the code with a tool; give path:line for each, and write \"not verified\" for anything you did not check";
-const DIET_LAST: &str =
-    "- Final answer: at most 6 lines unless asked for more; never paste file contents back";
+const RULE_SUBAGENT: &str = "Delegate independent work when it saves time";
+const RULE_SUBAGENT_CHECK: &str = "Verify consequential details from delegated work";
+const RULE_CHILD_VERIFY: &str = "Cite paths and lines for code findings and flag unverified claims";
+const DIET_LAST: &str = "- Keep the final answer concise";
 
 fn subagent_spec() -> ToolSpec {
     ToolSpec {
