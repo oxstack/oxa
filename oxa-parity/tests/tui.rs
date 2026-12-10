@@ -1514,14 +1514,17 @@ fn tui_026() {
     let (_, l2) = footer(&rig.screen());
     let last = rig.generating().pop().unwrap();
     assert!(l2.contains("cache "), "cache hit: {l2:?}");
-    assert!(l2.contains("auto"), "mode: {l2:?}");
+    assert!(
+        l2.split_whitespace().any(|word| word == "standard"),
+        "mode: {l2:?}"
+    );
     // Alt+M cycles the mode; the footer follows.
     rig.pty.send_key("alt+m");
     rig.pty
         // The mode word itself (the context line also shows `(auto)` compaction).
         .wait_for_named(
             "mode changed",
-            |s| !footer(s).1.split_whitespace().any(|w| w == "auto"),
+            |s| footer(s).1.split_whitespace().any(|word| word == "ask"),
             WAIT,
         )
         .unwrap();
@@ -1538,6 +1541,7 @@ fn tui_026() {
     };
     vm.status.tok_per_s = Some(42.5);
     vm.status.mode = Some(oxa_proto::Mode::Workspace);
+    vm.status.autonomy = oxa_proto::Autonomy::Yolo;
     let text = render_footer(&vm, 120, &oxa_tui::Theme::plain()).join("\n");
     assert!(
         text.contains("prefill 1200/8000") && text.contains("42.5 tok/s") && text.contains("standard"),
@@ -1562,7 +1566,7 @@ fn dangerous_command_asks_in_the_real_tui() {
     let env = TestEnv::new();
     env.write(
         "home/.oxa/agent/settings.json",
-        r#"{"oxa":{"approval":{"dangerous":["cmd:printf"]}}}"#,
+        r#"{"permissions":{"defaultMode":"auto"},"oxa":{"approval":{"dangerous":["cmd:printf"]}}}"#,
     );
     let script = vec![
         ScriptTurn::tool("c1", "bash", r#"{"command":"printf opt-in-fixture"}"#),
