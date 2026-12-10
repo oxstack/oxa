@@ -281,7 +281,7 @@ impl PermissionMode {
             (PermissionMode::Ask, true) => {
                 "prompts for commands and writes; sandbox and protected paths apply"
             }
-            (PermissionMode::Ask, false) => "prompts for commands and writes; host Bash runs after approval",
+            (PermissionMode::Ask, false) => "prompts for commands and writes; host Bash requires approval",
             (PermissionMode::Auto, true) => "allow routine operations and keep protected paths",
             (PermissionMode::Auto, false) => "allow routine operations; host Bash with protected file paths",
             (PermissionMode::Standard, true) => {

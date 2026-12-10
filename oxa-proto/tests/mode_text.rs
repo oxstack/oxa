@@ -23,7 +23,7 @@ fn mode_text_is_unchanged_when_the_sandbox_is_available() {
     );
     assert_eq!(
         PermissionMode::Ask.describe_with(true),
-        "prompts before actions outside the workspace; sandbox and deny-list on"
+        "prompts for commands and writes; sandbox and protected paths apply"
     );
     #[cfg(target_os = "linux")]
     for m in PermissionMode::ALL {
