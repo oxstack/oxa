@@ -6,11 +6,11 @@ Install a standalone archive from [GitHub Releases](https://github.com/oxstack/o
 
 Unpack the archive for your platform and put its executable on your path.
 
-```sh
-tar -xzf oxa-vVERSION-PLATFORM.tar.gz
-mkdir -p ~/.local/bin
-install -m 0755 usr/bin/oxa ~/.local/bin/oxa
-oxa --version
+```console
+$ tar -xzf oxa-vVERSION-PLATFORM.tar.gz
+$ mkdir -p ~/.local/bin
+$ install -m 0755 usr/bin/oxa ~/.local/bin/oxa
+$ oxa --version
 ```
 
 The supported platforms are Linux x86-64 and AArch64, and macOS Apple Silicon and Intel. Linux release builds use Ubuntu 22.04. macOS release builds use macOS 15.
@@ -44,7 +44,7 @@ For local inference, point Oxa at a compatible server you already run or configu
 
 ## macOS
 
-The terminal client can use cloud providers or an engine you configure. See [macOS permission behavior](modes.md#macos) for platform-specific limits.
+The terminal client can use cloud providers or an engine you configure. See [macOS permission behavior](security.md#the-bash-sandbox) for platform-specific limits.
 
 ## Updating and removing Oxa
 

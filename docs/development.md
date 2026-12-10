@@ -2,12 +2,11 @@
 
 Run the same model-free checks as standalone CI.
 
-```sh
-cargo fmt --all -- --check
-cargo check --locked --workspace --all-targets --all-features
-cargo build --locked -p oxa-cli -p oxa-fake --bins
-OXA_BIN="$PWD/target/debug/oxa" OXA_FAKE_BIN="$PWD/target/debug/oxa-fake" \
-  cargo test --locked --workspace --no-fail-fast
+```console
+$ cargo fmt --all -- --check
+$ cargo check --locked --workspace --all-targets --all-features
+$ cargo build --locked -p oxa-cli -p oxa-fake --bins
+$ OXA_BIN="$PWD/target/debug/oxa" OXA_FAKE_BIN="$PWD/target/debug/oxa-fake" cargo test --locked --workspace --no-fail-fast
 ```
 
 The Linux test job installs Bubblewrap and strace. Use a temporary directory outside a checkout for the tests. On Linux, set `OXA_REQUIRE_BWRAP=1` to require working user namespaces in the sandbox tests.

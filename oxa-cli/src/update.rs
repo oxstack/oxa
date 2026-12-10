@@ -3,7 +3,7 @@ use oxa_proto::{codes, OxaError};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -94,7 +94,7 @@ fn version(text: &str) -> Option<[u64; 3]> {
 }
 
 fn download(url: &str, limit: usize) -> Result<Vec<u8>, OxaError> {
-    let response = Command::new("curl")
+    let mut child = Command::new("curl")
         .args([
             "-q",
             "--fail",
@@ -117,15 +117,32 @@ fn download(url: &str, limit: usize) -> Result<Vec<u8>, OxaError> {
             url,
         ])
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::inherit())
+        .spawn()
         .map_err(|e| OxaError::io("start curl for the Oxa update", &e))?;
-    if !response.status.success() || response.stdout.len() > limit {
+    let mut bytes = Vec::new();
+    let downloaded = child
+        .stdout
+        .take()
+        .expect("curl stdout is piped")
+        .take(limit as u64 + 1)
+        .read_to_end(&mut bytes);
+    if downloaded.is_err() || bytes.len() > limit {
+        let _ = child.kill();
+        let _ = child.wait();
+        downloaded.map_err(|e| OxaError::io("read the Oxa update", &e))?;
         return Err(invalid(format!(
-            "could not download {url}: {}",
-            String::from_utf8_lossy(&response.stderr).trim()
+            "Oxa release asset exceeds the download limit: {url}"
         )));
     }
-    Ok(response.stdout)
+    let status = child.wait().map_err(|e| OxaError::io("wait for curl", &e))?;
+    if !status.success() {
+        return Err(invalid(format!(
+            "could not download {url}: curl returned {status}"
+        )));
+    }
+    Ok(bytes)
 }
 
 fn replace(installed: &Path, original: &fs::Metadata, binary: &[u8]) -> Result<(), OxaError> {

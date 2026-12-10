@@ -42,4 +42,9 @@ jobs:
         run: |
           export OXA_BIN="$PWD/target/debug/oxa"
           export OXA_FAKE_BIN="$PWD/target/debug/oxa-fake"
-          cargo test --locked --workspace --no-fail-fast -- --test-threads=4
+          # These two unit tests deliberately mutate the process-wide offline flag.
+          cargo test --locked -p oxa-cli --lib -- gh_probe::tests::probe_refused_offline --exact
+          cargo test --locked -p oxa-cli --lib -- pr_activity::tests::refused_offline_and_in_a_runner_owned_session --exact
+          cargo test --locked --workspace --no-fail-fast -- --test-threads=4 \
+            --skip gh_probe::tests::probe_refused_offline \
+            --skip pr_activity::tests::refused_offline_and_in_a_runner_owned_session
