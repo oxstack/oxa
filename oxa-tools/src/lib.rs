@@ -46,6 +46,7 @@ pub use find::FindTool;
 pub use grep::GrepTool;
 pub use jobs::{JobDone, JobInfo, JobRead, JobRegistry, JobStatus, TakenJob, BUFFER_CAP, MAX_JOBS, READ_CAP};
 pub use ls::LsTool;
+pub use lsp::available_server_for_workspace;
 pub use outline::outline_file_compact;
 pub use read::ReadTool;
 pub use shape::{save_spill, shape, shape_tool, strip_ansi};
@@ -100,19 +101,61 @@ pub fn builtin_tools_with_shell_and_jobs(shell: ShellConfig, jobs: Arc<JobRegist
 
 /// The preferred file and shell tools for a host-managed coding session.
 pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available: bool) -> Vec<Arc<dyn Tool>> {
+    hosted_tools_inner(shell, jobs, shell_available, false)
+}
+
+/// [`hosted_tools`] with sub-millisecond workspace-aware `lsp` auto-activation when a real
+/// matching language server is installed on `PATH`.
+pub fn hosted_tools_for_workspace(
+    shell: ShellConfig,
+    jobs: Arc<JobRegistry>,
+    shell_available: bool,
+    cwd: &Path,
+    env: &[(String, String)],
+) -> Vec<Arc<dyn Tool>> {
+    let auto_lsp = lsp::available_server_for_workspace(cwd, env).is_some();
+    hosted_tools_inner(shell, jobs, shell_available, auto_lsp)
+}
+
+fn hosted_tools_inner(
+    shell: ShellConfig,
+    jobs: Arc<JobRegistry>,
+    shell_available: bool,
+    auto_lsp: bool,
+) -> Vec<Arc<dyn Tool>> {
     let mut tools = builtin_tools();
     let bash = Arc::new(BashTool::with_shell_and_jobs(shell, jobs));
     tools[1] = bash.clone();
     tools.push(Arc::new(edit::EditManyTool::new(shell_available.then_some(bash))));
-    add_workflow_tools(&mut tools, shell_available);
+    add_workflow_tools_inner(&mut tools, shell_available, auto_lsp);
     tools
 }
 
 /// Add batched reads, structural outlines, checkpoints, verification, and native patches.
 pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
+    add_workflow_tools_inner(tools, shell_available, false);
+}
+
+/// [`add_workflow_tools`] with sub-millisecond workspace-aware `lsp` auto-activation when a real
+/// matching language server is installed on `PATH`.
+pub fn add_workflow_tools_for_workspace(
+    tools: &mut Vec<Arc<dyn Tool>>,
+    shell_available: bool,
+    cwd: &Path,
+    env: &[(String, String)],
+) {
+    let auto_lsp = lsp::available_server_for_workspace(cwd, env).is_some();
+    add_workflow_tools_inner(tools, shell_available, auto_lsp);
+}
+
+fn add_workflow_tools_inner(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool, auto_lsp: bool) {
     tools.push(Arc::new(read::ReadManyTool::new()));
     tools.push(Arc::new(outline::OutlineTool::new()));
-    tools.push(Arc::new(lsp::LspTool::new()));
+    tools.push(Arc::new(if auto_lsp {
+        lsp::LspTool::new_auto_enabled()
+    } else {
+        lsp::LspTool::new()
+    }));
     let verifier = if shell_available {
         tools.iter().find(|tool| tool.spec().name == "bash").cloned()
     } else {

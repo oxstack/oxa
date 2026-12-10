@@ -16,7 +16,7 @@ pub enum ModeArg {
 /// selection is identical. A denylist has no replacement meaning: every spelling appends to
 /// `Args::exclude_tools`, in the order given. `--no-web-search` and `--no-mcp` are not here:
 /// they also skip building the web-search hook set and the MCP manager.
-pub const NO_TOOL_ALIASES: [(&str, &str); 8] = [
+pub const NO_TOOL_ALIASES: [(&str, &str); 9] = [
     ("--no-read", "read"),
     ("--no-bash", "bash"),
     ("--no-edit", "edit"),
@@ -24,6 +24,7 @@ pub const NO_TOOL_ALIASES: [(&str, &str); 8] = [
     ("--no-grep", "grep"),
     ("--no-find", "find"),
     ("--no-ls", "ls"),
+    ("--no-lsp", "lsp"),
     ("--no-subagent", "subagent"),
 ];
 
@@ -431,7 +432,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--no-<tool>",
-        "Disable one tool: read, bash, edit, write, grep, find, ls or subagent (same as --exclude-tools <tool>)",
+        "Disable one tool: read, bash, edit, write, grep, find, ls, lsp or subagent (same as --exclude-tools <tool>)",
     ),
     (
         "--animation <mode>",

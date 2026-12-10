@@ -1,6 +1,6 @@
 # Tools
 
-The model acts through tools. oxa has file and shell tools plus the lead-session `apply_patch` and `ask` tools, all on by default, and a few optional ones: `subagent`, `web_search`, `codemode`, `tool_search` and `call_tool`. Extensions and MCP servers add more. Every tool result is capped before it reaches the model.
+The model acts through tools. oxa ships fast file, symbol, verification and shell tools (`read`, `read_many`, `outline`, `edit`, `apply_patch`, `write`, `bash`, `verify`, `checkpoint`, `grep`, `find`, `ls`, `ask`), automatically enables `lsp` when a real language server matching the workspace manifest is installed on `PATH`, and offers optional tools (`explore`, `subagent`, `web_search`, `codemode`, `tool_search`, `call_tool`). Hosted `oxa-host` sessions also include `edit_many` and zero-boot in-process parallel read-only `subagent`. Extensions and MCP servers add more. Every tool result is capped before it reaches the model.
 
 See [tools and context handling](tools-context.md) for the defaults and formats.
 
@@ -18,7 +18,7 @@ See [tools and context handling](tools-context.md) for the defaults and formats.
 | `apply_patch` | write, optional exec | creates, updates and deletes text files in one patch. Use `*** Begin Patch` and `*** End Patch` around the file operations. The tool validates every edit before writing (with whitespace/indent tolerance and closest-line diagnostics). When `bash` is available, optional `check` (`"fast" \| "targeted" \| "auto"` or a shell command) runs after the changes are saved and reports its result |
 | `write` | write | writes a file, creating it and its parent directories, and overwrites an existing file |
 | `checkpoint` | write | creates, lists, or restores lightweight session-scoped file snapshots before risky multi-file edits |
-| `lsp` *(opt-in: `--tools +lsp`)* | read | queries an installed language server (`rust-analyzer`, `gopls`, `typescript-language-server`, `pyright`, `clangd`) lazily on demand for compiler-verified `definition`, `references`, `hover`, or live `diagnostics` (auto-resolves `symbol` column) |
+| `lsp` *(auto when installed, or `--tools +lsp`)* | read | queries an installed language server (`rust-analyzer`, `gopls`, `typescript-language-server`, `pyright`, `clangd`) lazily on demand for compiler-verified `definition`, `references`, `hover`, or live `diagnostics` (auto-resolves `symbol` column). Automatically enabled when a real server matching the workspace manifest is found on `PATH` (skipping uninstalled `rustup` stubs); disable with `--no-lsp` or `--tools -lsp` |
 | `explore` *(opt-in: `--tools +explore`)* | read | runs one or more parallel read-only codebase research subagents in-process (zero OS process boot, warm engine connection, shared prompt-cache affinity) |
 | `grep` | read | searches file contents for `pattern`. Optional `path`, `glob`, `ignoreCase`, `literal`, `context` and `limit` (default 100 matches). Respects `.gitignore`; lines are cut at 500 characters. When matches exceed `limit`, the answer is the total and one count per file instead of the lines; see [tools-context.md](tools-context.md) |
 | `find` | read | finds files by glob `pattern` under `path`, up to `limit` results (default 1000). Respects `.gitignore` |
@@ -41,7 +41,7 @@ Tool names, descriptions and schemas are part of the system prompt. They stay th
 |---|---|
 | `--tools a,b` (`-t`) | allowlist of names or patterns; `*` matches any characters. Only these tools are on |
 | `--exclude-tools a,b` (`-xt`) | denylist, applied after the allowlist. Repeated lists and `--no-<tool>` add to it |
-| `--no-<tool>` | one exclusion by name: `--no-read`, `--no-bash`, `--no-edit`, `--no-write`, `--no-grep`, `--no-find`, `--no-ls`, `--no-subagent`; the same as `--exclude-tools <tool>` |
+| `--no-<tool>` | one exclusion by name: `--no-read`, `--no-bash`, `--no-edit`, `--no-write`, `--no-grep`, `--no-find`, `--no-ls`, `--no-lsp`, `--no-subagent`; the same as `--exclude-tools <tool>` |
 | `--no-builtin-tools` (`-nbt`) | disables the built-in tools; extension and MCP tools stay |
 | `--no-tools` (`-nt`) | disables all tools |
 | `--no-mcp` | no MCP servers connect and no MCP tools are offered |
@@ -124,6 +124,11 @@ Under `oxa.thinking.policy: auto` the first reply after your prompt thinks. The 
   The footer shows `thinking: auto→on` while it is on, and the transcript shows a note with the reason each time it turns on.
 
 The thinking level `off` (Shift+Tab, `/thinking`) always wins: nothing turns thinking on. The policy `fixed` sends the level on every request. Switching thinking between requests changes no byte already sent, so the prompt cache is kept.
+
+On **cloud models** under `auto`, Oxa calibrates each session dynamically from live turn telemetry (resetting on `/model` switch, without hardcoded slow-model lists):
+
+- **Prompt-cache protection:** on Anthropic Messages routes, or on any other provider/model where changing effort mid-conversation is observed to invalidate cached prompt tokens, Oxa locks `thinking_level` constant for the rest of the session.
+- **Effort step-down & heavy-reasoner calibration:** on providers whose caches survive effort changes, routine tool follow-ups step effort down to `low` while prompts and stuck escalations (`repeat` / `fruitless`) keep the full session level. If observed tool-calling turns show heavy reasoning latency/token overhead, ordinary `failure` follow-ups stay at `low` too so failing-test reproductions stay fast.
 
 ## ask
 

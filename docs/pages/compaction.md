@@ -33,11 +33,15 @@ Switching to a model with a smaller window is checked first. If the conversation
 
 A compaction keeps three things:
 
-- A **summary** of the older messages. It is written by the session's own model with the same frozen prefix (the system prompt and the tool list), so the summary request reuses the cache. The summary lists the files that were read and changed; these lists accumulate over several compactions.
+- A **summary** of the older messages. It is written by the session's own model with the same frozen prefix (the system prompt and the tool list), so the summary request reuses the cache. The summary lists the files that were read and changed across all built-in tools (`read`, `read_many`, `outline`, `edit`, `edit_many`, `apply_patch`, `write`), and these lists accumulate over several compactions.
+- **Verified state & working-set outlines**: every compaction deterministically appends a `<verified-state>` block (modified files, last check command & pass/fail status, and suggested targeted check) plus compact symbol outlines of the modified working-set files so long sessions resume editing without re-reading unchanged files.
 - The **kept tail**: the most recent messages, up to `compaction.keepRecentTokens` tokens (4000 by default), verbatim. A tail starts at a message boundary.
 - The **frozen prefix**: the system prompt and the tool declarations. They are not changed by a compaction.
 
-A tool result inside the kept tail that exceeds both half of `keepRecentTokens` and 1000 tokens is replaced by a short marker. The marker includes a path to the recorded text in the session's output directory, so the agent can read it again after reopening or forking the session. The original also stays in the session file.
+Inside the kept tail, Oxa also applies two deterministic spill-backed elisions (recorded in `details["elided"]` for exact replay, with the full original preserved on disk and in the session file):
+
+1. Any oversized tool result exceeding both half of `keepRecentTokens` and 1000 tokens is replaced by a short marker pointing to the spilled output file.
+2. Superseded `>= 1 KiB` outputs — older check/test runs when a newer check exists in the kept tail, and pre-edit `read` results for files that were later edited or re-read — are collapsed to short markers so fresh edits and latest diagnostics fit cleanly.
 
 The new context is the summary as a user message, followed by the kept tail. The session file keeps every message: a compaction adds an entry and does not delete the older ones.
 

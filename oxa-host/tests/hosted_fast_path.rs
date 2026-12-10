@@ -41,6 +41,18 @@ fn run_hosted(
     turns: Vec<ScriptTurn>,
     prompt: &str,
 ) -> (Vec<Value>, Vec<Recorded>) {
+    run_hosted_with_path(cwd, state_dir, session_id, access, turns, prompt, None)
+}
+
+fn run_hosted_with_path(
+    cwd: &std::path::Path,
+    state_dir: &std::path::Path,
+    session_id: &str,
+    access: &str,
+    turns: Vec<ScriptTurn>,
+    prompt: &str,
+    path_override: Option<&std::path::Path>,
+) -> (Vec<Value>, Vec<Recorded>) {
     let server = FakeServer::start(turns, FakeOpts::default()).expect("start fake server");
     let launch = json!({
         "protocol": 1,
@@ -54,14 +66,16 @@ fn run_hosted(
         "access": access,
     });
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_oxa-host"))
-        .current_dir(cwd)
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxa-host"));
+    cmd.current_dir(cwd)
         .env("HOME", state_dir)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn oxa-host");
+        .stderr(Stdio::piped());
+    if let Some(bin_dir) = path_override {
+        cmd.env("PATH", bin_dir);
+    }
+    let mut child = cmd.spawn().expect("spawn oxa-host");
 
     let mut stdin = child.stdin.take().unwrap();
     let stdout = child.stdout.take().unwrap();
@@ -210,4 +224,37 @@ fn oxa_host_read_mode_keeps_outline_and_subagent_but_hides_verify_and_bash() {
     assert!(!tool_names.iter().any(|n| n == "bash"));
     assert!(!tool_names.iter().any(|n| n == "verify"));
     assert!(!tool_names.iter().any(|n| n == "edit"));
+    assert!(!tool_names.iter().any(|n| n == "lsp"));
+}
+
+#[cfg(unix)]
+#[test]
+fn oxa_host_auto_enables_lsp_when_matching_server_is_on_path() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let env = TestEnv::new();
+    let cwd = env.work();
+    let state = env.root().join("state");
+    let bin = env.root().join("bin");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    std::fs::write(cwd.join("go.mod"), "module example.com/demo\n").unwrap();
+    let gopls = bin.join("gopls");
+    std::fs::write(&gopls, "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::set_permissions(&gopls, std::fs::Permissions::from_mode(0o755)).unwrap();
+
+    let (_records, requests) = run_hosted_with_path(
+        &cwd,
+        &state,
+        "host-lsp-1",
+        "read",
+        vec![ScriptTurn::text("ok")],
+        "hello",
+        Some(&bin),
+    );
+    let tool_names = tool_names_from(&requests[0]);
+    assert!(
+        tool_names.iter().any(|n| n == "lsp"),
+        "expected lsp auto-enabled for go.mod + gopls on PATH, got {tool_names:?}"
+    );
 }

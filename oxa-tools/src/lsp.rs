@@ -58,17 +58,29 @@ pub(crate) struct LspTool {
 }
 
 impl LspTool {
-    fn build_spec() -> ToolSpec {
+    fn build_spec(auto_enabled: bool) -> ToolSpec {
         let mut spec = crate::spec_of(&descriptions::LSP);
-        // `builtin:*` keeps `lsp` opt-in (`--tools +lsp` / `defaultTools: ["+lsp"]`),
-        // adding zero bytes to the default frozen prefix and zero cold-start overhead.
-        spec.source = oxa_proto::Source::Extension("builtin:lsp".to_string());
+        if !auto_enabled {
+            // `builtin:*` keeps `lsp` opt-in (`--tools +lsp` / `defaultTools: ["+lsp"]`) when no
+            // matching server is detected for the workspace, adding zero bytes to the default
+            // frozen prefix and zero cold-start overhead.
+            spec.source = oxa_proto::Source::Extension("builtin:lsp".to_string());
+        }
         spec
     }
 
     pub(crate) fn new() -> Self {
         Self {
-            spec: Self::build_spec(),
+            spec: Self::build_spec(false),
+            clients: Mutex::new(HashMap::new()),
+            override_server: None,
+        }
+    }
+
+    /// Enable `lsp` by default (overrideable via `--no-lsp` / `--tools -lsp` / `--exclude-tools lsp`).
+    pub(crate) fn new_auto_enabled() -> Self {
+        Self {
+            spec: Self::build_spec(true),
             clients: Mutex::new(HashMap::new()),
             override_server: None,
         }
@@ -77,7 +89,7 @@ impl LspTool {
     #[cfg(test)]
     pub(crate) fn with_server(server: ServerSpec) -> Self {
         Self {
-            spec: Self::build_spec(),
+            spec: Self::build_spec(false),
             clients: Mutex::new(HashMap::new()),
             override_server: Some(server),
         }
@@ -112,7 +124,7 @@ impl Tool for LspTool {
     }
 
     fn default_selected(&self) -> bool {
-        false
+        self.spec.source == oxa_proto::Source::Builtin
     }
 
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
@@ -314,7 +326,7 @@ fn detect_server(path: &Path, env: &[(String, String)]) -> Result<ServerSpec, St
         }
     };
     for &(lang, bin, args) in candidates {
-        if let Some(found) = find_on_path(bin, env) {
+        if let Some(found) = find_real_server_on_path(bin, path.parent().unwrap_or(path), env) {
             return Ok(ServerSpec {
                 language_id: lang,
                 program: found,
@@ -329,18 +341,179 @@ fn detect_server(path: &Path, env: &[(String, String)]) -> Result<ServerSpec, St
     ))
 }
 
-fn find_on_path(bin: &str, env: &[(String, String)]) -> Option<String> {
-    let path_val = env
-        .iter()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.as_str())
-        .map(std::ffi::OsString::from)
-        .or_else(|| std::env::var_os("PATH"))?;
+/// Sub-millisecond filesystem check for whether a real, non-stub language server matching the
+/// project manifests in `cwd` is installed on `PATH` (zero subprocess spawns).
+pub fn available_server_for_workspace(cwd: &Path, env: &[(String, String)]) -> Option<&'static str> {
+    let mut candidates: Vec<&'static str> = Vec::new();
+    if cwd.join("Cargo.toml").is_file() {
+        candidates.push("rust-analyzer");
+    }
+    if cwd.join("go.mod").is_file() {
+        candidates.push("gopls");
+    }
+    if cwd.join("tsconfig.json").is_file() || cwd.join("package.json").is_file() {
+        candidates.push("typescript-language-server");
+    }
+    if cwd.join("pyproject.toml").is_file()
+        || cwd.join("setup.py").is_file()
+        || cwd.join("setup.cfg").is_file()
+        || cwd.join("pyrightconfig.json").is_file()
+    {
+        candidates.push("basedpyright-langserver");
+        candidates.push("pyright-langserver");
+    }
+    if cwd.join("compile_commands.json").is_file() || cwd.join("CMakeLists.txt").is_file() {
+        candidates.push("clangd");
+    }
+    for bin in candidates {
+        if find_real_server_on_path(bin, cwd, env).is_some() {
+            return Some(bin);
+        }
+    }
+    None
+}
+
+fn env_var_os(name: &str, env: &[(String, String)]) -> Option<std::ffi::OsString> {
+    env.iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| std::ffi::OsString::from(v))
+        .or_else(|| std::env::var_os(name))
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    let Ok(meta) = fs::metadata(path) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Returns true when `candidate` is a `rustup` proxy (symlink to `rustup` or hardlinked to a
+/// sibling `rustup` binary), which exists on `PATH` even when `rust-analyzer` is not installed.
+fn is_rustup_proxy(candidate: &Path) -> bool {
+    if let Ok(target) = fs::read_link(candidate) {
+        if target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n == "rustup" || n == "rustup.exe")
+        {
+            return true;
+        }
+    }
+    #[cfg(unix)]
+    if let Some(parent) = candidate.parent() {
+        let sibling = parent.join("rustup");
+        if let (Ok(a), Ok(b)) = (fs::metadata(candidate), fs::metadata(&sibling)) {
+            use std::os::unix::fs::MetadataExt;
+            if a.dev() == b.dev() && a.ino() == b.ino() {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Checks `<RUSTUP_HOME>/toolchains/<active>/bin/rust-analyzer` via pure filesystem reads (~20us)
+/// without spawning `rustup`.
+fn rustup_has_rust_analyzer(cwd: &Path, env: &[(String, String)]) -> bool {
+    let rustup_home = env_var_os("RUSTUP_HOME", env)
+        .map(PathBuf::from)
+        .or_else(|| env_var_os("HOME", env).map(|h| PathBuf::from(h).join(".rustup")));
+    let Some(rustup_home) = rustup_home else {
+        return false;
+    };
+    let toolchains_dir = rustup_home.join("toolchains");
+    if !toolchains_dir.is_dir() {
+        return false;
+    }
+
+    // 1. Check explicit workspace rust-toolchain(.toml) channel if present.
+    let mut desired_channel: Option<String> = None;
+    for fname in ["rust-toolchain.toml", "rust-toolchain"] {
+        if let Ok(text) = fs::read_to_string(cwd.join(fname)) {
+            for line in text.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("channel") {
+                    if let Some((_, val)) = rest.split_once('=') {
+                        let ch = val.trim().trim_matches('"').trim_matches('\'');
+                        if !ch.is_empty() {
+                            desired_channel = Some(ch.to_string());
+                            break;
+                        }
+                    }
+                } else if !t.is_empty() && !t.starts_with('#') && !t.starts_with('[') && !t.contains('=') {
+                    desired_channel = Some(t.to_string());
+                    break;
+                }
+            }
+            if desired_channel.is_some() {
+                break;
+            }
+        }
+    }
+
+    // 2. Fall back to `default_toolchain` in `$RUSTUP_HOME/settings.toml`.
+    if desired_channel.is_none() {
+        if let Ok(settings) = fs::read_to_string(rustup_home.join("settings.toml")) {
+            for line in settings.lines() {
+                let t = line.trim();
+                if let Some(rest) = t.strip_prefix("default_toolchain") {
+                    if let Some((_, val)) = rest.split_once('=') {
+                        let tc = val.trim().trim_matches('"').trim_matches('\'');
+                        if !tc.is_empty() {
+                            desired_channel = Some(tc.to_string());
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let Some(tc) = desired_channel else {
+        return false;
+    };
+    let exact = toolchains_dir.join(&tc).join("bin").join("rust-analyzer");
+    if is_executable_file(&exact) {
+        return true;
+    }
+    // Channel shorthand like "stable" or "1.84.0" maps to "<channel>-<target-triple>".
+    let prefix = format!("{tc}-");
+    if let Ok(entries) = fs::read_dir(&toolchains_dir) {
+        for entry in entries.flatten() {
+            if entry.file_name().to_str().is_some_and(|n| n.starts_with(&prefix)) {
+                if is_executable_file(&entry.path().join("bin").join("rust-analyzer")) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn find_real_server_on_path(bin: &str, cwd: &Path, env: &[(String, String)]) -> Option<String> {
+    let path_val = env_var_os("PATH", env)?;
     for dir in std::env::split_paths(&path_val) {
         let candidate = dir.join(bin);
-        if candidate.is_file() {
-            return Some(candidate.to_string_lossy().into_owned());
+        if !is_executable_file(&candidate) {
+            continue;
         }
+        if bin == "rust-analyzer" && is_rustup_proxy(&candidate) {
+            if !rustup_has_rust_analyzer(cwd, env) {
+                continue;
+            }
+        }
+        return Some(candidate.to_string_lossy().into_owned());
     }
     None
 }
@@ -1129,5 +1302,62 @@ while True:
             "{}",
             diags.text
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn workspace_lsp_detection_skips_rustup_stubs_and_detects_real_servers() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let make_exec = |p: &Path| {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(p, fs::Permissions::from_mode(0o755)).unwrap();
+        };
+
+        let env = oxa_fake::TestEnv::new();
+        let work = env.work();
+        let bin_dir = env.root().join("bin");
+        let rustup_home = env.root().join("rustup");
+        fs::create_dir_all(&bin_dir).unwrap();
+        fs::create_dir_all(rustup_home.join("toolchains/stable-test/bin")).unwrap();
+        fs::write(
+            rustup_home.join("settings.toml"),
+            "version = \"12\"\ndefault_toolchain = \"stable-test\"\n",
+        )
+        .unwrap();
+
+        // Install a rustup binary + rust-analyzer symlink proxy (without component installed).
+        make_exec(&bin_dir.join("rustup"));
+        std::os::unix::fs::symlink("rustup", bin_dir.join("rust-analyzer")).unwrap();
+        make_exec(&bin_dir.join("gopls"));
+
+        let pairs = vec![
+            ("PATH".to_string(), bin_dir.to_string_lossy().into_owned()),
+            (
+                "RUSTUP_HOME".to_string(),
+                rustup_home.to_string_lossy().into_owned(),
+            ),
+        ];
+
+        // 1. Manifest-less directory stays quiet even with gopls on PATH.
+        assert_eq!(available_server_for_workspace(&work, &pairs), None);
+
+        // 2. Cargo.toml + rustup proxy WITHOUT component installed -> None (no false positive!).
+        fs::write(work.join("Cargo.toml"), "[package]\nname = \"x\"\n").unwrap();
+        assert_eq!(available_server_for_workspace(&work, &pairs), None);
+
+        // 3. Installing rust-analyzer into the active rustup toolchain enables it immediately.
+        make_exec(&rustup_home.join("toolchains/stable-test/bin/rust-analyzer"));
+        assert_eq!(
+            available_server_for_workspace(&work, &pairs),
+            Some("rust-analyzer")
+        );
+
+        // 4. Separate Go workspace detects gopls.
+        let go_dir = env.root().join("go-ws");
+        fs::create_dir_all(&go_dir).unwrap();
+        fs::write(go_dir.join("go.mod"), "module example.com/m\n").unwrap();
+        assert_eq!(available_server_for_workspace(&go_dir, &pairs), Some("gopls"));
     }
 }
