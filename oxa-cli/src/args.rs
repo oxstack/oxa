@@ -423,7 +423,7 @@ const OPTIONS: &[(&str, &str)] = &[
     ("--name, -n <name>", "Set the session display name"),
     (
         "--tools, -t <list>",
-        "Comma-separated allowlist of tool names or patterns (*)",
+        "Comma-separated allowlist of tool names, patterns (*), or +name/-name patches (e.g. +lsp,+explore)",
     ),
     (
         "--exclude-tools, -xt <list>",

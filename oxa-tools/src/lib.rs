@@ -118,6 +118,11 @@ pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool)
     } else {
         None
     };
+    if let Some(verifier) = &verifier {
+        if let Some(edit_slot) = tools.iter_mut().find(|tool| tool.spec().name == "edit") {
+            *edit_slot = Arc::new(EditTool::with_verifier(Some(verifier.clone())));
+        }
+    }
     tools.push(Arc::new(patch::PatchTool::new(verifier.clone())));
     tools.push(Arc::new(checkpoint::CheckpointTool::new()));
     if let Some(verifier) = verifier {

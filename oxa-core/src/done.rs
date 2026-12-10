@@ -270,7 +270,7 @@ impl DoneState {
                         }
                     }
                 }
-                "apply_patch" | "edit_many"
+                "edit" | "apply_patch" | "edit_many"
                     if !res.is_error && check_exited_successfully(&res.ui["check"]) =>
                 {
                     if crate::think::executed_check("bash", &res.ui["check"]).is_some() {
@@ -289,7 +289,7 @@ impl DoneState {
                         );
                     }
                 }
-                "apply_patch" | "edit_many" if res.ui.get("check").is_some_and(|c| !c.is_null()) => {
+                "edit" | "apply_patch" | "edit_many" if res.ui.get("check").is_some_and(|c| !c.is_null()) => {
                     if crate::think::executed_check("bash", &res.ui["check"]).is_some() {
                         if let Some(cmd) = res.ui["check"].get("command").and_then(oxa_proto::Value::as_str) {
                             self.last_check = Some((compact_cmd_label(cmd), false));
@@ -395,7 +395,7 @@ fn could_pass_check(calls: &[ToolCall]) -> bool {
         "verify" => true,
         "bash" => serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
             .is_ok_and(|args| crate::think::executed_check("bash", &args).is_some()),
-        "apply_patch" | "edit_many" => has_check_arg(call),
+        "edit" | "apply_patch" | "edit_many" => has_check_arg(call),
         _ => false,
     })
 }
@@ -452,10 +452,8 @@ fn has_check_arg(call: &ToolCall) -> bool {
 
 fn call_may_mutate_outside_file_tools(call: &ToolCall) -> bool {
     match call.name.as_str() {
-        "read" | "read_many" | "outline" | "grep" | "find" | "ls" | "ask" | "wait" | "edit" | "write" => {
-            false
-        }
-        "apply_patch" | "edit_many" => has_check_arg(call),
+        "read" | "read_many" | "outline" | "grep" | "find" | "ls" | "ask" | "wait" | "write" => false,
+        "edit" | "apply_patch" | "edit_many" => has_check_arg(call),
         "checkpoint" => serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
             .ok()
             .and_then(|v| v.get("action")?.as_str().map(|a| a == "restore"))
