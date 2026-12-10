@@ -74,7 +74,11 @@ impl SeatbeltWorkspace {
             spill_dirs: std::sync::RwLock::new(Vec::new()),
         };
         let spec = ExecSpec {
-            command: "test -r . && touch \"$TMPDIR/.oxa-probe\" && rm \"$TMPDIR/.oxa-probe\"".into(),
+            command: concat!(
+                "test -r . || { echo 'cannot read the project directory' >&2; exit 1; }; ",
+                "touch \"$TMPDIR/.oxa-probe\" && rm \"$TMPDIR/.oxa-probe\""
+            )
+            .into(),
             cwd: this.project.clone(),
             writable: true,
             net: false,
@@ -89,7 +93,12 @@ impl SeatbeltWorkspace {
                 codes::NO_SANDBOX,
                 "the macOS Workspace shell sandbox could not start",
             )
-            .with_hint(String::from_utf8_lossy(&probe.output).trim().to_owned()))
+            .with_hint(format!(
+                "exit {:?}, timed out {}: {}",
+                probe.exit,
+                probe.timed_out,
+                String::from_utf8_lossy(&probe.output).trim()
+            )))
         }
     }
 
