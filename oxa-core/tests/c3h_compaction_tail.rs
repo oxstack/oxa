@@ -7,7 +7,7 @@ use oxa_compact::CompactPolicy;
 use oxa_config::{Dirs, QueueMode, Settings};
 use oxa_core::{append_entry, compact_now, run_loop, Queue, RunEnd, SessionState, Shared, Stats, Toolset};
 use oxa_fake::{ScriptTurn, ScriptedEngine, TestEnv};
-use oxa_perm::ModePolicy;
+use oxa_perm::{ModePolicy, PathGuard};
 use oxa_proto::{
     Access, CancelToken, CompactReason, Engine, EntryBody, Exposure, FrozenPrefix, HeadlessUi, Hooks, Mode,
     Policy, Role, Source, ThinkingLevel, Tool, ToolClass, ToolCtx, ToolOutput, ToolSpec, Value, VecSink,
@@ -203,7 +203,6 @@ fn one_long_read_compacts_once() {
         ScriptTurn::tool("c1", "readlog", "{}"),
         ScriptTurn::text("the log shows only heartbeats"),
         ScriptTurn::text("SUMMARY: the user asked to read the log; it holds heartbeats only"),
-        ScriptTurn::text("small answer"),
     ]));
     let engine: Arc<dyn Engine> = eng.clone();
     let policy = CompactPolicy {
@@ -213,7 +212,17 @@ fn one_long_read_compacts_once() {
         summary_max: 1024,
         enabled: true,
     };
-    let mut st = build(&env, engine, vec![big_tool(9000)], policy, Settings::default());
+    let mut st = build(
+        &env,
+        engine,
+        vec![big_tool(9000), Arc::new(oxa_tools::ReadTool::new())],
+        policy,
+        Settings::default(),
+    );
+    let mut mode_policy =
+        ModePolicy::new().with_guard(PathGuard::new(&st.dirs.home, &st.dirs.agent_dir, &st.spill_dir));
+    mode_policy.set_spill_dir(&st.spill_dir);
+    st.policy = Box::new(mode_policy);
     say(&mut st, "hello");
     assert_eq!(run(&mut st), RunEnd::Stopped);
     say(&mut st, "read the big log");
@@ -227,13 +236,15 @@ fn one_long_read_compacts_once() {
         .iter()
         .find(|r| r.kind == "compaction")
         .expect("a summary request");
-    assert!(
-        summary
-            .messages
-            .iter()
-            .any(|m| m.role == Role::Tool && m.content.as_deref().is_some_and(|c| c.len() == 9000)),
-        "the summary request sees the whole result"
-    );
+    let original = summary
+        .messages
+        .iter()
+        .find(|m| m.role == Role::Tool)
+        .and_then(|m| m.content.as_deref())
+        .expect("the summary request sees the tool result");
+    assert_eq!(original.len(), 9000);
+    let path = env.tmp().join(format!("{:x}.txt", Sha256::digest(original)));
+    assert_eq!(std::fs::read(&path).unwrap(), original.as_bytes());
     let wire = st.transcript.wire();
     let tool = wire
         .iter()
@@ -241,7 +252,7 @@ fn one_long_read_compacts_once() {
         .expect("the call keeps a result");
     assert_eq!(
         tool.content.as_deref(),
-        Some(prompt::elided_tool_result(9000).as_str())
+        Some(prompt::elided_tool_result_at(9000, &path).as_str())
     );
     assert!(
         wire.iter()
@@ -250,11 +261,31 @@ fn one_long_read_compacts_once() {
     );
     assert_replays(&st);
 
-    say(&mut st, "a small task");
+    let args = serde_json::json!({ "path": path, "offset": 120, "limit": 3 }).to_string();
+    eng.push(ScriptTurn::tool("c2", "read", &args));
+    eng.push(ScriptTurn::text("small answer"));
+    say(&mut st, "recover the recorded log, lines 120 to 122");
     assert_eq!(run(&mut st), RunEnd::Stopped);
     oxa_core::maybe_compact(&mut st, true, &mut sink, &mut HeadlessUi::default()).expect("no compact");
     assert_eq!(compactions(&st), 1, "the next small task does not compact again");
     let last = eng.requests().into_iter().rfind(|r| r.kind == "chat").unwrap();
+    let recovered = last
+        .messages
+        .iter()
+        .find(|m| m.tool_call_id.as_deref() == Some("c2"))
+        .and_then(|m| m.content.as_deref())
+        .expect("the read tool returned historical output");
+    let expected = original.lines().skip(119).take(3).collect::<Vec<_>>().join("\n");
+    assert!(recovered.starts_with(&expected), "{recovered}");
+    assert_eq!(
+        last.messages
+            .iter()
+            .flat_map(|m| &m.tool_calls)
+            .filter(|call| call.name == "readlog")
+            .count(),
+        1,
+        "recovery uses the saved output without calling the original tool again"
+    );
     let prompt_tokens = last.usage.expect("usage").prompt;
     assert!(
         prompt_tokens < policy.soft / 3,

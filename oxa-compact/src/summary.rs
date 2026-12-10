@@ -101,7 +101,9 @@ pub fn head_after(
     let mut head = Vec::with_capacity(1 + wire.len() - cut);
     head.push(WireMsg::user(prompt::summary_user_message(summary)));
     let mut tail = wire[cut..].to_vec();
-    for (k, text) in tail_elisions(&tail, p.keep_tokens, count) {
+    for (k, text) in tail_elisions(&tail, p.keep_tokens, count, |text| {
+        prompt::elided_tool_result(text.len())
+    }) {
         tail[k].content = Some(text);
     }
     head.extend(tail);
@@ -114,7 +116,7 @@ pub const ELIDE_MIN_TOKENS: u32 = 1000;
 /// A1: the tool results of a kept tail that are too big to keep verbatim: one result above
 /// half of `keep_tokens` would fill the room the tail is meant to have (and keep the next
 /// prompt near the trigger, so the next task compacts again). Each is `(index in tail,
-/// prompt::elided_tool_result(its bytes))`; the message itself stays (its call keeps a result,
+/// replacement text)`; the message itself stays (its call keeps a result,
 /// pi's pairing) and the summary request, built before the cut, saw the whole result. Results
 /// up to [`ELIDE_MIN_TOKENS`] are always kept (a tiny `keepRecentTokens` elides nothing small).
 /// A pure function of the tail and the policy (W4).
@@ -122,6 +124,7 @@ pub fn tail_elisions(
     tail: &[WireMsg],
     keep_tokens: u32,
     count: &dyn Fn(&str) -> u32,
+    mut replace: impl FnMut(&str) -> String,
 ) -> Vec<(usize, String)> {
     let limit = (keep_tokens / 2).max(ELIDE_MIN_TOKENS);
     tail.iter()
@@ -129,7 +132,7 @@ pub fn tail_elisions(
         .filter(|(_, m)| m.role == Role::Tool)
         .filter_map(|(k, m)| {
             let c = m.content.as_deref()?;
-            (count(c) > limit).then(|| (k, prompt::elided_tool_result(c.len())))
+            (count(c) > limit).then(|| (k, replace(c)))
         })
         .collect()
 }

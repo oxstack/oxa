@@ -120,7 +120,9 @@ pub(crate) fn replace_file(
     content: &[u8],
     existing: Option<&fs::Metadata>,
 ) -> io::Result<()> {
-    let (tmp, file) = create_temp(dir, existing)?;
+    // Replacements may contain private data. Restrict access before writing any bytes.
+    let mode = if existing.is_some() { 0o600 } else { 0o666 };
+    let (tmp, file) = create_temp(dir, mode)?;
     let res = commit(file, dir, &tmp, name, content, existing);
     if res.is_err() {
         checked::remove_in(dir, &tmp);
@@ -130,7 +132,7 @@ pub(crate) fn replace_file(
 
 /// Publish a complete new file without replacing something created during preflight.
 pub(crate) fn create_file(dir: &File, name: &OsStr, content: &[u8]) -> io::Result<()> {
-    let (tmp, mut file) = create_temp(dir, None)?;
+    let (tmp, mut file) = create_temp(dir, 0o666)?;
     let result = (|| {
         file.write_all(content)?;
         file.sync_all()?;
@@ -170,14 +172,11 @@ fn commit(
 }
 
 /// A new file in `dir` with a bounded name, independent of the target's basename.
-fn create_temp(dir: &File, existing: Option<&fs::Metadata>) -> io::Result<(String, File)> {
+pub(crate) fn create_temp(dir: &File, mode: u32) -> io::Result<(String, File)> {
     let pid = std::process::id();
     for _ in 0..100 {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
         let tmp = format!(".oxa-tmp-{pid}-{seq}");
-        // Replacements may contain private data: restrict access before writing any bytes.
-        // Brand-new files retain the usual 0666 & umask default.
-        let mode = if existing.is_some() { 0o600 } else { 0o666 };
         match checked::create_new_in(dir, &tmp, mode) {
             Ok(file) => return Ok((tmp, file)),
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
@@ -212,9 +211,8 @@ mod tests {
         let env = oxa_fake::TestEnv::new();
         let path = env.write("work/private", "old content");
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
-        let meta = fs::metadata(path).unwrap();
         let dir = File::open(env.work()).unwrap();
-        let (tmp, mut file) = create_temp(&dir, Some(&meta)).unwrap();
+        let (tmp, mut file) = create_temp(&dir, 0o600).unwrap();
         assert_eq!(file.metadata().unwrap().permissions().mode() & 0o077, 0);
         file.write_all(b"private edited content").unwrap();
         assert_eq!(
@@ -228,7 +226,7 @@ mod tests {
         let env = oxa_fake::TestEnv::new();
         let normal = env.write("work/normal", "new content");
         let dir = File::open(env.work()).unwrap();
-        let (_, temp) = create_temp(&dir, None).unwrap();
+        let (_, temp) = create_temp(&dir, 0o666).unwrap();
         assert_eq!(
             temp.metadata().unwrap().permissions().mode(),
             fs::metadata(normal).unwrap().permissions().mode()

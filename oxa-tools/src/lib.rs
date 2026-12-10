@@ -42,7 +42,7 @@ pub use grep::GrepTool;
 pub use jobs::{JobDone, JobInfo, JobRead, JobRegistry, JobStatus, TakenJob, BUFFER_CAP, MAX_JOBS, READ_CAP};
 pub use ls::LsTool;
 pub use read::ReadTool;
-pub use shape::{shape, strip_ansi};
+pub use shape::{save_spill, shape, strip_ansi};
 pub use write::WriteTool;
 
 use descriptions::ToolText;
