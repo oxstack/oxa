@@ -163,8 +163,9 @@ fn stable_sha(p: &FrozenPrefix, root: &std::path::Path) -> String {
 /// 2026-11-19: N1 changed the bash tool text (wait cap 300, timeout moves to a background job).
 /// 2026-11-19: `wait` is declared in every session (tool entry and rule line).
 /// 2026-11-20: the `wait` tool description names `ci` and `pr_merged` first, with an example, and lists `pr_activity{pr,head}`.
-const DEFAULT_STABLE_SHA: &str = "42913883f4a32153356048d6a2c680baebd2681d041f9195f3172925b2b653ad";
-const DEFAULT_STABLE_SHA_SUBAGENT: &str = "65a4cd205fb73627d4f89d2d54710e04c1e9b8b1d24ea76f894f06c4045cc71c";
+/// Standalone Oxa points its report-issue skill at its own repository and shortens prompt guidance.
+const DEFAULT_STABLE_SHA: &str = "cd10342cff0fb7d102cf0a9d595a8c036a240d88df14db67d207568042de12c5";
+const DEFAULT_STABLE_SHA_SUBAGENT: &str = "14929c95266c8a8ab6ff7bb15a13eb264a4045dc390d933f0d2942cd1b2bafd6";
 
 /// A calendar date (`YYYY-MM-DD`) or an 8-digit run anywhere in `s`.
 fn has_date(s: &str) -> bool {

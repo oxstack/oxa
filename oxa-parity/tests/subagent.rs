@@ -240,13 +240,13 @@ struct Rpc {
 }
 
 impl Rpc {
-    fn start(env: &TestEnv, url: &str) -> Rpc {
+    fn start(env: &TestEnv, url: &str, env_note: bool) -> Rpc {
         let mut child = Command::new(oxa_bin())
             .args(["--mode", "rpc"])
             .current_dir(env.work())
             .env_clear()
             .envs(env.envs(url))
-            .envs(oxa_parity::note_off_env())
+            .env("OXA_ENV_NOTE", if env_note { "1" } else { "0" })
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -881,7 +881,7 @@ fn eng_017() {
         ..FakeOpts::default()
     };
     let server = fake(vec![text("one"), text("two"), text("three")], opts);
-    let mut rpc = Rpc::start(&env, &server.url());
+    let mut rpc = Rpc::start(&env, &server.url(), true);
     rpc.prompt("on the big model");
     for model in ["small", "flash"] {
         rpc.ok(json!({"type": "set_model", "provider": "oxe", "modelId": model}));
@@ -894,6 +894,16 @@ fn eng_017() {
         ["big", "small", "flash"]
     );
     assert!(reqs.iter().all(declares_subagent));
+    for req in &reqs {
+        let user = req
+            .messages
+            .iter()
+            .rev()
+            .find(|message| message.role == Role::User)
+            .unwrap();
+        let latest = user.content.as_deref().unwrap();
+        assert!(latest.contains(&format!("Model: {},", req.model)), "{latest}");
+    }
 }
 
 /// ENG-018: before the first child of a call the parent is parked (one zero-token request with
@@ -1016,7 +1026,7 @@ fn eng_019() {
             ],
             FakeOpts::default(),
         );
-        let mut rpc = Rpc::start(&env, &server.url());
+        let mut rpc = Rpc::start(&env, &server.url(), false);
         rpc.ok(json!({"type": "prompt", "message": "delegate"}));
         // The child's request is at the engine (held there), its process alive.
         wait_until("the child's request", || {
@@ -1101,7 +1111,7 @@ fn sigterm_finishes_the_active_subagent_before_wrap_up() {
         ],
         FakeOpts::default(),
     );
-    let mut rpc = Rpc::start(&env, &server.url());
+    let mut rpc = Rpc::start(&env, &server.url(), false);
     rpc.ok(json!({"type": "prompt", "message": "delegate"}));
     wait_until("the active child's request", || {
         !any_child(&server.requests()).is_empty()

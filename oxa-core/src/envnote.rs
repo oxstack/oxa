@@ -4,21 +4,21 @@
 //! Cache rule (W1/W3): nothing here goes into the frozen prefix. The note is appended to the
 //! END of the user message a prompt adds, and stored in that entry's wire bytes, so every
 //! later request and a resume replay it unchanged: history bytes never change, only new
-//! bytes are appended. The first prompt of a session (and the first after the wire lost the
-//! block, e.g. to a compaction, or after midnight) carries the full [`ENV_OPEN`] block; every
-//! other prompt carries the short time line ([`TIME_NOTE`]).
+//! bytes are appended. The first prompt carries a full [`ENV_OPEN`] block. Renew it when the
+//! date or runtime facts change, or the active wire no longer carries the block. Between full
+//! blocks, append a short time line ([`TIME_NOTE`]) only when the minute changes.
 //!
 //! Provenance: the prompt stores the note it appended as a [`Part::EnvNote`] of the same entry,
 //! so the editor refill and the display drop exactly that suffix ([`strip_note`]) and nothing a
 //! user typed (a literal `<env>` block, an older session, `envNote` off).
 use crate::SessionState;
-use oxa_proto::{Part, Role, WireMsg};
+use oxa_proto::{EntryBody, Part, Role, WireMsg};
 use oxa_session::LocalTime;
 
-/// First line of the full block; a wire message containing it carries the date.
+/// First line of a full environment note.
 pub const ENV_OPEN: &str = "<env>";
 pub const ENV_CLOSE: &str = "</env>";
-/// The short per-prompt note: `{hm}`, `{zone}`.
+/// The short time note: `{hm}`, `{zone}`.
 pub const TIME_NOTE: &str = "[local time {hm} {zone}]";
 
 /// The runtime facts of the full block that do not depend on the clock.
@@ -104,20 +104,35 @@ pub fn time_note(t: &LocalTime) -> String {
         .replace("{zone}", &t.zone_label())
 }
 
-/// The note for a new user message after `wire`: the full block unless a user message on
-/// `wire` already carries a full block with today's date, else the short note. Pure.
-pub fn note_for(wire: &[WireMsg], t: &LocalTime, f: &EnvFacts) -> String {
-    let key = date_key(t);
-    let has_today = wire.iter().rev().filter(|m| m.role == Role::User).any(|m| {
-        m.content
-            .as_deref()
-            .is_some_and(|c| c.contains(ENV_OPEN) && c.contains(&key))
-    });
-    if has_today {
-        time_note(t)
-    } else {
-        full_block(t, f)
+/// Split the full note around its clock time so the date, zone and runtime facts can be compared.
+fn full_parts(note: &str) -> Option<(&str, &str, &str)> {
+    let (date, clock_and_facts) = note
+        .strip_prefix(ENV_OPEN)?
+        .strip_prefix('\n')?
+        .split_once(", local time ")?;
+    let (clock, facts) = clock_and_facts.split_once(' ')?;
+    Some((date, clock, facts))
+}
+
+/// Choose a note using generated notes from the active wire, newest first.
+fn note_for<'a>(notes: impl Iterator<Item = &'a str>, t: &LocalTime, f: &EnvFacts) -> Option<String> {
+    let full = full_block(t, f);
+    let mut notes = notes.peekable();
+    let latest_time = notes
+        .peek()
+        .filter(|note| note.starts_with("[local time "))
+        .copied();
+    let prior_full = notes.find_map(full_parts);
+    if let (Some((date, clock, facts)), Some((old_date, old_clock, old_facts))) =
+        (full_parts(&full), prior_full)
+    {
+        if date == old_date && facts == old_facts {
+            let time = time_note(t);
+            let unchanged = latest_time.map_or(clock == old_clock, |old| old == time);
+            return (!unchanged).then_some(time);
+        }
     }
+    Some(full)
 }
 
 /// `text` + the note, separated by a blank line (the typed text stays a byte prefix, so a
@@ -226,8 +241,7 @@ pub fn with_time_for_tests<R>(time: LocalTime, run: impl FnOnce() -> R) -> R {
     run()
 }
 
-/// The note a user message added now gets; `None` when the note is off (or the clock is
-/// unknown).
+/// The note a new user message gets when there is fresh information for the model.
 fn note_now(st: &SessionState) -> Option<String> {
     if !enabled(st) {
         return None;
@@ -239,7 +253,24 @@ fn note_now(st: &SessionState) -> Option<String> {
             .unwrap_or(0);
         oxa_session::local_time(now)
     })?;
-    Some(note_for(st.transcript.wire(), &t, &facts(st)))
+    let notes = st
+        .transcript
+        .wire()
+        .iter()
+        .enumerate()
+        .rev()
+        .filter_map(|(index, msg)| {
+            if msg.role != Role::User {
+                return None;
+            }
+            let origin = st.transcript.origin(index)?;
+            let EntryBody::Msg { parts, .. } = &st.tree.get(origin)?.body else {
+                return None;
+            };
+            let note = recorded_note(parts)?;
+            msg.content.as_deref()?.ends_with(note).then_some(note)
+        });
+    note_for(notes, &t, &facts(st))
 }
 
 /// The user message `msg` with the note appended when the note is on, and the note appended
@@ -379,19 +410,29 @@ mod tests {
     }
 
     #[test]
-    fn full_block_first_then_short_notes_then_full_again_on_a_new_day() {
-        let mut wire: Vec<WireMsg> = Vec::new();
-        let n1 = note_for(&wire, &t("2026-11-14", "13:42"), &f());
+    fn notes_refresh_on_new_minutes_days_and_runtime_facts() {
+        let first = t("2026-11-14", "13:42");
+        let next = t("2026-11-14", "13:50");
+        let original = f();
+        let n1 = note_for(std::iter::empty(), &first, &original).unwrap();
         assert!(n1.starts_with(ENV_OPEN));
-        wire.push(WireMsg::user(append_note("latest news in norway?", &n1)));
-        let n2 = note_for(&wire, &t("2026-11-14", "13:50"), &f());
+        assert_eq!(note_for([n1.as_str()].into_iter(), &first, &original), None);
+        let n2 = note_for([n1.as_str()].into_iter(), &next, &original).unwrap();
         assert_eq!(n2, "[local time 13:50 CET]");
-        wire.push(WireMsg::user(append_note("and sports?", &n2)));
-        let n3 = note_for(&wire, &t("2026-11-15", "00:10"), &f());
+        let notes = [n2.as_str(), n1.as_str()];
+        assert_eq!(note_for(notes.into_iter(), &next, &original), None);
+        let n3 = note_for(notes.into_iter(), &t("2026-11-15", "00:10"), &original).unwrap();
         assert!(n3.starts_with(ENV_OPEN) && n3.contains("2026-11-15"));
+        let changed = EnvFacts {
+            mode: "yolo".into(),
+            ..original.clone()
+        };
+        let update = note_for(notes.into_iter(), &next, &changed).unwrap();
+        assert!(update.starts_with(ENV_OPEN) && update.contains("Session: yolo mode"));
         // A wire without the block (after a compaction) gets it again.
-        let compacted = vec![WireMsg::user("summary"), wire[1].clone()];
-        assert!(note_for(&compacted, &t("2026-11-14", "14:00"), &f()).starts_with(ENV_OPEN));
+        assert!(note_for([n2.as_str()].into_iter(), &next, &original)
+            .unwrap()
+            .starts_with(ENV_OPEN));
     }
 
     #[test]
