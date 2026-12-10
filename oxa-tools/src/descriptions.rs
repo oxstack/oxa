@@ -253,6 +253,22 @@ pub mod errors {
     pub fn edit_ok(count: usize, path: &str) -> String {
         format!("Successfully replaced {count} block(s) in {path}.")
     }
+    pub fn append_adjusted_edit(text: &mut String, diff: &str, first: usize) {
+        const MAX_DIFF_BYTES: usize = 2048;
+        text.push_str("\nA fallback matched the edit. Saved diff:\n");
+        if diff.len() <= MAX_DIFF_BYTES {
+            text.push_str(diff);
+        } else {
+            let mut end = MAX_DIFF_BYTES;
+            while !diff.is_char_boundary(end) {
+                end -= 1;
+            }
+            let end = diff[..end].rfind('\n').unwrap_or(end);
+            text.push_str(&diff[..end]);
+            use std::fmt::Write;
+            let _ = write!(text, "\n[Diff shortened. Changes start at line {first}.]");
+        }
+    }
     /// Wrapper for an I/O failure; `cause` has no trailing period.
     pub fn edit_could_not(path: &str, cause: &str) -> String {
         format!("Could not edit file: {path}. {cause}.")

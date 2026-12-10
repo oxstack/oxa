@@ -96,6 +96,8 @@ pub struct Stats {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub cache_write_reports: u32,
     /// A remote request was attempted in this session. The engine chat contract does not
     /// expose authoritative settled costs, so front ends must report cost as unavailable.
     /// Sticky across model switches, including a switch back to a local model.

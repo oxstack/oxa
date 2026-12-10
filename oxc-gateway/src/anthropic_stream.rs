@@ -20,7 +20,7 @@ pub struct Usage {
     pub input_tokens: u64,
     pub output_tokens: u64,
     pub cache_read_input_tokens: u64,
-    pub cache_creation_input_tokens: u64,
+    pub cache_creation_input_tokens: Option<u64>,
 }
 
 impl Usage {
@@ -31,25 +31,30 @@ impl Usage {
             cache_read_input_tokens: value
                 .get("cache_read_input_tokens")
                 .map_or(Some(0), Value::as_u64)?,
-            cache_creation_input_tokens: value
-                .get("cache_creation_input_tokens")
-                .map_or(Some(0), Value::as_u64)?,
+            cache_creation_input_tokens: match value.get("cache_creation_input_tokens") {
+                Some(count) => Some(count.as_u64()?),
+                None => None,
+            },
         };
         usage
             .input_tokens
             .checked_add(usage.cache_read_input_tokens)?
-            .checked_add(usage.cache_creation_input_tokens)?
+            .checked_add(usage.cache_creation_input_tokens.unwrap_or(0))?
             .checked_add(usage.output_tokens)?;
         Some(usage)
     }
 
     pub fn openai(self) -> Value {
-        let prompt = self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens;
-        json!({"prompt_tokens":prompt, "completion_tokens":self.output_tokens,
+        let prompt =
+            self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens.unwrap_or(0);
+        let mut usage = json!({"prompt_tokens":prompt, "completion_tokens":self.output_tokens,
             "total_tokens":prompt + self.output_tokens,
-            "prompt_tokens_details":{"cached_tokens":self.cache_read_input_tokens,
-                "cache_write_tokens":self.cache_creation_input_tokens},
-            "completion_tokens_details":{"reasoning_tokens":0}})
+            "prompt_tokens_details":{"cached_tokens":self.cache_read_input_tokens},
+            "completion_tokens_details":{"reasoning_tokens":0}});
+        if let Some(writes) = self.cache_creation_input_tokens {
+            usage["prompt_tokens_details"]["cache_write_tokens"] = json!(writes);
+        }
+        usage
     }
 }
 

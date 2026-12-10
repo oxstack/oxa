@@ -16,11 +16,13 @@ pub(super) fn anthropic(completed: anthropic_stream::Completed) -> Completed {
         assistant: completed.assistant,
         usage: completed.usage.map(|usage| Usage {
             prompt: Some(
-                usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens,
+                usage.input_tokens
+                    + usage.cache_read_input_tokens
+                    + usage.cache_creation_input_tokens.unwrap_or(0),
             ),
             output: Some(usage.output_tokens),
             cache_read: Some(usage.cache_read_input_tokens),
-            cache_write: Some(usage.cache_creation_input_tokens),
+            cache_write: usage.cache_creation_input_tokens,
             finish: Some(completed.finish_reason.into()),
             ..Usage::default()
         }),

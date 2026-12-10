@@ -347,6 +347,7 @@ mod estimate_tests {
             completion,
             cached: 0,
             cached_missing: false,
+            cache_write: None,
             unreported: false,
         }
     }

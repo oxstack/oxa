@@ -44,7 +44,7 @@ fn malformed_and_overflowed_usage_is_untrusted() {
             usage.cache_read_input_tokens,
             usage.cache_creation_input_tokens
         ),
-        (10, 3, 2)
+        (10, 3, Some(2))
     );
     assert_eq!(usage.openai()["prompt_tokens"], 15);
 }
@@ -140,7 +140,7 @@ fn final_usage_retains_billing_categories_even_when_public_usage_is_off() {
                     usage.cache_creation_input_tokens,
                     usage.output_tokens
                 ),
-                (11, 7, 3, 5)
+                (11, 7, Some(3), 5)
             );
             assert_eq!(usage.openai()["prompt_tokens"], 21);
             assert_eq!(usage.openai()["total_tokens"], 26);

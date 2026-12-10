@@ -581,7 +581,7 @@ impl Client {
                         prompt: Some(u.prompt_tokens),
                         output: Some(u.output_tokens),
                         cache_read: Some(u.cached_tokens),
-                        cache_write: Some(0),
+                        cache_write: u.cache_write_tokens,
                         finish: Some(native.finish_reason.into()),
                         ..Usage::default()
                     });

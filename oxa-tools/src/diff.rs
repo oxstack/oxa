@@ -32,6 +32,8 @@ pub struct EditOutcome {
     pub diff: String,
     /// 1-based line of the first change in the new content.
     pub first_changed_line: usize,
+    /// A fallback adjusted the match or reindented the replacement.
+    pub adjusted: bool,
 }
 
 /// Remove a UTF-8 BOM. Returns `(bom, rest)` with `bom` = `"\u{feff}"` or `""`.
@@ -71,6 +73,7 @@ pub fn apply_edits(content: &str, edits: &[Edit], path: &str) -> Result<EditOutc
         content: format!("{bom}{body}"),
         diff,
         first_changed_line: first.unwrap_or(1),
+        adjusted: applied.used_fuzzy,
     })
 }
 
@@ -181,6 +184,7 @@ pub fn apply_edits_tolerant(content: &str, edits: &[Edit], path: &str) -> Result
         content: format!("{bom}{body}"),
         diff,
         first_changed_line: first.unwrap_or(1),
+        adjusted: true,
     })
 }
 
@@ -372,6 +376,7 @@ struct Matched {
 struct Applied {
     new_content: String,
     replacements: Vec<TextReplacement>,
+    used_fuzzy: bool,
 }
 
 struct FuzzyHit {
@@ -443,6 +448,7 @@ fn apply_to_normalized(normalized: &str, edits: &[Edit], path: &str) -> Result<A
     Ok(Applied {
         new_content,
         replacements,
+        used_fuzzy,
     })
 }
 

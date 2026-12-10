@@ -192,8 +192,11 @@ fn split_truncation(stored: &str) -> (String, bool, Option<String>) {
 fn session_stats(cx: &RpcCx) -> Value {
     let stats = cx.session.stats();
     let state = cx.session.state();
-    let input = stats.prompt_tokens.saturating_sub(stats.cached_tokens);
-    let total = input + stats.completion_tokens + stats.cached_tokens;
+    let input = stats
+        .prompt_tokens
+        .saturating_sub(stats.cached_tokens)
+        .saturating_sub(stats.cache_write_tokens);
+    let total = stats.prompt_tokens + stats.completion_tokens;
     let mut m = Map::new();
     m.insert(
         "sessionFile".to_string(),
@@ -221,7 +224,8 @@ fn session_stats(cx: &RpcCx) -> Value {
             "input": input,
             "output": stats.completion_tokens,
             "cacheRead": stats.cached_tokens,
-            "cacheWrite": 0,
+            "cacheWrite": stats.cache_write_tokens,
+            "cacheWriteReports": stats.cache_write_reports,
             "total": total,
         }),
     );

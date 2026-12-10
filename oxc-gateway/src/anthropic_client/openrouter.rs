@@ -425,14 +425,14 @@ fn usage(raw: &Value) -> Result<Usage, Error> {
         .pointer("/prompt_tokens_details/cached_tokens")
         .map_or(Some(0), Value::as_u64)
         .ok_or(Error::Protocol)?;
-    let written = raw
-        .pointer("/prompt_tokens_details/cache_write_tokens")
-        .map_or(Some(0), Value::as_u64)
-        .ok_or(Error::Protocol)?;
+    let written = match raw.pointer("/prompt_tokens_details/cache_write_tokens") {
+        Some(count) => Some(count.as_u64().ok_or(Error::Protocol)?),
+        None => None,
+    };
     prompt.checked_add(output).ok_or(Error::Protocol)?;
     let input = prompt
         .checked_sub(cached)
-        .and_then(|n| n.checked_sub(written))
+        .and_then(|n| n.checked_sub(written.unwrap_or(0)))
         .ok_or(Error::Protocol)?;
     Ok(Usage {
         input_tokens: input,

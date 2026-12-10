@@ -292,7 +292,7 @@ fn mangled_oldtext_gives_the_expected_outcome() {
                     c.name
                 );
                 let edits = c.args["edits"].as_array().map_or(1, Vec::len);
-                assert_eq!(out.text, errors::edit_ok(edits, PATH), "{}", c.name);
+                assert!(out.text.starts_with(&errors::edit_ok(edits, PATH)), "{}", c.name);
                 assert!(
                     out.ui["diff"].as_str().is_some_and(|d| !d.is_empty()),
                     "{}: diff",
@@ -336,13 +336,35 @@ fn inputs_that_succeeded_before_still_succeed() {
         let (out, after) = run(file.as_bytes(), &args, ToolTune::default());
         assert!(!out.is_error, "{args}: {}", out.text);
         let edits = args["edits"].as_array().map_or(1, Vec::len);
-        assert_eq!(out.text, errors::edit_ok(edits, PATH), "{args}");
+        let receipt = errors::edit_ok(edits, PATH);
+        if args["edits"][0]["oldText"] == "let a = 1;   " {
+            assert!(out.text.starts_with(&receipt) && out.text.contains("Saved diff:"));
+        } else {
+            assert_eq!(out.text, receipt, "{args}");
+        }
         assert!(
             out.ui["diff"].as_str().is_some_and(|d| !d.is_empty()),
             "{args}: diff"
         );
         assert_ne!(after, file.as_bytes(), "{args}: the edit changed the file");
     }
+}
+
+#[test]
+fn adjusted_receipt_reports_the_indentation_that_was_saved() {
+    let before = "fn main() {\r\n\tlet a = 1;\r\n}\r\n";
+    let args = single("    let a = 1;", "    let a = 2;");
+    let (out, after) = run(before.as_bytes(), &args, ToolTune::default());
+    assert!(!out.is_error, "{}", out.text);
+    assert_eq!(after, b"fn main() {\r\n\tlet a = 2;\r\n}\r\n");
+    assert!(out.text.contains("Saved diff:"), "{}", out.text);
+    assert!(
+        out.text
+            .lines()
+            .any(|line| line.starts_with('+') && line.ends_with("\tlet a = 2;")),
+        "{}",
+        out.text
+    );
 }
 
 /// `diet` does not change edit's own texts.

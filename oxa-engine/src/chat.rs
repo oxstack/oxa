@@ -495,11 +495,14 @@ fn parse_usage(u: &Value) -> Result<Usage, OxaError> {
     // B6: a server that does not report `cached_tokens` is not a server with nothing cached:
     // the reply carries `cached_missing` and no cache miss is derived from it.
     let reported = count(u.pointer("/prompt_tokens_details/cached_tokens"));
+    let cache_write = count(u.pointer("/prompt_tokens_details/cache_write_tokens"))
+        .filter(|&writes| writes <= prompt.saturating_sub(reported.unwrap_or(0)));
     Ok(Usage {
         prompt,
         completion,
         cached: reported.unwrap_or(0),
         cached_missing: reported.is_none(),
+        cache_write,
         unreported: false,
     })
 }
@@ -991,6 +994,19 @@ mod retry_tests {
 mod usage_tests {
     use super::parse_usage;
     use serde_json::json;
+
+    #[test]
+    fn cache_writes_keep_reported_zero_distinct_from_missing() {
+        let mut response = json!({"prompt_tokens":1200, "completion_tokens":8,
+            "prompt_tokens_details":{"cached_tokens":900}});
+        assert_eq!(parse_usage(&response).unwrap().cache_write, None);
+        response["prompt_tokens_details"]["cache_write_tokens"] = json!(0);
+        assert_eq!(parse_usage(&response).unwrap().cache_write, Some(0));
+        response["prompt_tokens_details"]["cache_write_tokens"] = json!(100);
+        let usage = parse_usage(&response).unwrap();
+        assert_eq!(usage.cache_write, Some(100));
+        assert_eq!(usage.uncached_prompt(), 200);
+    }
 
     /// B6: the oxe engine reports `cached_tokens` always (0 included); a server that leaves it
     /// out is "not reported", never 0 cached. `completion_tokens` (reasoning included, as the

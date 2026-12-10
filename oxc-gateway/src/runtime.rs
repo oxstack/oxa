@@ -952,11 +952,14 @@ impl<'a> Call<'a> {
         });
     }
     pub fn metered(&mut self, usage: crate::anthropic_stream::Usage) {
-        self.usage.prompt =
-            Some(usage.input_tokens + usage.cache_read_input_tokens + usage.cache_creation_input_tokens);
+        self.usage.prompt = Some(
+            usage.input_tokens
+                + usage.cache_read_input_tokens
+                + usage.cache_creation_input_tokens.unwrap_or(0),
+        );
         self.usage.output = Some(usage.output_tokens);
         self.usage.cache_read = Some(usage.cache_read_input_tokens);
-        self.usage.cache_write = Some(usage.cache_creation_input_tokens);
+        self.usage.cache_write = usage.cache_creation_input_tokens;
     }
     /// Private terminal metering only, never caller-supplied request fields.
     pub(crate) fn metered_cost(&mut self, cost: Option<f64>) {

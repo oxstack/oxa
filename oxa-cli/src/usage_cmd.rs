@@ -135,7 +135,9 @@ fn report(sums: Option<DaySums>, caps: &Caps, today: &Today) -> Value {
                 "spent_usd": s.metered_usd, "cost_unknown": s.metered_cost_unknown,
                 "budget_usd": caps.budget,
                 "requests": s.metered_requests,
-                "tokens": {"prompt": s.metered_prompt, "completion": s.metered_completion, "cached": s.metered_cached},
+                "tokens": {"prompt": s.metered_prompt, "completion": s.metered_completion,
+                    "cached": s.metered_cached, "cache_write": s.metered_cache_write,
+                    "cache_write_reports": s.metered_cache_write_reports},
                 "credit": null, "windows": []
             },
             {
@@ -300,7 +302,8 @@ mod tests {
         let rows = [
             json!({"remote": true, "remote_provider": "openai", "billing": "metered", "cost_usd": 1.25,
                 "settled": "usage", "session": "secret-session-id", "model": "model-with-text",
-                "remote_model": "gpt-x", "prompt_tokens": 10, "completion_tokens": 4, "cached_tokens": 2}),
+                "remote_model": "gpt-x", "prompt_tokens": 10, "completion_tokens": 4, "cached_tokens": 2,
+                "cache_write_tokens": 3}),
             json!({"remote": true, "remote_provider": "chatgpt", "billing": "subscription", "cost_usd": 0,
                 "settled": "usage", "subscription_requests": 1, "subscription_tokens": 100,
                 "session": "secret-session-id"}),
@@ -317,6 +320,8 @@ mod tests {
         assert!(!output.contains("gpt-x"), "no remote model name: {output}");
         assert_eq!(sums.metered_requests, 1);
         assert_eq!(sums.metered_prompt, 10);
+        assert_eq!(sums.metered_cache_write, Some(3));
+        assert_eq!(sums.metered_cache_write_reports, 1);
         assert_eq!(sums.subscription_tokens, 100);
         assert_eq!(sums.local_requests, 1);
     }

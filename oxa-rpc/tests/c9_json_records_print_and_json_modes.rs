@@ -165,6 +165,7 @@ fn every_json_md_record_roundtrips() {
             completion: 1,
             cached: 0,
             cached_missing: false,
+            cache_write: None,
             unreported: false,
         },
         StopReason::Stop,
@@ -206,6 +207,7 @@ fn every_json_md_record_roundtrips() {
                     completion: 1,
                     cached: 0,
                     cached_missing: false,
+                    cache_write: None,
                     unreported: false,
                 },
                 delta: MessageDelta::TextDelta {
@@ -312,6 +314,7 @@ fn every_json_md_record_roundtrips() {
                         completion: 1,
                         cached: 0,
                         cached_missing: false,
+                        cache_write: None,
                         unreported: false,
                     }),
                     details: json!({}),
@@ -475,6 +478,7 @@ fn message_update_is_delta_only() {
         completion: 1,
         cached: 0,
         cached_missing: false,
+        cache_write: None,
         unreported: false,
     };
     let deltas = vec![
@@ -795,6 +799,7 @@ fn usage_mapping() {
         completion: 20,
         cached: 100,
         cached_missing: false,
+        cache_write: None,
         unreported: false,
     };
     let m = assistant_msg("x", usage, StopReason::Stop, 1);
@@ -802,6 +807,16 @@ fn usage_mapping() {
     assert_eq!(v["usage"], usage_obj(50, 20, 100));
     assert_eq!(v["usage"]["input"], 50);
     assert_eq!(v["usage"]["cacheRead"], 100);
+    assert_eq!(v["usage"]["totalTokens"], 170);
+    assert!(v["usage"].get("cacheWriteReported").is_none());
+    let writes = Usage {
+        cache_write: Some(25),
+        ..usage
+    };
+    let v = message_to_json(&assistant_msg("x", writes, StopReason::Stop, 1));
+    assert_eq!(v["usage"]["input"], 25);
+    assert_eq!(v["usage"]["cacheWrite"], 25);
+    assert_eq!(v["usage"]["cacheWriteReported"], true);
     assert_eq!(v["usage"]["totalTokens"], 170);
 
     // In a real run the engine's counts reach the record through the same mapping.

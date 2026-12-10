@@ -395,6 +395,7 @@ fn mid_run_above_hard() {
         completion: 0,
         cached: 0,
         cached_missing: false,
+        cache_write: None,
         unreported: false,
     });
 

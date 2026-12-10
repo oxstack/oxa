@@ -207,7 +207,7 @@ pub fn event_to_json(e: &AgentEvent) -> Value {
 /// thinking, text, toolCall], stopReason, usage{input, output, cacheRead, cacheWrite,
 /// totalTokens, cost{..zeros}}, model, provider: "oxe", api: "openai-completions", timestamp[,
 /// errorMessage]}`; tool result `{role: "toolResult", toolCallId, toolName, content: [text],
-/// isError, timestamp}`. `usage.input` = prompt - cached, `cacheRead` = cached.
+/// isError, timestamp}`. `usage.input` excludes cache reads and writes. `cacheWriteReported` signals a provider-reported write count.
 pub fn message_to_json(m: &EventMessage) -> Value {
     let content = m.msg.content.clone().unwrap_or_default();
     match m.msg.role {
@@ -376,21 +376,20 @@ fn str_array(items: &[String]) -> Value {
     Value::Array(items.iter().map(|s| Value::from(s.as_str())).collect())
 }
 
-/// pi's `usage`: `input = prompt - cached`, `cacheRead = cached`, `cacheWrite` is always 0 on
-/// our engine, costs are zero (no pricing).
+/// Split billed input into uncached tokens, cache hits, and reported cache writes.
 fn usage_json(u: Usage) -> Value {
-    let input = u.prompt.saturating_sub(u.cached);
-    let output = u.completion;
-    let cache_read = u.cached;
-    let total = input as u64 + output as u64 + cache_read as u64;
-    json!({
-        "input": input,
-        "output": output,
-        "cacheRead": cache_read,
-        "cacheWrite": 0,
-        "totalTokens": total,
+    let mut value = json!({
+        "input": u.uncached_prompt(),
+        "output": u.completion,
+        "cacheRead": u.cached,
+        "cacheWrite": u.cache_write.unwrap_or(0),
+        "totalTokens": u64::from(u.prompt) + u64::from(u.completion),
         "cost": {"input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0, "total": 0},
-    })
+    });
+    if u.cache_write.is_some() {
+        value["cacheWriteReported"] = Value::Bool(true);
+    }
+    value
 }
 
 /// pi's tool-result content: one text block plus `details`.

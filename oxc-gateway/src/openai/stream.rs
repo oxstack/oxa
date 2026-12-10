@@ -18,6 +18,7 @@ pub fn quota_exhausted(event: &Value) -> bool {
 pub struct Usage {
     pub prompt_tokens: u64,
     pub cached_tokens: u64,
+    pub cache_write_tokens: Option<u64>,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
 }
@@ -94,6 +95,10 @@ impl Usage {
                 .get("input_tokens_details")
                 .and_then(|d| d.get("cached_tokens"))
                 .map_or(Some(0), Value::as_u64)?,
+            cache_write_tokens: match v.pointer("/input_tokens_details/cache_write_tokens") {
+                Some(count) => Some(count.as_u64()?),
+                None => None,
+            },
             output_tokens: v["output_tokens"].as_u64()?,
             reasoning_tokens: v
                 .get("output_tokens_details")
@@ -101,15 +106,23 @@ impl Usage {
                 .map_or(Some(0), Value::as_u64)?,
         };
         usage.prompt_tokens.checked_add(usage.output_tokens)?;
-        (usage.cached_tokens <= usage.prompt_tokens && usage.reasoning_tokens <= usage.output_tokens)
+        (usage
+            .cached_tokens
+            .checked_add(usage.cache_write_tokens.unwrap_or(0))?
+            <= usage.prompt_tokens
+            && usage.reasoning_tokens <= usage.output_tokens)
             .then_some(usage)
     }
 
     pub fn openai(&self) -> Value {
-        json!({"prompt_tokens":self.prompt_tokens, "completion_tokens":self.output_tokens,
+        let mut usage = json!({"prompt_tokens":self.prompt_tokens, "completion_tokens":self.output_tokens,
             "total_tokens":self.prompt_tokens + self.output_tokens,
             "prompt_tokens_details":{"cached_tokens":self.cached_tokens},
-            "completion_tokens_details":{"reasoning_tokens":self.reasoning_tokens}})
+            "completion_tokens_details":{"reasoning_tokens":self.reasoning_tokens}});
+        if let Some(writes) = self.cache_write_tokens {
+            usage["prompt_tokens_details"]["cache_write_tokens"] = json!(writes);
+        }
+        usage
     }
 }
 
@@ -608,6 +621,7 @@ mod tests {
             Some(Usage {
                 prompt_tokens: 10,
                 cached_tokens: 4,
+                cache_write_tokens: None,
                 output_tokens: 6,
                 reasoning_tokens: 2
             })

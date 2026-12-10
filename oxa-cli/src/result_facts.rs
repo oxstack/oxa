@@ -33,6 +33,7 @@ struct State {
     prompt: Option<u64>,
     completion: Option<u64>,
     cached: Option<u64>,
+    cache_write: Option<u64>,
     unreported: Option<u64>,
     model: Option<String>,
     pending: VecDeque<Call>,
@@ -60,6 +61,7 @@ impl Default for State {
             prompt: Some(0),
             completion: Some(0),
             cached: Some(0),
+            cache_write: Some(0),
             unreported: Some(0),
             model: None,
             pending: VecDeque::new(),
@@ -181,8 +183,14 @@ impl ResultFacts {
             } else {
                 add(&mut state.cached, usage.cached.into());
             }
+            if let Some(writes) = usage.cache_write {
+                add(&mut state.cache_write, writes.into());
+            } else {
+                state.cache_write = None;
+            }
         } else {
             add(&mut state.unreported, 1);
+            state.cache_write = None;
         }
     }
 
@@ -205,6 +213,7 @@ impl ResultFacts {
         record["tokens"] = state.as_ref().map_or(Value::Null, |state| {
             json!({
                 "prompt":state.prompt, "completion":state.completion, "cached":state.cached,
+                "cache_write":state.cache_write,
                 "complete":state.balanced && state.active == 0 && state.unreported == Some(0)
                     && state.prompt.is_some() && state.completion.is_some() && state.cached.is_some(),
                 "unreported_requests":state.unreported,
@@ -256,6 +265,7 @@ fn call_record(
         "usage_reported": usage.is_some(),
         "prompt": usage.as_ref().map(|u| u.prompt),
         "cached": usage.as_ref().filter(|u| !u.cached_missing).map(|u| u.cached),
+        "cache_write": usage.and_then(|u| u.cache_write),
         "output": usage.as_ref().map(|u| u.completion),
         "reasoning_tokens": Value::Null,
         "duration_ms": milliseconds(call.started.elapsed()),
@@ -312,6 +322,7 @@ mod tests {
             completion,
             cached,
             cached_missing: false,
+            cache_write: None,
             unreported: false,
         }
     }
@@ -327,7 +338,14 @@ mod tests {
             TurnKind::Chat,
         ] {
             facts.request_start(kind);
-            facts.request_end(Some(usage(100, 4, 60)), None, None);
+            facts.request_end(
+                Some(Usage {
+                    cache_write: Some(20),
+                    ..usage(100, 4, 60)
+                }),
+                None,
+                None,
+            );
         }
         let record = ResultFacts::record(RunOutcome::Done, Some(&facts));
         assert_eq!(record["session_id"], "saved-session");
@@ -336,7 +354,7 @@ mod tests {
         assert_eq!(record["web_lookups"], 0);
         assert_eq!(
             record["tokens"],
-            json!({"prompt":400,"completion":16,"cached":240,"complete":true,"unreported_requests":0})
+            json!({"prompt":400,"completion":16,"cached":240,"cache_write":80,"complete":true,"unreported_requests":0})
         );
         assert!(record["files_changed"].is_null());
         assert_eq!(record["files_changed_evidence"], "unavailable");
@@ -401,7 +419,7 @@ mod tests {
         assert_eq!(record["turns"], 2);
         assert_eq!(
             record["tokens"],
-            json!({"prompt":200,"completion":4,"cached":null,"complete":false,"unreported_requests":1})
+            json!({"prompt":200,"completion":4,"cached":null,"cache_write":null,"complete":false,"unreported_requests":1})
         );
     }
 
@@ -528,6 +546,7 @@ mod tests {
             "usage_reported",
             "prompt",
             "cached",
+            "cache_write",
             "output",
             "reasoning_tokens",
             "duration_ms",

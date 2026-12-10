@@ -484,9 +484,55 @@ fn resumed_compaction_validates_each_branch_against_its_own_ancestry() {
         entry("sibling", Some("root"), WireMsg::user("alternative")),
         compact("branch", "sibling", "sibling"),
     ];
-    store.append_many(&session, &entries).unwrap();
+    store.append_many(&session, &entries[..4]).unwrap();
+    store.append(&session, &entries[4]).unwrap();
+    store.append_many(&session, &entries[5..]).unwrap();
     assert_eq!(store.load(&session).unwrap(), entries);
     let malformed = compact("bad", "call", "call");
     assert!(store.append(&session, &malformed).is_err());
     assert_eq!(store.load(&session).unwrap(), entries);
+}
+
+#[test]
+fn compaction_checkpoint_is_invalidated_by_a_same_length_rewrite() {
+    let env = TestEnv::new();
+    let store = FsStore::new(env.root().join("sessions"));
+    let session = store.create(&env.work(), None, None).unwrap();
+    let mut call = WireMsg::assistant("");
+    call.tool_calls.push(oxa_proto::ToolCall {
+        id: "live".into(),
+        name: "read".into(),
+        args_raw: "{}".into(),
+    });
+    let compact = |id: &str, parent: &str| Entry {
+        id: id.into(),
+        parent: Some(parent.into()),
+        ts_ms: 1000,
+        body: EntryBody::Compaction {
+            summary: id.into(),
+            first_kept: "call".into(),
+            tokens_before: 1,
+            details: Value::Null,
+            from_hook: false,
+        },
+    };
+    let result = entry("result", Some("call"), WireMsg::tool_result("live", "done"));
+    store.append(&session, &entry("call", None, call)).unwrap();
+    store.append(&session, &result).unwrap();
+    store.append(&session, &compact("first", "result")).unwrap();
+    store.append(&session, &compact("second", "first")).unwrap();
+
+    let encode = |entry: &Entry| {
+        let mut bytes = Vec::new();
+        oxa_session::encode_entry(entry, &mut bytes);
+        String::from_utf8(bytes).unwrap()
+    };
+    let original = fs::read_to_string(&session.path).unwrap();
+    let broken = entry("result", Some("call"), WireMsg::tool_result("lost", "done"));
+    let rewritten = original.replace(&encode(&result), &encode(&broken));
+    assert_ne!(rewritten, original);
+    assert_eq!(rewritten.len(), original.len());
+    fs::write(&session.path, &rewritten).unwrap();
+    assert!(store.append(&session, &compact("third", "second")).is_err());
+    assert_eq!(fs::read_to_string(&session.path).unwrap(), rewritten);
 }

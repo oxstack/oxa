@@ -266,9 +266,13 @@ impl PreparedEdit {
     fn apply(mut self) -> Result<ToolOutput, String> {
         save(&self.target, &mut self.file, self.outcome.content.as_bytes())
             .map_err(|error| errors::edit_could_not(&self.path, &io_cause(&error)))?;
+        let mut text = errors::edit_ok(self.count, &self.path);
+        if self.outcome.adjusted {
+            errors::append_adjusted_edit(&mut text, &self.outcome.diff, self.outcome.first_changed_line);
+        }
         Ok(ToolOutput {
             images: Vec::new(),
-            text: errors::edit_ok(self.count, &self.path),
+            text,
             is_error: false,
             ui: json!({"diff": self.outcome.diff, "firstChangedLine": self.outcome.first_changed_line}),
         })

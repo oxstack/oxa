@@ -520,6 +520,19 @@ pub(crate) struct CompactionValidation {
 }
 
 impl CompactionValidation {
+    /// Keep the validated tip of an append path without retaining archived entry bodies.
+    pub(crate) fn into_append_projection(self, entries: &[Entry]) -> Option<CompactionProjection> {
+        let last = entries.last()?;
+        let (index, head) = self.checkpoint?;
+        (index + 1 == entries.len() && !self.unstable_ancestry).then(|| CompactionProjection {
+            ids: self
+                .indices
+                .expect("a compaction checkpoint has an ancestry index"),
+            tip: last.id.clone(),
+            head,
+        })
+    }
+
     pub(crate) fn next(&mut self, entries: &[Entry], entry: &Entry) -> Result<(), oxa_proto::OxaError> {
         if matches!(entry.body, EntryBody::Compaction { .. }) {
             if self.indices.is_none() {
@@ -572,6 +585,47 @@ impl CompactionValidation {
             self.unstable_ancestry = true;
             self.checkpoint = None;
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct CompactionProjection {
+    ids: std::collections::HashMap<String, usize>,
+    tip: String,
+    head: Transcript,
+}
+
+impl CompactionProjection {
+    /// Accept only a linear continuation with unique ids. Branches and legacy ancestry use
+    /// the full journal validator.
+    pub(crate) fn advance(
+        &mut self,
+        tail: &[Entry],
+        appended: &[Entry],
+    ) -> Result<bool, oxa_proto::OxaError> {
+        let mut tip = self.tip.as_str();
+        let mut ids = std::collections::HashSet::new();
+        for entry in tail.iter().chain(appended) {
+            if entry.parent.as_deref() != Some(tip)
+                || self.ids.contains_key(&entry.id)
+                || !ids.insert(entry.id.as_str())
+            {
+                return Ok(false);
+            }
+            tip = &entry.id;
+        }
+        for entry in tail.iter().chain(appended) {
+            if matches!(entry.body, EntryBody::Compaction { .. }) {
+                self.head.validate_compaction(&entry.body)?;
+            }
+            self.head.apply(entry);
+            self.ids.insert(entry.id.clone(), self.ids.len());
+        }
+        if let Some(last) = appended.last().or_else(|| tail.last()) {
+            self.tip.clone_from(&last.id);
+        }
+        self.head.rebases.clear();
+        Ok(true)
     }
 }
 

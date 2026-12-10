@@ -266,6 +266,7 @@ impl Engine for ScriptedEngine {
                 completion: 0,
                 cached: if self.omit_cached { 0 } else { cached as u32 },
                 cached_missing: self.omit_cached,
+                cache_write: None,
                 unreported: false,
             };
             rec.usage = Some(usage);
@@ -425,6 +426,7 @@ impl Engine for ScriptedEngine {
             completion,
             cached: if self.omit_cached { 0 } else { cached as u32 },
             cached_missing: self.omit_cached,
+            cache_write: None,
             unreported: false,
         };
         rec.reply = Some(msg.clone());
