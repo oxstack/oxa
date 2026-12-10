@@ -20,6 +20,7 @@
 mod ask;
 mod bash;
 mod checked;
+mod checkpoint;
 mod ci_poll;
 pub mod descriptions;
 mod diagnostics;
@@ -104,7 +105,7 @@ pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available:
     tools
 }
 
-/// Add batched reads, structural outlines, and native patches to hosted and standalone lead sessions.
+/// Add batched reads, structural outlines, checkpoints, and native patches to hosted and standalone lead sessions.
 pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
     tools.push(Arc::new(read::ReadManyTool::new()));
     tools.push(Arc::new(outline::OutlineTool::new()));
@@ -114,6 +115,7 @@ pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool)
         None
     };
     tools.push(Arc::new(patch::PatchTool::new(verifier)));
+    tools.push(Arc::new(checkpoint::CheckpointTool::new()));
 }
 
 fn file_batch<'a>(args: &'a oxa_proto::Value, field: &str) -> Result<&'a [oxa_proto::Value], String> {

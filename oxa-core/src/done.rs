@@ -407,6 +407,10 @@ fn call_may_mutate_outside_file_tools(call: &ToolCall) -> bool {
             false
         }
         "apply_patch" | "edit_many" => has_check_arg(call),
+        "checkpoint" => serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
+            .ok()
+            .and_then(|v| v.get("action")?.as_str().map(|a| a == "restore"))
+            .unwrap_or(true),
         "bash" => !serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
             .ok()
             .and_then(|v| v.get("command")?.as_str().map(is_readonly_bash))
