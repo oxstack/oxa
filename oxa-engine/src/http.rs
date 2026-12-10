@@ -101,6 +101,18 @@ impl Url {
             base_path: path.trim_end_matches('/').to_string(),
         })
     }
+
+    pub(crate) fn has_openai_base(&self) -> bool {
+        self.base_path.ends_with("/v1")
+    }
+
+    pub(crate) fn openai_path<'a>(&self, path: &'a str) -> &'a str {
+        if self.has_openai_base() {
+            path.strip_prefix("/v1").unwrap_or(path)
+        } else {
+            path
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -22,9 +22,12 @@ Oxa runs in a terminal. Use the [quickstart](quickstart.md) to choose a provider
 
 ## Linux
 
+The standalone build stages only the `oxa` executable and its licence files. You can stage
+a build with `bash packaging/release/stage.sh <destination>`.
+
 Install Bubblewrap and enable unprivileged user namespaces when you want the OS sandbox. The sandbox is the default for delegated workers and ownerless RPC. Direct CLI sessions can opt in with `--sandbox`. See [permission modes](modes.md) and the [sandbox guide](security.md#the-bash-sandbox).
 
-For local inference, configure a compatible `oxe-server` or supply the endpoint of an engine you already run. Your model and engine determine which hardware you need. See [engine support](engine-support.md).
+For local inference, point Oxa at a compatible server you already run or configure an optional OXE installation. Your model and server determine which hardware you need. See [engine support](engine-support.md).
 
 ## macOS
 

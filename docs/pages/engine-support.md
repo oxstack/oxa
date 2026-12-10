@@ -1,13 +1,14 @@
 # Engine support
 
-oxa talks to one engine slot: one model request is in flight at a time for the whole
+Oxa runs its agent loop through a common model interface. Cloud adapters and standard HTTP Chat Completions servers can stream replies and run model tool calls. An endpoint at `OXA_ENGINE_URL=http://127.0.0.1:8080/v1` uses `/v1/models` and `/v1/chat/completions` directly. Oxa estimates context usage when the server provides no tokenizer.
+
+## Optional OXE capabilities
+
+A managed OXE server has one engine slot: one model request is in flight at a time for the whole
 instance. A request that arrives while the slot is busy queues, and the screen shows its
 position. Subagents run one at a time, never in parallel, because they share the slot.
-The engine is text-only: image, audio and binary content never reach it, and MCP results
-of those kinds become a fixed placeholder line. Thinking can be turned on or off per
-request. Context window, compaction threshold and maximum output come from the engine,
-per model, as the engine reports its limits. The small Flash model has reduced features:
-a 16K context, no preserved thinking, and no subagent tool unless it is enabled for it.
+Thinking, image input, context size, and output limits depend on the chosen model and its
+advertised capabilities. A Flash model can delegate if an agent is configured.
 The table records supported engine behavior from `PARITY.md`. Each row has an id in the first
 column, of the form `AREA-NNN`: the row's key in oxa's internal parity table, shown so that a row can be referred
 to. The text of the rows does not cite the internal work items.

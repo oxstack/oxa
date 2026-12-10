@@ -15,8 +15,9 @@ decides. These principles come from [OX's agent guidance](https://github.com/oxs
 - Make product guardrails user-controlled. Before adding a block, confirmation or
   limit, name the irreversible harm it prevents and ship a user override. Respect
   the boundaries the operator selected and the access a remote caller was granted.
-- Use each provider's supported interfaces and respect its technical limits and
-  terms. Check capabilities directly when they determine whether a feature works.
+- Keep the harness provider-neutral. Put OXE-specific behavior in its adapter and
+  enable acceleration through advertised capabilities. Use each provider's supported
+  interfaces and respect its technical limits and terms.
 - Keep startup and tool execution on the shortest practical path. Keep stable
   prompt prefixes, avoid repeating tool schemas or instructions, and measure
   latency or token use when claiming an improvement.

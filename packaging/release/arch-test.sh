@@ -7,7 +7,7 @@
 # waiting for it.
 set -euo pipefail
 variant=${1:?usage: arch-test.sh source|binary}
-pacman -Syu --noconfirm --needed base-devel namcap bubblewrap rust cmake ninja git
+pacman -Syu --noconfirm --needed base-devel namcap bubblewrap rust git
 useradd -m builder
 install -d -o builder -g builder /build
 cp /artifacts/* /build/

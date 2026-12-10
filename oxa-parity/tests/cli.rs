@@ -6,7 +6,7 @@
 //! Each row test names its source: `// pi: <doc page>` (P rows) or `// invariant: <W-id>` (A rows).
 //! Helpers: `oxa_parity::{oxa_bin, fake_bin, run_oxa, fixture}`, `oxa_fake::TestEnv`.
 
-use oxa_fake::{parse_script, FakeModel, FakeOpts, FakeServer, Recorded, TestEnv};
+use oxa_fake::{parse_script, FakeModel, FakeOpts, FakeServer, Recorded, ScriptTurn, TestEnv};
 use oxa_parity::oxa_bin;
 use oxa_proto::Role;
 use std::io::Write;
@@ -110,6 +110,78 @@ fn code(o: &Output) -> i32 {
 
 fn ok(o: &Output) {
     assert_eq!(code(o), 0, "exit code; stderr: {}", err(o));
+}
+
+#[test]
+fn chat_completions_endpoint_without_oxe_extensions_runs_a_tool() {
+    for base_path in ["", "/v1"] {
+        let env = TestEnv::new();
+        env.write("work/note.txt", "a plain endpoint can use tools");
+        let mut call = ScriptTurn::tool("read-1", "read", r#"{"path":"note.txt"}"#);
+        call.reasoning = Some("adapter-specific reasoning".into());
+        let server = FakeServer::start(
+            vec![call, ScriptTurn::text("Read the file.")],
+            FakeOpts {
+                standard_chat_only: true,
+                ..FakeOpts::default()
+            },
+        )
+        .unwrap();
+        let url = format!("{}{base_path}", server.url());
+        if base_path == "/v1" {
+            env.write(
+                "home/.oxa/agent/models.json",
+                &serde_json::json!({
+                    "default": "local",
+                    "providers": {"local": {
+                        "baseUrl": url,
+                        "api": "openai-completions",
+                        "contextWindow": 32768,
+                        "maxOutputTokens": 512
+                    }}
+                })
+                .to_string(),
+            );
+        }
+        let output = run(
+            &env,
+            &url,
+            &["-p", "--no-session", "--tools", "read", "Read note.txt"],
+        );
+        ok(&output);
+        assert_eq!(out(&output).trim(), "Read the file.");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        let receipt = requests[1]
+            .messages
+            .iter()
+            .find(|msg| msg.role == Role::Tool)
+            .unwrap();
+        assert!(receipt
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("a plain endpoint can use tools"));
+        for req in &requests {
+            let body = std::str::from_utf8(&req.body).unwrap();
+            for key in [
+                "cache_prompt",
+                "chat_template_kwargs",
+                "reasoning_effort",
+                "reasoning_content",
+            ] {
+                assert!(!body.contains(key), "{body}");
+            }
+            assert!(req.headers.iter().all(|(key, _)| !key.starts_with("x-oxe-")));
+        }
+        assert_eq!(server.hits("POST", "/tokenize"), 0);
+        assert_eq!(server.hits("POST", "/apply-template"), 0);
+        if base_path == "/v1" {
+            assert!(requests.iter().all(|req| req.max_tokens == 512));
+            assert_eq!(server.hits("GET", "/props"), 0);
+            assert_eq!(server.hits("GET", "/_local/status"), 0);
+        }
+    }
 }
 
 fn terminal_result(o: &Output) -> serde_json::Value {

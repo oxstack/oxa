@@ -45,10 +45,24 @@ fn reasoning_effort(level: ThinkingLevel) -> &'static str {
     }
 }
 
-/// [`build_body`] for a local engine (`remote == false`) or a cloud model routed through the
-/// controller (`remote == true`, Wave D D4). A remote body never carries local-only prefix,
-/// cache or template fields; its thinking switch is the standard `reasoning_effort`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ChatDialect {
+    Oxe,
+    ControllerRemote,
+    Standard,
+}
+
+/// Build the body for an OXE model or for a cloud model behind the OX controller.
 pub fn build_body_for(r: &ChatRequest, remote: bool, out: &mut Vec<u8>) {
+    let dialect = if remote {
+        ChatDialect::ControllerRemote
+    } else {
+        ChatDialect::Oxe
+    };
+    write_body(r, dialect, out);
+}
+
+fn write_body(r: &ChatRequest, dialect: ChatDialect, out: &mut Vec<u8>) {
     out.extend_from_slice(b"{\"model\":");
     write_json_str(r.model, out);
     out.extend_from_slice(b",\"messages\":[{\"role\":\"system\",\"content\":");
@@ -56,7 +70,11 @@ pub fn build_body_for(r: &ChatRequest, remote: bool, out: &mut Vec<u8>) {
     out.push(b'}');
     for m in r.messages {
         out.push(b',');
-        m.write_json(out);
+        if dialect == ChatDialect::Standard {
+            m.write_chat_completions_json(out);
+        } else {
+            m.write_json(out);
+        }
     }
     out.push(b']');
     let tools = r.prefix.tools_json.trim();
@@ -67,6 +85,9 @@ pub fn build_body_for(r: &ChatRequest, remote: bool, out: &mut Vec<u8>) {
     out.extend_from_slice(b",\"stream\":true,\"stream_options\":{\"include_usage\":true},\"temperature\":");
     match &r.sampling {
         None => out.push(b'0'),
+        Some(s) if dialect == ChatDialect::Standard => {
+            out.extend_from_slice(format!("{},\"top_p\":{}", s.temperature, s.top_p).as_bytes());
+        }
         Some(s) => {
             let mut keys = format!(
                 "{},\"top_p\":{},\"top_k\":{},\"min_p\":{},\"presence_penalty\":{}",
@@ -78,7 +99,13 @@ pub fn build_body_for(r: &ChatRequest, remote: bool, out: &mut Vec<u8>) {
             out.extend_from_slice(keys.as_bytes());
         }
     }
-    if remote {
+    if dialect == ChatDialect::Standard {
+        out.extend_from_slice(b",\"max_tokens\":");
+        out.extend_from_slice(r.max_tokens.to_string().as_bytes());
+        out.push(b'}');
+        return;
+    }
+    if dialect == ChatDialect::ControllerRemote {
         if let Some(schema) = r.output_schema {
             out.extend_from_slice(b",\"response_format\":");
             let format = serde_json::json!({"type":"json_schema", "json_schema":{
@@ -536,6 +563,8 @@ pub struct HttpEngine {
     /// Capability-gated proposal (cancel-contract.md section 7): the engine advertised the cancel notice (`CANCEL_HINT`)
     /// in the last [`Engine::info`] of this endpoint. Shared by the clones of this engine.
     cancel_ok: Arc<AtomicBool>,
+    standard: Arc<AtomicBool>,
+    compatible_limits: crate::info::CompatibleLimits,
     /// Wave D D4: model ids the controller advertised as `remote` in the last info call. Their
     /// requests skip the local X-Oxe-* hints and local-only body fields.
     remote_models: Arc<Mutex<HashSet<String>>>,
@@ -548,16 +577,28 @@ impl HttpEngine {
         let url = Url::parse(base_url)?;
         // P3: an engine that is not on loopback only with `oxa.engine.allowRemote`.
         oxa_proto::check_engine_host(&url.host)?;
+        let standard = url.has_openai_base();
         Ok(HttpEngine {
             url,
             api_key: api_key.filter(|k| !k.is_empty()),
             opts: StreamOpts::default(),
             connect_retries: 2,
             cancel_ok: Arc::new(AtomicBool::new(false)),
+            standard: Arc::new(AtomicBool::new(standard)),
+            compatible_limits: Default::default(),
             remote_models: Arc::new(Mutex::new(HashSet::new())),
             handshake: Arc::default(),
         })
     }
+    /// Set user-declared limits for a standard Chat Completions endpoint.
+    pub fn with_compatible_limits(mut self, context: Option<u32>, output: Option<u32>) -> Self {
+        self.compatible_limits = crate::info::CompatibleLimits {
+            context_window: context.filter(|n| *n > 0),
+            max_output_tokens: output.filter(|n| *n > 0),
+        };
+        self
+    }
+
     pub fn with_opts(mut self, opts: StreamOpts, connect_retries: u32) -> HttpEngine {
         self.opts = opts;
         self.connect_retries = connect_retries;
@@ -590,7 +631,14 @@ impl HttpEngine {
 
 impl Engine for HttpEngine {
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError> {
-        let (info, cancel, handshake) = fetch_info_full(&self.url, self.api_key.as_deref(), target)?;
+        let discovery = fetch_info_full(&self.url, self.api_key.as_deref(), target, self.compatible_limits)?;
+        let crate::info::HttpDiscovery {
+            info,
+            cancel,
+            handshake,
+            standard,
+        } = discovery;
+        self.standard.store(standard, Ordering::Relaxed);
         self.cancel_ok.store(cancel, Ordering::SeqCst);
         let key = target.filter(|t| !t.is_empty()).unwrap_or(&info.model);
         let mut remote = self.remote_models.lock().unwrap_or_else(|p| p.into_inner());
@@ -606,13 +654,22 @@ impl Engine for HttpEngine {
         self.handshake.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
     fn count_tokens(&self, text: &str) -> Result<u32, OxaError> {
+        if self.standard.load(Ordering::Relaxed) {
+            return Err(OxaError::new(
+                codes::ENGINE_HTTP,
+                "the Chat Completions endpoint does not publish a tokenizer",
+            ));
+        }
         count_tokens(&self.url, self.api_key.as_deref(), text)
     }
     fn clear_hint(&self, hint: &str) -> Result<(), OxaError> {
+        if self.standard.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         clear_hint(&self.url, self.api_key.as_deref(), hint)
     }
     fn count_prompt(&self, r: &ChatRequest) -> Result<Option<u64>, OxaError> {
-        if self.is_remote(r.model) {
+        if self.standard.load(Ordering::Relaxed) || self.is_remote(r.model) {
             return Ok(None);
         }
         let mut body = Vec::new();
@@ -625,9 +682,15 @@ impl Engine for HttpEngine {
         cancel: &CancelToken,
         on: &mut dyn FnMut(StreamEvent),
     ) -> Result<AssistantTurn, OxaError> {
-        let remote = self.is_remote(r.model);
+        let dialect = if self.standard.load(Ordering::Relaxed) {
+            ChatDialect::Standard
+        } else if self.is_remote(r.model) {
+            ChatDialect::ControllerRemote
+        } else {
+            ChatDialect::Oxe
+        };
         let mut body = Vec::new();
-        build_body_for(r, remote, &mut body);
+        write_body(r, dialect, &mut body);
 
         // One idempotency key for the whole logical request: every attempt sends it (H2).
         let key = if r.hints.idem_key.is_empty() {
@@ -641,10 +704,10 @@ impl Engine for HttpEngine {
         };
         // A cloud model gets only oxc's own correlation headers (oxc builds the upstream headers
         // itself and never forwards these); the local-only hint headers stay off (#574).
-        let mut headers = if remote {
-            remote_headers(&hints)
-        } else {
-            build_headers(&hints)
+        let mut headers = match dialect {
+            ChatDialect::Oxe => build_headers(&hints),
+            ChatDialect::ControllerRemote => remote_headers(&hints),
+            ChatDialect::Standard => vec![("Idempotency-Key", key.clone())],
         };
         if let Some(k) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
             headers.push(("Authorization", format!("Bearer {k}")));
@@ -667,7 +730,7 @@ impl Engine for HttpEngine {
             let mut failure: Option<OxaError> = None;
             let res = post_sse(
                 &self.url,
-                CHAT_PATH,
+                self.url.openai_path(CHAT_PATH),
                 &headers,
                 &body,
                 &self.opts,
@@ -728,7 +791,7 @@ impl Engine for HttpEngine {
             match outcome {
                 Ok(turn) => return Ok(turn),
                 Err(e) => {
-                    let again = if remote {
+                    let again = if dialect != ChatDialect::Oxe {
                         retryable_remote(&e)
                     } else {
                         retryable(&e)

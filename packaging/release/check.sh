@@ -16,6 +16,4 @@ isolated() {
     CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_INCREMENTAL=0 \
     CARGO_BUILD_JOBS="$CARGO_BUILD_JOBS" "$@"
 }
-(cd engine && isolated cargo test --release --locked -p oxe-cli --test version)
-(cd engine && isolated cargo test --release --locked -p server --lib)
-(cd oxa && isolated cargo test --release --locked -p oxa-cli --lib)
+isolated cargo test --release --locked -p oxa-cli --lib

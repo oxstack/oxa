@@ -275,7 +275,9 @@ fn default_endpoint() {
         vec![Endpoint {
             name: "oxe".into(),
             base_url: "http://127.0.0.1:8080".into(),
-            api_key: None
+            api_key: None,
+            context_window: None,
+            max_output_tokens: None,
         }]
     );
     let (cfg, _) = ModelsConfig::load(

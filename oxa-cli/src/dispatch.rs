@@ -2353,8 +2353,13 @@ fn fallback_engine(models: &ModelsConfig, endpoint: &Endpoint) -> Result<Arc<dyn
 
 pub(crate) fn engine_for(endpoint: &Endpoint) -> Result<Arc<dyn Engine>, OxaError> {
     crate::netguard::check_endpoint(&endpoint.base_url)?;
-    let engine = HttpEngine::new(&endpoint.base_url, endpoint.api_key.clone())?;
+    let engine = http_engine(endpoint)?;
     Ok(Arc::new(engine))
+}
+
+fn http_engine(endpoint: &Endpoint) -> Result<HttpEngine, OxaError> {
+    Ok(HttpEngine::new(&endpoint.base_url, endpoint.api_key.clone())?
+        .with_compatible_limits(endpoint.context_window, endpoint.max_output_tokens))
 }
 
 /// CLI-013: `--api-key` replaces the endpoint's key for this run (sent only as
@@ -2397,7 +2402,7 @@ fn engine_with_settings(endpoint: &Endpoint, settings: &Settings) -> Result<Arc<
         ..oxa_engine::StreamOpts::default()
     };
     // The core owns session retries so every retry uses its backoff and visible notice.
-    let engine = HttpEngine::new(&endpoint.base_url, endpoint.api_key.clone())?.with_opts(opts, 0);
+    let engine = http_engine(endpoint)?.with_opts(opts, 0);
     Ok(Arc::new(engine))
 }
 

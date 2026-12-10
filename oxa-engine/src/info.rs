@@ -297,22 +297,36 @@ pub fn fetch_info_for(
     api_key: Option<&str>,
     target: Option<&str>,
 ) -> Result<EngineInfo, OxaError> {
-    fetch_info_full(url, api_key, target).map(|(info, _, _)| info)
+    fetch_info_full(url, api_key, target, CompatibleLimits::default()).map(|discovery| discovery.info)
 }
 
-/// [`fetch_info_for`] plus the deliberate-cancel capability of the endpoint
-/// ([`cancel_advertised`] on its `/props`). The flag is kept by the engine client, not in
-/// [`EngineInfo`], so the published info type stays unchanged.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct CompatibleLimits {
+    pub context_window: Option<u32>,
+    pub max_output_tokens: Option<u32>,
+}
+
+pub(crate) struct HttpDiscovery {
+    pub info: EngineInfo,
+    pub cancel: bool,
+    pub handshake: Option<String>,
+    pub standard: bool,
+}
+
 pub(crate) fn fetch_info_full(
     url: &Url,
     api_key: Option<&str>,
     target: Option<&str>,
-) -> Result<(EngineInfo, bool, Option<String>), OxaError> {
+    limits: CompatibleLimits,
+) -> Result<HttpDiscovery, OxaError> {
     let headers = auth_headers(api_key);
-    let models = get_json(url, "/v1/models", &headers)?.ok_or_else(|| {
+    let models = get_json(url, url.openai_path("/v1/models"), &headers)?.ok_or_else(|| {
         OxaError::new(codes::ENGINE_HTTP, "the engine has no /v1/models endpoint")
             .with_hint("the engine must serve the OpenAI-compatible /v1/models")
     })?;
+    if url.has_openai_base() {
+        return compatible_info(url, &models, target, limits);
+    }
     let props = get_json(url, "/props", &headers).ok().flatten();
     // A4: a plain engine answers 404 here; asked once per endpoint and process.
     let status = if endpoint_absent(url, "/_local/status") {
@@ -338,16 +352,80 @@ pub(crate) fn fetch_info_full(
             }
             v
         }
-        None => props.ok_or_else(|| {
-            OxaError::new(
-                codes::ENGINE_HTTP,
-                "the engine has neither /_local/status nor /props",
-            )
-            .with_hint("the engine must report its context size on /_local/status or /props")
-        })?,
+        None => match props {
+            Some(props) => props,
+            None => return compatible_info(url, &models, target, limits),
+        },
     };
     let info = parse_info_for(&url_string(url), &models, &status, target)?;
-    Ok((info, cancel, handshake))
+    Ok(HttpDiscovery {
+        info,
+        cancel,
+        handshake,
+        standard: false,
+    })
+}
+
+/// OpenAI model listings may omit context and output limits. Use conservative estimates
+/// for context management in that case and let the provider report its actual limit.
+fn compatible_info(
+    url: &Url,
+    models: &Value,
+    target: Option<&str>,
+    limits: CompatibleLimits,
+) -> Result<HttpDiscovery, OxaError> {
+    const DEFAULT_CONTEXT: u32 = 8192;
+    let catalog: Vec<_> = models
+        .get("data")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let id = row.get("id")?.as_str()?;
+            (!id.is_empty()).then_some((id, row))
+        })
+        .collect();
+    let (model, _) = catalog.first().copied().ok_or_else(|| {
+        OxaError::new(
+            codes::ENGINE_HTTP,
+            "the Chat Completions endpoint lists no models",
+        )
+    })?;
+    let (limits_for, row) = target
+        .and_then(|id| catalog.iter().copied().find(|(known, _)| *known == id))
+        .unwrap_or(catalog[0]);
+    let reported_context =
+        first_u32(row, &["/context_length", "/max_model_len", "/context_window"]).filter(|n| *n > 0);
+    let context = limits.context_window.or(reported_context);
+    let n_ctx = context.unwrap_or(DEFAULT_CONTEXT);
+    let max_output = limits
+        .max_output_tokens
+        .or_else(|| first_u32(row, &["/max_output_tokens"]).filter(|n| *n > 0))
+        .unwrap_or_else(|| DEFAULT_MAX_OUTPUT.min((n_ctx / 4).max(1)));
+    let info = EngineInfo {
+        base_url: url_string(url),
+        models: catalog.into_iter().map(|(id, _)| id.to_string()).collect(),
+        model: model.to_string(),
+        limits_for: limits_for.to_string(),
+        n_ctx,
+        max_output,
+        queue: 0,
+        compact_at: None,
+        prefill_only: false,
+        caps: EngineCaps {
+            preserve_thinking: Some(false),
+            context_window: context,
+            ..EngineCaps::default()
+        },
+        thinking: None,
+        images: None,
+    };
+    Ok(HttpDiscovery {
+        info,
+        cancel: false,
+        handshake: None,
+        standard: true,
+    })
 }
 
 /// PROVISIONAL, capability-gated proposal (cancel-contract.md section 7, see [`CANCEL_PATH`]):
@@ -683,9 +761,12 @@ pub(crate) fn stream_error(err: &Value) -> OxaError {
 }
 
 fn is_overflow(err: &Value) -> bool {
-    ["type", "code"]
-        .iter()
-        .any(|k| err.get(*k).and_then(Value::as_str) == Some("exceed_context_size_error"))
+    ["type", "code"].into_iter().any(|key| {
+        matches!(
+            err.get(key).and_then(Value::as_str),
+            Some("exceed_context_size_error" | "context_length_exceeded")
+        )
+    })
 }
 
 fn overflow() -> OxaError {
@@ -718,6 +799,12 @@ mod cloud_refusal_tests {
     fn body(code: &str, message: &str) -> Vec<u8> {
         format!(r#"{{"error":{{"message":"{message}","type":"cloud_error","param":null,"code":"{code}"}}}}"#)
             .into_bytes()
+    }
+
+    #[test]
+    fn standard_context_length_error_triggers_compaction() {
+        let body = br#"{"error":{"type":"invalid_request_error","code":"context_length_exceeded"}}"#;
+        assert_eq!(http_error_with(400, body, None).code, codes::CONTEXT_OVERFLOW);
     }
 
     /// The daily budget refusal (429 `budget_exceeded`) is its own code: it is not retried

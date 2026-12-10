@@ -1,8 +1,5 @@
-//! W0-FROZEN (architect-owned).
-//!
 //! # oxa-engine
-//! The HTTP + SSE client for the oxe engine (plain `/v1/chat/completions`, plan sec. 3) and the
-//! pure request builder.
+//! Model adapters and HTTP/SSE transport for Chat Completions, with optional OXE capabilities.
 //!
 //! ## Contracts
 //! * [`build_body`] and [`build_headers`] are pure. W1 (messages byte-append), W2 (exact echo),

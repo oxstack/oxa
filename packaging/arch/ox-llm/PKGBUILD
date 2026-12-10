@@ -3,12 +3,12 @@
 pkgname=ox-llm
 pkgver=0.2.1
 pkgrel=1
-pkgdesc='Native oxe engine and oxa coding agent (CPU build)'
+pkgdesc='Standalone Oxa terminal coding agent'
 arch=('x86_64' 'aarch64')
-url='https://github.com/oxstack/ox-llm'
+url='https://github.com/oxstack/oxa'
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'bubblewrap')
-makedepends=('cargo' 'cmake' 'ninja' 'git')
+makedepends=('cargo')
 options=('!lto' '!debug' '!strip')
 _commit=${OX_SOURCE_COMMIT:-0000000000000000000000000000000000000000}
 [[ $_commit =~ ^[0-9a-f]{40}$ ]] || return 1
@@ -29,4 +29,5 @@ check() {
 
 package() {
   cp -a "$srcdir/payload/usr" "$pkgdir/"
+  install -Dm644 "$pkgdir/usr/share/licenses/oxa/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

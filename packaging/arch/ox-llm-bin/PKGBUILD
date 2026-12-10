@@ -3,9 +3,9 @@
 pkgname=ox-llm-bin
 pkgver=0.2.1
 pkgrel=1
-pkgdesc='Native oxe engine and oxa coding agent (CI CPU binaries)'
+pkgdesc='Standalone Oxa terminal coding agent (prebuilt)'
 arch=('x86_64' 'aarch64')
-url='https://github.com/oxstack/ox-llm'
+url='https://github.com/oxstack/oxa'
 license=('MIT')
 depends=('glibc' 'gcc-libs' 'bubblewrap')
 provides=("ox-llm=$pkgver")
@@ -16,6 +16,6 @@ sha256sums=("${OX_BINARY_SHA256:-00000000000000000000000000000000000000000000000
 
 package() {
   cp -a "$srcdir/usr" "$pkgdir/"
-  install -Dm644 "$pkgdir/usr/share/licenses/ox-llm/LICENSE" \
+  install -Dm644 "$pkgdir/usr/share/licenses/oxa/LICENSE" \
     "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

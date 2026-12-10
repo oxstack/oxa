@@ -62,6 +62,9 @@ pub struct Endpoint {
     pub base_url: String,
     /// Optional bearer key (literal or from the environment per models.json).
     pub api_key: Option<String>,
+    /// Optional user-declared limits for standard Chat Completions endpoints.
+    pub context_window: Option<u32>,
+    pub max_output_tokens: Option<u32>,
 }
 
 /// Compiled protocol for a config-defined HTTPS provider.
@@ -181,6 +184,8 @@ impl ModelsConfig {
                 name: ENGINE_ENDPOINT.to_string(),
                 base_url: engine_url,
                 api_key: None,
+                context_window: None,
+                max_output_tokens: None,
             });
         }
         let default = match default {
@@ -423,10 +428,27 @@ fn parse_endpoint(
             None => Some(raw.to_string()),
         },
     };
+    let mut limit = |field: &str| {
+        let value = obj.get(field)?;
+        let parsed = value
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0);
+        if parsed.is_none() {
+            diags.push(diag(
+                Level::Warning,
+                source,
+                format!("provider {name:?}: {field} must be a positive integer"),
+            ));
+        }
+        parsed
+    };
     Some(Endpoint {
         name: name.to_string(),
         base_url: base,
         api_key,
+        context_window: limit("contextWindow"),
+        max_output_tokens: limit("maxOutputTokens"),
     })
 }
 

@@ -1,6 +1,6 @@
 # oxa
 
-`oxa` is the terminal coding agent and the front door of the ox suite. It runs cloud models through its own gateway (OpenCode Go, OpenRouter, OpenAI, Anthropic and a ChatGPT plan) and local models through the `oxe` engine, which it starts itself. The model's tools may use the network; see [docs/pages/security.md](docs/pages/security.md). It reads and edits your project with a small set of tools, runs bash with optional `bubblewrap` isolation on Linux, keeps sessions as trees, and compacts its context to fit the window of the model. It has an interactive terminal interface, a print mode, a JSON event stream and an RPC mode, and it can be extended with skills, JavaScript extensions, MCP servers and a `web_search` tool.
+`oxa` is a standalone terminal coding agent for cloud and local models. It connects to OpenAI, Anthropic, OpenRouter, OpenCode Go, a ChatGPT plan, and compatible Chat Completions servers. It can also manage a separate OXE installation for local GGUF models. It reads and edits projects, runs shell commands with optional Linux sandboxing, keeps sessions as trees, and compacts context to fit the model. It runs in interactive, print, JSON, and RPC modes, with support for skills, extensions, and MCP servers.
 
 Oxa is the standalone Rust coding agent in the OX suite. It began as a Rust port of the pi coding agent (MIT). See `LICENSE` and `NOTICE` for the licence and the attribution.
 
@@ -11,12 +11,11 @@ See the [installation guide](docs/pages/install.md). To build from source, run t
 ```console
 $ cargo build --release --locked -p oxa-cli
 $ export PATH="$PWD/target/release:$PATH"
-$ export OXA_ENGINE_URL=http://127.0.0.1:8080
 $ cd ~/project
 $ oxa
 ```
 
-oxa needs a model before the first prompt: a provider key for a cloud model, or `oxa local add <model.gguf> --enable` for a local one. [docs/pages/quickstart.md](docs/pages/quickstart.md) has both. `OXA_ENGINE_URL` names an engine you started yourself (`oxe-server` listens on `http://127.0.0.1:8080`); with no model configured oxa dials nothing and says what to configure, and with a dead address it stops with an error that names it. See [tools and context handling](docs/pages/tools-context.md) for the defaults. For one answer from a script, use print mode:
+Choose a model source in the [quickstart](docs/pages/quickstart.md). You can configure a hosted provider or set `OXA_ENGINE_URL` to a local Chat Completions server such as `http://127.0.0.1:8080/v1`. Oxa can also start an installed OXE server if you add a GGUF with `oxa local add`. For one answer from a script, use print mode.
 
 ```console
 $ oxa -p --tools read,ls "List the files"
@@ -39,7 +38,7 @@ The documentation is in [docs/](docs/README.md):
 | Crate | Layer | What |
 |---|---|---|
 | `oxa-proto` | 0 | shared types and traits (the wire, events, hooks, errors) |
-| `oxa-engine` | 1 | HTTP and SSE client for the engine; request builder |
+| `oxa-engine` | 1 | Model adapters, HTTP and SSE transport, and request serialization |
 | `oxa-session` | 1 | session files (JSON Lines tree), transcript fold, tree operations |
 | `oxa-tools` | 1 | the seven built-in tools and output shaping |
 | `oxa-sandbox` | 1 | `bubblewrap` sandbox for bash |
@@ -61,7 +60,7 @@ The documentation is in [docs/](docs/README.md):
 | `oxa-fake` | test | fake and scripted engines, invariant checks, test isolation |
 | `oxa-parity` | test | behaviour suite run against the built binary |
 
-Twenty product crates and two test crates. The product crates have no async runtime; they use threads and channels. Each crate has a `README.md` with its modules and contracts.
+The core uses the shared engine interface. Provider transport and optional OXE process supervision live in the model adapters.
 
 ## Files that steer the work
 
@@ -79,9 +78,9 @@ $ OXA_REQUIRE_BWRAP=1 cargo test --workspace --no-fail-fast
 
 The tests that need `bwrap` are skipped with a message when it is missing, unless `OXA_REQUIRE_BWRAP=1` makes a missing `bwrap` a failure. CI sets it. The release profile unwinds on panic, so that panics stay contained at their boundaries.
 
-## What the engine sees
+## OXE acceleration
 
-- Every request names its session (`X-Session-Id`). The idle prefill, the park before a subagent and the boot preload (a zero-token prefill of the frozen prefix when a session opens) carry `X-Oxe-Snapshot: keep` when the engine advertises checkpoints, and only then.
+- The OXE adapter names its session (`X-Session-Id`). The idle prefill, the park before a subagent and the boot preload (a zero-token prefill of the frozen prefix when a session opens) carry `X-Oxe-Snapshot: keep` when the engine advertises checkpoints, and only then.
 - A `subagent` child is a separate `oxa` process with its own session id and background priority. It dies with its parent (parent-death signal), and an abort ends its process group.
 
 ## Known limits
