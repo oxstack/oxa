@@ -104,10 +104,10 @@ usage, so reported reasoning tokens can be one greater than the text cap.
 - **Prefill.** While you type, a draft message is prefilled; while a long tool call runs, the
   results before it are prefilled (`oxa.prefill.paste`, `oxa.prefill.tools`; timing only, the
   bytes do not change).
-- **Date and environment.** The environment note (`oxa.envNote`) gives the model the date,
-  time zone, model, context size and permission mode. Oxa refreshes it when the facts change
-  or it leaves the active transcript. Prompts within the same minute reuse the last time note.
-  Oxa appends new notes to your message and preserves the bytes of earlier requests for caching.
+- **Date, environment, and Turn-0 repo profile.** The environment note (`oxa.envNote`) gives the model the date, time zone, model, context size, permission mode, and a compact Turn-0 workspace profile (detected build/test stacks, top-level layout, and for small project repos a compact `Files:` map) so the model can inspect or verify on Turn 1 without exploratory `ls`/`find` turns. Oxa refreshes the note when facts change or leave the active transcript, reuses the last time note within the same minute, and appends new notes to keep earlier wire bytes cacheable.
+- **Wire-live unchanged-read deduplication.** When a `read` or `read_many` requests a file range that is already live in the active conversation and unchanged on disk (`(len, mtime)`), Oxa returns a short pointer to the earlier read instead of resending duplicate file contents. Any edit or compaction invalidates the cache immediately.
+- **Mid-stream speculative reads.** While the model streams a reply, Oxa speculatively executes completed read-only tool calls (`read`, `read_many`, `outline`, `grep`, `find`, `ls`, `lsp`) in the background (when no intercepting tool hook is active), overlapping disk/LSP latency with token generation.
+- **Structured failure shaping.** Failing build and test runs (`bash`, `verify`, and inline `check` on `edit`/`edit_many`/`apply_patch`) are condensed with structured failure headers and first-error jump locations while saving the full output to the session spill file.
 
 ## If no summary can be made
 

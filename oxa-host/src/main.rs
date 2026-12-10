@@ -243,22 +243,28 @@ fn launch(
         );
     }
     let jobs = oxa_core::fresh_jobs();
-    let mut tools = oxa_tools::hosted_tools(
+    let env_pairs = env.pairs();
+    let mut tools = oxa_tools::hosted_tools_for_workspace(
         oxa_tools::ShellConfig {
             command_prefix: Some("set -o pipefail".into()),
             ..Default::default()
         },
         jobs.clone(),
         bash,
+        &cwd,
+        &env_pairs,
     );
     let engine: Arc<dyn oxa_proto::Engine> = Arc::new(engine);
+    let lsp_auto = tools
+        .iter()
+        .any(|t| t.spec().name == "lsp" && t.default_selected());
     let read_tools: Vec<Arc<dyn oxa_proto::Tool>> = tools
         .iter()
         .filter(|t| {
             matches!(
                 t.spec().name.as_str(),
                 "read" | "read_many" | "outline" | "grep" | "find" | "ls"
-            )
+            ) || (lsp_auto && t.spec().name == "lsp")
         })
         .cloned()
         .collect();
@@ -279,11 +285,19 @@ fn launch(
     )));
     let mut selection = ToolSelection::default();
     if config.access == Access::Read {
-        selection.tools = Some(
-            ["read", "read_many", "outline", "grep", "find", "ls", "subagent"]
-                .map(String::from)
-                .to_vec(),
-        );
+        let mut allowed = vec![
+            "read".to_string(),
+            "read_many".to_string(),
+            "outline".to_string(),
+            "grep".to_string(),
+            "find".to_string(),
+            "ls".to_string(),
+            "subagent".to_string(),
+        ];
+        if lsp_auto {
+            allowed.push("lsp".to_string());
+        }
+        selection.tools = Some(allowed);
     } else if !bash {
         selection.exclude.push("bash".into());
     }

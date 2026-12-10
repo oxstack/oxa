@@ -287,13 +287,13 @@ See [sessions.md](sessions.md).
 
 | Option | Meaning |
 |---|---|
-| `--tools`, `-t <list>` | allowlist of tool names or patterns (`*` matches any characters) |
+| `--tools`, `-t <list>` | allowlist of tool names, patterns (`*`), or `+name`/`-name` patches (e.g. `+explore`, `-lsp`) |
 | `--exclude-tools`, `-xt <list>` | denylist of tool names or patterns. Repeated lists and every `--no-<tool>` add to it |
 | `--no-builtin-tools`, `-nbt` | disable the built-in tools by default; extension tools stay |
 | `--no-tools`, `-nt` | disable all tools by default |
 | `--no-mcp` | no MCP servers connect and no MCP tools are offered |
 | `--no-web-search` | disable `web_search` (same as `OXA_WEB_SEARCH=0`) |
-| `--no-<tool>` | disable one tool by name: `--no-read`, `--no-bash`, `--no-edit`, `--no-write`, `--no-grep`, `--no-find`, `--no-ls`, `--no-subagent`; the same as `--exclude-tools <tool>` |
+| `--no-<tool>` | disable one tool by name: `--no-read`, `--no-bash`, `--no-edit`, `--no-write`, `--no-grep`, `--no-find`, `--no-ls`, `--no-lsp`, `--no-subagent`; the same as `--exclude-tools <tool>` |
 
 ### Animation
 

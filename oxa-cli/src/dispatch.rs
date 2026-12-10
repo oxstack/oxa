@@ -744,7 +744,12 @@ impl Built {
         );
         if !self.supervised_child {
             let (selected, _) = oxa_core::resolve_toolset(&tools, &self.selection);
-            oxa_tools::add_workflow_tools(&mut tools, selected.get("bash").is_some());
+            oxa_tools::add_workflow_tools_for_workspace(
+                &mut tools,
+                selected.get("bash").is_some(),
+                &self.cwd,
+                &[],
+            );
             if !self.lead {
                 let read_tools: Vec<Arc<dyn oxa_proto::Tool>> = tools
                     .iter()
