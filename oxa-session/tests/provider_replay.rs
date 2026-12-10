@@ -451,3 +451,42 @@ fn model_change_invalidates_authority_even_when_the_prefix_is_unchanged() {
         "a model/route switch cannot carry old route authority through an identical prefix epoch"
     );
 }
+
+#[test]
+fn resumed_compaction_validates_each_branch_against_its_own_ancestry() {
+    let env = TestEnv::new();
+    let store = FsStore::new(env.root().join("sessions"));
+    let session = store.create(&env.work(), None, None).unwrap();
+    let compact = |id: &str, parent: &str, first_kept: &str| Entry {
+        id: id.into(),
+        parent: Some(parent.into()),
+        ts_ms: 1000,
+        body: EntryBody::Compaction {
+            summary: id.into(),
+            first_kept: first_kept.into(),
+            tokens_before: 1,
+            details: Value::Null,
+            from_hook: false,
+        },
+    };
+    let mut call = assistant();
+    call.tool_calls.push(oxa_proto::ToolCall {
+        id: "c".into(),
+        name: "read".into(),
+        args_raw: "{}".into(),
+    });
+    let entries = [
+        entry("root", None, WireMsg::user("prompt")),
+        entry("call", Some("root"), call),
+        entry("result", Some("call"), WireMsg::tool_result("c", "done")),
+        compact("first", "result", "call"),
+        compact("second", "first", "call"),
+        entry("sibling", Some("root"), WireMsg::user("alternative")),
+        compact("branch", "sibling", "sibling"),
+    ];
+    store.append_many(&session, &entries).unwrap();
+    assert_eq!(store.load(&session).unwrap(), entries);
+    let malformed = compact("bad", "call", "call");
+    assert!(store.append(&session, &malformed).is_err());
+    assert_eq!(store.load(&session).unwrap(), entries);
+}

@@ -282,16 +282,6 @@ impl SessionStore for FsStore {
         if entries.is_empty() {
             return Ok(());
         }
-        if entries
-            .iter()
-            .any(|e| matches!(e.body, EntryBody::Compaction { .. }))
-        {
-            let mut prior = self.load(s)?;
-            for entry in entries {
-                crate::transcript::validate_append(&prior, entry)?;
-                prior.push(entry.clone());
-            }
-        }
         let mut lines = Vec::new();
         for e in entries {
             encode_entry(e, &mut lines);
@@ -311,6 +301,16 @@ impl SessionStore for FsStore {
                 &format!("cannot lock {}", s.path.display()),
                 &io::Error::last_os_error(),
             ));
+        }
+        if entries
+            .iter()
+            .any(|entry| matches!(entry.body, EntryBody::Compaction { .. }))
+        {
+            let (_, mut prior, mut validation) = read_session_from(&s.path, &mut f)?;
+            for entry in entries {
+                validation.next(&prior, entry)?;
+                prior.push(entry.clone());
+            }
         }
         let mut buf = Vec::with_capacity(lines.len() + 1);
         // A torn last line (a crash mid-write) has no newline. Start a new line so the new entry
@@ -352,7 +352,7 @@ impl SessionStore for FsStore {
     fn list(&self, cwd: Option<&Path>) -> Vec<SessionMeta> {
         let mut out = Vec::new();
         for path in session_files(&self.root, cwd) {
-            if let Ok((header, entries)) = read_session(&path) {
+            if let Ok((header, entries, _)) = read_session(&path) {
                 let sref = SessionRef {
                     path: path.clone(),
                     id: header.id.clone(),
@@ -1471,27 +1471,44 @@ fn read_header(path: &Path) -> Result<SessionHeader, OxaError> {
 /// The header and the entries of a session file. A torn last line (no trailing newline) is
 /// dropped; complete lines that do not decode (a crash fragment that a later append
 /// separated with a newline, an unknown entry type) are skipped. The file is never repaired.
-fn read_session(path: &Path) -> Result<(SessionHeader, Vec<Entry>), OxaError> {
-    let bytes = read_file(path)?;
-    let pieces: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-    // The last piece has no newline after it: a torn line, or empty when the file ends in `\n`.
-    let complete = &pieces[..pieces.len() - 1];
-    let first = complete
-        .first()
-        .ok_or_else(|| invalid(format!("{} has no header line", path.display())))?;
-    let header = decode_header(first)?;
+type LoadedSession = (SessionHeader, Vec<Entry>, crate::transcript::CompactionValidation);
+
+fn read_session(path: &Path) -> Result<LoadedSession, OxaError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| open_err(path, &error))?;
+    read_session_from(path, file)
+}
+
+fn read_session_from(path: &Path, input: impl Read) -> Result<LoadedSession, OxaError> {
+    let mut reader = BufReader::new(input);
+    let read_error = |error: io::Error| OxaError::io(&format!("cannot read {}", path.display()), &error);
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line).map_err(read_error)?;
+    if line.pop() != Some(b'\n') {
+        return Err(invalid(format!("{} has no header line", path.display())));
+    }
+    let header = decode_header(&line)?;
     let mut entries = Vec::new();
-    for line in &complete[1..] {
-        match decode_entry(line) {
+    let mut validation = crate::transcript::CompactionValidation::default();
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).map_err(read_error)?;
+        if line.pop() != Some(b'\n') {
+            break;
+        }
+        match decode_entry(&line) {
             Ok(entry) => {
-                crate::transcript::validate_append(&entries, &entry)?;
+                validation.next(&entries, &entry)?;
                 entries.push(entry);
             }
             Err(error) if error.code == REPLAY_INVALID => return Err(error),
             Err(_) => {} // Preserve crash-fragment/unknown-entry recovery.
         }
     }
-    Ok((header, entries))
+    Ok((header, entries, validation))
 }
 
 /// Every session file below `root` (of `cwd`'s directory only, when given), sorted by path.
