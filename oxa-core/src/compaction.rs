@@ -1161,9 +1161,10 @@ fn compact_inner(
         {
             let count = counter(st);
             let eligible = elide_end.saturating_sub(cut).min(tail.len());
+            let has_read = st.active.get("read").is_some();
             oxa_compact::tail_elisions(&tail[..eligible], keep_tokens, &count, |text| {
                 match oxa_tools::save_spill(text.as_bytes(), &st.spill_dir) {
-                    Some(path) => prompt::elided_tool_result_at(text.len(), &path),
+                    Some(path) => prompt::elided_tool_result_at(text.len(), &path, has_read),
                     None => prompt::elided_tool_result(text.len()),
                 }
             })

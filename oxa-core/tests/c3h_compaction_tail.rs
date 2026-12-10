@@ -252,7 +252,7 @@ fn one_long_read_compacts_once() {
         .expect("the call keeps a result");
     assert_eq!(
         tool.content.as_deref(),
-        Some(prompt::elided_tool_result_at(9000, &path).as_str())
+        Some(prompt::elided_tool_result_at(9000, &path, true).as_str())
     );
     assert!(
         wire.iter()
