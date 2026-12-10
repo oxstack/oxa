@@ -1,6 +1,19 @@
 //! Pure Responses event translation; no transport, credentials or continuation store.
 use serde_json::{json, Value};
 
+/// OpenAI can refuse requests inside an HTTP 200 SSE stream. Inspect only
+/// documented error fields and leave all provider-supplied prose private.
+pub fn quota_exhausted(event: &Value) -> bool {
+    let error = match event["type"].as_str() {
+        Some("error") => event.get("error").unwrap_or(event),
+        Some("response.failed") => &event["response"]["error"],
+        _ => return false,
+    };
+    ["code", "type"]
+        .into_iter()
+        .any(|field| error[field].as_str().is_some_and(crate::openai_quota_code))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Usage {
     pub prompt_tokens: u64,

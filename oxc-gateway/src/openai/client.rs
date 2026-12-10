@@ -528,6 +528,7 @@ impl Client {
         // Public text/reasoning streams through the existing field redactor.
         // Tools and replay authority still wait for whole-turn inspection.
         let mut pending_tools = Vec::new();
+        let mut output_started = false;
         loop {
             let bytes = tokio::select! {
                 biased;
@@ -544,11 +545,23 @@ impl Client {
                 };
                 let event: Value = serde_json::from_slice(&data).map_err(|_| Error::Protocol)?;
                 drop(data);
+                if !subscription && !output_started && stream::quota_exhausted(&event) {
+                    return Err(Error::Http {
+                        status: 429,
+                        refusal: Some(Refusal::Api(rate_limits::Refusal::OutOfCredit)),
+                    });
+                }
                 let terminal = matches!(
                     event["type"].as_str(),
                     Some("response.completed" | "response.incomplete" | "response.failed" | "error")
                 );
                 let chunks = translator.event(&event);
+                output_started |= chunks.iter().any(|chunk| {
+                    let delta = &chunk["choices"][0]["delta"];
+                    ["content", "reasoning_content", "refusal", "tool_calls"]
+                        .into_iter()
+                        .any(|field| !delta[field].is_null())
+                });
                 // A normalized error is the translator's rejection signal.
                 // Do not wait for a terminal event/EOF from a peer held open.
                 if chunks.iter().any(|chunk| chunk.get("error").is_some()) {

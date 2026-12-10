@@ -596,6 +596,8 @@ pub struct HttpEngine {
     /// Reuse a discovery catalog for the next named lookup, typically startup model selection.
     catalog: Arc<Mutex<Option<Value>>>,
     managed_model: Option<Arc<EngineInfo>>,
+    #[cfg(feature = "managed-native-wires")]
+    managed_native: Option<crate::ManagedNative>,
     /// Wave D D4: model ids the controller advertised as `remote` in the last info call. Their
     /// requests skip the local X-Oxe-* hints and local-only body fields.
     remote_models: Arc<Mutex<HashSet<String>>>,
@@ -620,6 +622,8 @@ impl HttpEngine {
             use_max_completion_tokens: false,
             catalog: Arc::default(),
             managed_model: None,
+            #[cfg(feature = "managed-native-wires")]
+            managed_native: None,
             remote_models: Arc::new(Mutex::new(HashSet::new())),
             handshake: Arc::default(),
         })
@@ -653,13 +657,16 @@ impl HttpEngine {
             || info.models.as_slice() != [info.model.as_str()]
             || info.limits_for != info.model
         {
-            return Err(OxaError::new(
-                codes::INVALID,
-                "invalid managed Chat Completions model",
-            ));
+            return Err(OxaError::new(codes::INVALID, "invalid managed model"));
         }
         self.managed_model = Some(Arc::new(info));
         Ok(self)
+    }
+
+    #[cfg(feature = "managed-native-wires")]
+    pub fn with_managed_native(mut self, native: crate::ManagedNative) -> Self {
+        self.managed_native = Some(native);
+        self
     }
 
     pub fn with_opts(mut self, opts: StreamOpts, connect_retries: u32) -> HttpEngine {
@@ -793,6 +800,15 @@ impl Engine for HttpEngine {
         };
         let mut body = Vec::new();
         write_body(r, dialect, self.use_max_completion_tokens, &mut body);
+        let path = CHAT_PATH;
+        #[cfg(feature = "managed-native-wires")]
+        let (path, visible) = if let Some(native) = &self.managed_native {
+            let (translated, visible) = native.request(r, &body)?;
+            body = translated;
+            (native.path(), Some(visible))
+        } else {
+            (path, None)
+        };
 
         // One idempotency key for the whole logical request: every attempt sends it (H2).
         let key = if r.hints.idem_key.is_empty() {
@@ -832,9 +848,15 @@ impl Engine for HttpEngine {
             // Set once a stream event reached `on`: an error after it is a cut reply (F3).
             let mut emitted = false;
             let mut failure: Option<OxaError> = None;
+            #[cfg(feature = "managed-native-wires")]
+            let mut native_stream = self.managed_native.as_ref().map(|native| native.stream(r.model));
+            #[cfg(not(feature = "managed-native-wires"))]
+            let terminal = false;
+            #[cfg(feature = "managed-native-wires")]
+            let mut terminal = false;
             let res = post_sse(
                 &self.url,
-                self.url.openai_path(CHAT_PATH),
+                self.url.openai_path(path),
                 &headers,
                 &body,
                 &self.opts,
@@ -843,7 +865,22 @@ impl Engine for HttpEngine {
                     match ev {
                         SseEvent::Data(data) => {
                             began = true;
-                            match asm.chunk(&data) {
+                            #[cfg(not(feature = "managed-native-wires"))]
+                            let mut events = || asm.chunk(&data);
+                            #[cfg(feature = "managed-native-wires")]
+                            let mut events = || {
+                                let Some(stream) = native_stream.as_mut() else {
+                                    return asm.chunk(&data);
+                                };
+                                let (chunks, done) = stream.event(&data)?;
+                                terminal = done;
+                                let mut events = Vec::new();
+                                for chunk in chunks {
+                                    events.extend(asm.chunk_value(&chunk)?);
+                                }
+                                Ok(events)
+                            };
+                            match events() {
                                 Ok(events) => {
                                     for e in events {
                                         emitted = true;
@@ -853,7 +890,7 @@ impl Engine for HttpEngine {
                                 Err(e) => {
                                     // An error after reply data is a cut reply, never replayed
                                     // (the core retries `stream_broken` only before data).
-                                    failure = Some(if emitted {
+                                    failure = Some(if emitted && e.code != codes::BUDGET_EXHAUSTED {
                                         broken(format!("{}{}", oxa_proto::CUT_BY_REFUSAL, e.message))
                                     } else {
                                         e
@@ -870,7 +907,11 @@ impl Engine for HttpEngine {
                         }
                         SseEvent::Done => began = true,
                     }
-                    Flow::Continue
+                    if terminal {
+                        Flow::Stop
+                    } else {
+                        Flow::Continue
+                    }
                 },
             );
 
@@ -881,12 +922,24 @@ impl Engine for HttpEngine {
                     if !(200..300).contains(&end.status) {
                         let text = end.error_body.unwrap_or_default();
                         Err(http_error_with(end.status, text.as_bytes(), end.retry_after))
-                    } else if !end.done {
+                    } else if !end.done && !terminal {
                         Err(broken("the engine closed the stream before [DONE]".to_string()))
                     } else {
                         for e in asm.flush() {
                             on(e);
                         }
+                        #[cfg(feature = "managed-native-wires")]
+                        {
+                            asm.finish(level).and_then(|mut turn| {
+                                if let (Some(native), Some(stream), Some(visible)) =
+                                    (&self.managed_native, native_stream, &visible)
+                                {
+                                    native.remember(visible.clone(), &mut turn, stream.finish()?)?;
+                                }
+                                Ok(turn)
+                            })
+                        }
+                        #[cfg(not(feature = "managed-native-wires"))]
                         asm.finish(level)
                     }
                 }

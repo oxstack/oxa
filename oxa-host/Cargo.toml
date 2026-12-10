@@ -10,7 +10,7 @@ publish.workspace = true
 [dependencies]
 oxa-config.workspace = true
 oxa-core.workspace = true
-oxa-engine.workspace = true
+oxa-engine = { workspace = true, features = ["managed-native-wires"] }
 oxa-perm.workspace = true
 oxa-proto.workspace = true
 oxa-resources.workspace = true

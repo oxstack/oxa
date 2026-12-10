@@ -825,7 +825,7 @@ fn is_provider_quota_exhausted(err: &Value) -> bool {
     })
 }
 
-fn provider_quota_exhausted(detail: &str) -> OxaError {
+pub(crate) fn provider_quota_exhausted(detail: &str) -> OxaError {
     OxaError::new(
         codes::BUDGET_EXHAUSTED,
         format!("the provider refused the request because its API quota is exhausted: {detail}"),

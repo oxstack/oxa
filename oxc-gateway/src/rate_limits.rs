@@ -136,16 +136,7 @@ pub fn classify_openai_refusal(status: u16, body: &[u8], headers: &HeaderMap) ->
 
 fn classify_openai_code(status: u16, code: Option<&str>, headers: &HeaderMap) -> Option<Refusal> {
     match (status, code) {
-        (
-            429,
-            Some(
-                "credit_balance_exhausted"
-                | "organization_spend_limit_exceeded"
-                | "project_spend_limit_exceeded"
-                | "organization_usage_limit_exceeded"
-                | "insufficient_quota",
-            ),
-        ) => Some(Refusal::OutOfCredit),
+        (429, Some(code)) if crate::openai_quota_code(code) => Some(Refusal::OutOfCredit),
         (429, _) => Some(Refusal::RateLimited {
             retry_after: retry_after(headers),
         }),

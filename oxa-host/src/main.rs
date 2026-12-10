@@ -42,7 +42,16 @@ struct Launch {
     #[serde(default)]
     reasoning: bool,
     reasoning_effort: Option<String>,
+    native: Option<NativeRoute>,
     access: Access,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct NativeRoute {
+    wire: String,
+    upstream_model: String,
+    history_key: [u8; 32],
 }
 
 #[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
@@ -145,6 +154,14 @@ fn launch(
         thinking: Some(config.reasoning),
         images: Some(config.images),
     })?;
+    let engine = match config.native {
+        Some(native) => engine.with_managed_native(oxa_engine::ManagedNative::new(
+            &native.wire,
+            native.upstream_model,
+            native.history_key,
+        )?),
+        None => engine,
+    };
     let cwd = std::env::current_dir().map_err(|e| OxaError::io("cannot open the project directory", &e))?;
     let env = Env::from_process();
     // Each managed ID has its own store. The shared state directory continues to
