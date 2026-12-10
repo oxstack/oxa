@@ -437,6 +437,14 @@ impl Session {
         let guard = self.begin_run()?;
         let result = oxa_proto::panic::contain(|| self.run_prompt(text, parts, literal, sink, ui))
             .unwrap_or_else(|error| Err(recover_from_panic(&mut self.st, &error, sink)));
+        // Hosted clients receive notices, while shown transcript entries stay off the RPC wire.
+        if literal {
+            if let Ok(Some(RunEnd::Failed(error))) = &result {
+                if error.code == codes::BUDGET_EXHAUSTED {
+                    notice(sink, Level::Error, error.to_string());
+                }
+            }
+        }
         let mut aborted = matches!(result, Ok(Some(RunEnd::Aborted)));
         // E-INT 1: the run is over; the session-shape actions hooks asked for are applied now,
         // while the session is still claimed, and the turns they triggered run.
