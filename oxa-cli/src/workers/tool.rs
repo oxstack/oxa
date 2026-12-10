@@ -1637,6 +1637,9 @@ fn stop_owner_workers_for(key: &Path) {
 }
 
 impl Hooks for WorkerHooks {
+    fn intercepts_tool_calls(&self) -> bool {
+        false
+    }
     fn fire(&self, p: HookPoint, payload: &Value, ui: &mut dyn Ui) -> HookReply {
         if matches!(p, HookPoint::SessionStart | HookPoint::ModelSelect) {
             self.core.learn();

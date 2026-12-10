@@ -435,6 +435,12 @@ pub trait Hooks: Send + Sync {
     fn allows_goals(&self) -> bool {
         true
     }
+    /// Whether this hook source can intercept or block read-only tool calls at `HookPoint::ToolCall`.
+    /// Conservative default is `true` so extension/custom hooks are never bypassed; built-in
+    /// non-intercepting hook sources override to `false` to keep mid-stream speculative reads active.
+    fn intercepts_tool_calls(&self) -> bool {
+        true
+    }
     /// A stable name for logs and error events.
     fn name(&self) -> &str {
         "hooks"
@@ -518,6 +524,9 @@ pub struct HookError {
 pub struct NoHooks;
 
 impl Hooks for NoHooks {
+    fn intercepts_tool_calls(&self) -> bool {
+        false
+    }
     fn fire(&self, _p: HookPoint, _payload: &Value, _ui: &mut dyn Ui) -> HookReply {
         HookReply::Continue
     }

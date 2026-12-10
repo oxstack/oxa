@@ -12,8 +12,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-const MAX_FILES: usize = 64;
-const MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 const MAX_NAME_LEN: usize = 48;
 
@@ -120,8 +119,8 @@ fn parse_action(args: &Value) -> Result<Action<'_>, String> {
             let paths = match args.get("paths") {
                 None | Some(Value::Null) => None,
                 Some(Value::Array(arr)) => {
-                    if arr.is_empty() || arr.len() > MAX_FILES {
-                        return Err(format!("paths must contain between 1 and {MAX_FILES} entries"));
+                    if arr.is_empty() {
+                        return Err("paths must be a nonempty array".to_string());
                     }
                     let mut out = Vec::with_capacity(arr.len());
                     for item in arr {
@@ -238,9 +237,6 @@ fn git_dirty_files(cwd: &Path) -> Result<Vec<String>, String> {
         }
         if !path.is_empty() && !paths.contains(&path) {
             paths.push(path);
-            if paths.len() >= MAX_FILES {
-                break;
-            }
         }
     }
     paths.sort();

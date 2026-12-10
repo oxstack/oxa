@@ -99,6 +99,9 @@ impl CodemodeHooks {
 }
 
 impl oxa_proto::Hooks for CodemodeHooks {
+    fn intercepts_tool_calls(&self) -> bool {
+        false
+    }
     fn fire(&self, _p: HookPoint, _payload: &Value, _ui: &mut dyn Ui) -> HookReply {
         HookReply::Continue
     }

@@ -17,16 +17,59 @@ fn invalid_edit_item(index: usize) -> String {
 
 /// `edit {path, edits: [{oldText, newText}]}` (and pi's single-edit legacy arguments): exact replacements through `crate::apply_edits`,
 /// falling back to the indentation-tolerant match when the exact one cannot place an edit. BOM and line endings of the file are preserved; lines the edit does not touch keep their endings. Errors use pi's texts (not found, not unique, overlap, no change). `ToolOutput::ui` = `{"diff": <unified diff>, "firstChangedLine": n}`; the text for the model is pi's success line.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct EditTool {
     spec: ToolSpec,
+    verifier: Option<Arc<dyn Tool>>,
+}
+
+impl std::fmt::Debug for EditTool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EditTool")
+            .field("spec", &self.spec)
+            .field("has_verifier", &self.verifier.is_some())
+            .finish()
+    }
 }
 
 impl EditTool {
     pub fn new() -> EditTool {
         EditTool {
             spec: crate::spec_of(&descriptions::EDIT_FLAT),
+            verifier: None,
         }
+    }
+
+    pub fn with_verifier(verifier: Option<Arc<dyn Tool>>) -> EditTool {
+        let mut spec = crate::spec_of(&descriptions::EDIT_FLAT);
+        if verifier.is_some() {
+            let mut schema: Value = serde_json::from_str(&spec.schema_json).expect("built-in tool schema");
+            schema["properties"]["check"] = json!({
+                "type": "string",
+                "description": "Shell command or shorthand (\"fast\", \"targeted\", \"auto\") to verify right after saving."
+            });
+            spec.schema_json = schema.to_string();
+            spec.description.push_str(
+                " Pass check (e.g. \"targeted\" or a command) to edit and verify in one call; a failed check leaves saved edits in place.",
+            );
+        }
+        EditTool { spec, verifier }
+    }
+
+    fn check(&self, args: &Value, cx: &ToolCtx, path: &str) -> Result<Option<(&dyn Tool, Value)>, String> {
+        let Some(check) = args.get("check") else {
+            return Ok(None);
+        };
+        let raw = check
+            .as_str()
+            .filter(|text| !text.trim().is_empty())
+            .ok_or("check must be a nonempty shell command")?;
+        let verifier = self
+            .verifier
+            .as_deref()
+            .ok_or("the shell tool must be available to run check")?;
+        let command = crate::verify::expand_inline_check(cx.cwd, raw, &[path.to_string()])?;
+        Ok(Some((verifier, json!({"command": command}))))
     }
 }
 
@@ -208,17 +251,37 @@ impl Tool for EditTool {
     fn spec(&self) -> &ToolSpec {
         &self.spec
     }
-    /// `[Access::Write(path)]`.
+    /// `[Access::Write(path)]` plus the optional verification command's accesses.
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
         let (path, _) = parse_args(args)?;
-        Ok(vec![Access::Write(crate::resolve_tool_path(cx, &path))])
-    }
-    fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
-        let prepared = parse_args(args).and_then(|(path, edits)| PreparedEdit::open(path, edits, cx));
-        match prepared.and_then(PreparedEdit::apply) {
-            Ok(result) => result,
-            Err(error) => ToolOutput::error(error),
+        let mut accesses = vec![Access::Write(crate::resolve_tool_path(cx, &path))];
+        if let Some((verifier, check)) = self.check(args, cx, &path)? {
+            accesses.extend(verifier.access(&check, cx)?);
         }
+        Ok(accesses)
+    }
+    fn run(&self, args: &Value, cx: &ToolCtx, live: &mut dyn FnMut(&str)) -> ToolOutput {
+        let (path, edits) = match parse_args(args) {
+            Ok(parsed) => parsed,
+            Err(error) => return ToolOutput::error(error),
+        };
+        let check = match self.check(args, cx, &path) {
+            Ok(check) => check,
+            Err(error) => return ToolOutput::error(error),
+        };
+        let prepared = match PreparedEdit::open(path, edits, cx) {
+            Ok(prepared) => prepared,
+            Err(error) => return ToolOutput::error(error),
+        };
+        let mut result = match prepared.apply() {
+            Ok(result) => result,
+            Err(error) => return ToolOutput::error(error),
+        };
+        if let Some((verifier, check)) = check {
+            let outcome = verifier.run(&check, cx, live);
+            crate::bash::apply_verification(&mut result, &check, outcome, "The edit was saved.");
+        }
+        result
     }
 }
 
@@ -506,5 +569,85 @@ mod save_tests {
         assert!(!must_keep_inode(&meta, meta.uid(), meta.gid()));
         assert!(must_keep_inode(&meta, meta.uid().wrapping_add(1), meta.gid()));
         assert!(must_keep_inode(&meta, meta.uid(), meta.gid().wrapping_add(1)));
+    }
+
+    #[test]
+    fn edit_with_verifier_saves_and_runs_inline_check() {
+        struct StubVerifier;
+        impl Tool for StubVerifier {
+            fn spec(&self) -> &ToolSpec {
+                static SPEC: std::sync::OnceLock<ToolSpec> = std::sync::OnceLock::new();
+                SPEC.get_or_init(|| crate::spec_of(&descriptions::BASH))
+            }
+            fn access(&self, _args: &Value, _cx: &ToolCtx) -> Result<Vec<Access>, String> {
+                Ok(vec![Access::Exec {
+                    command: String::new(),
+                    net: false,
+                }])
+            }
+            fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
+                let content = std::fs::read_to_string(cx.cwd.join("val.txt")).unwrap();
+                assert_eq!(content, "after\n");
+                let cmd = args["command"].as_str().unwrap();
+                ToolOutput {
+                    text: format!("check_ok: {cmd}"),
+                    is_error: false,
+                    ui: json!({"exit": 0, "command": cmd}),
+                    images: Vec::new(),
+                }
+            }
+        }
+        struct DummySandbox;
+        impl oxa_proto::Sandbox for DummySandbox {
+            fn check(&self) -> Result<(), oxa_proto::OxaError> {
+                Ok(())
+            }
+            fn bwrap_args(&self, _: &oxa_proto::ExecSpec) -> Vec<String> {
+                Vec::new()
+            }
+            fn run(
+                &self,
+                _: &oxa_proto::ExecSpec,
+                _: &oxa_proto::CancelToken,
+                _: &mut dyn FnMut(&[u8]),
+            ) -> oxa_proto::ExecResult {
+                oxa_proto::ExecResult::default()
+            }
+        }
+
+        let env = oxa_fake::TestEnv::new();
+        let path = env.write("work/val.txt", "before\n");
+        let tool = EditTool::with_verifier(Some(Arc::new(StubVerifier)));
+        let schema: Value = serde_json::from_str(&tool.spec().schema_json).unwrap();
+        assert!(schema["properties"].get("check").is_some());
+        let cancel = oxa_proto::CancelToken::new();
+        let cwd = env.work();
+        let spill = env.tmp();
+        let sandbox = DummySandbox;
+        let cx = ToolCtx {
+            checked: &[],
+            cwd: &cwd,
+            mode: oxa_proto::Mode::Workspace,
+            sandbox: &sandbox,
+            cancel: &cancel,
+            tune: oxa_proto::ToolTune::default(),
+            hidden: None,
+            env: &[],
+            spill_dir: &spill,
+        };
+        let out = tool.run(
+            &json!({
+                "path": "val.txt",
+                "oldText": "before",
+                "newText": "after",
+                "check": "cargo test"
+            }),
+            &cx,
+            &mut |_| {},
+        );
+        assert!(!out.is_error, "{}", out.text);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "after\n");
+        assert!(out.text.contains("check_ok: cargo test"), "{}", out.text);
+        assert_eq!(out.ui["check"]["exit"], 0);
     }
 }

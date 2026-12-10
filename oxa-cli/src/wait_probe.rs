@@ -346,6 +346,9 @@ fn parse_github_remote(url: &str) -> Option<String> {
 }
 
 impl Hooks for ProbeHooks {
+    fn intercepts_tool_calls(&self) -> bool {
+        false
+    }
     fn name(&self) -> &str {
         "builtin:wait-probes"
     }

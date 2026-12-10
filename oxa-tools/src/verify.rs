@@ -11,7 +11,6 @@ use std::process::Command;
 use std::sync::Arc;
 
 const MAX_MANIFEST_BYTES: u64 = 32 * 1024;
-const MAX_PATHS: usize = 32;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -72,8 +71,8 @@ impl VerifyTool {
         let explicit: Option<Vec<String>> = match args.get("paths") {
             None | Some(Value::Null) => None,
             Some(Value::Array(arr)) => {
-                if arr.is_empty() || arr.len() > MAX_PATHS {
-                    return Err(format!("paths must contain between 1 and {MAX_PATHS} entries"));
+                if arr.is_empty() {
+                    return Err("paths must be a nonempty array".to_string());
                 }
                 let mut out = Vec::with_capacity(arr.len());
                 for item in arr {
@@ -176,9 +175,6 @@ fn git_dirty_files(cwd: &Path) -> Vec<String> {
         }
         if !path.is_empty() && !paths.contains(&path) {
             paths.push(path);
-            if paths.len() >= MAX_PATHS {
-                break;
-            }
         }
     }
     paths.sort();
@@ -292,17 +288,68 @@ fn resolve_cargo(
     };
     let ws = if is_workspace { " --workspace" } else { "" };
     let filter_arg = filter.map(|f| format!(" {}", shell_quote(f))).unwrap_or_default();
+    let test_target_flags = targeted_rust_integration_tests(cwd, paths, &crates);
     match scope {
         Scope::Fast => match targeted_flags {
             Some(flags) => format!("cargo check {flags} --all-targets"),
             None => format!("cargo check{ws} --all-targets"),
         },
-        Scope::Targeted => match targeted_flags {
-            Some(flags) => format!("cargo test {flags}{filter_arg}"),
-            None => format!("cargo test{ws}{filter_arg}"),
+        Scope::Targeted => match (targeted_flags, test_target_flags) {
+            (Some(flags), Some(tests)) => format!("cargo test {flags} {tests}{filter_arg}"),
+            (Some(flags), None) => format!("cargo test {flags}{filter_arg}"),
+            (None, Some(tests)) => format!("cargo test {tests}{filter_arg}"),
+            (None, None) => format!("cargo test{ws}{filter_arg}"),
         },
         Scope::Full => format!("cargo fmt --all -- --check && cargo test{ws}{filter_arg}"),
     }
+}
+
+/// If every specified path in a single Cargo package is a direct integration test file
+/// (`<pkg>/tests/<stem>.rs`, 1..=4 targets), return `--test <stem1> ...` so `cargo test`
+/// skips compiling unrelated integration test binaries and doc-tests.
+fn targeted_rust_integration_tests(cwd: &Path, paths: &[String], crates: &[String]) -> Option<String> {
+    if paths.is_empty() || paths.len() > 4 || crates.len() > 1 {
+        return None;
+    }
+    let mut stems = Vec::new();
+    for rel in paths {
+        let p = Path::new(rel);
+        if p.extension().and_then(|e| e.to_str()) != Some("rs") {
+            return None;
+        }
+        let parent = p.parent()?;
+        if parent.file_name().and_then(|n| n.to_str()) != Some("tests") {
+            return None;
+        }
+        // Only direct children of `<crate_dir>/tests/` (where `<crate_dir>/Cargo.toml` exists),
+        // not helper modules nested in `tests/common/mod.rs`.
+        let crate_dir = match parent.parent() {
+            Some(d) if !d.as_os_str().is_empty() => cwd.join(d),
+            _ => cwd.to_path_buf(),
+        };
+        if !crate_dir.join("Cargo.toml").is_file() {
+            return None;
+        }
+        let stem = p.file_stem().and_then(|s| s.to_str())?;
+        if stem.is_empty() || stem == "mod" || stem == "common" {
+            return None;
+        }
+        let s = stem.to_string();
+        if !stems.contains(&s) {
+            stems.push(s);
+        }
+    }
+    stems.sort();
+    if stems.is_empty() {
+        return None;
+    }
+    Some(
+        stems
+            .iter()
+            .map(|s| format!("--test {}", shell_quote(s)))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 fn owning_cargo_package(cwd: &Path, rel: &Path) -> Option<String> {
@@ -785,6 +832,35 @@ mod tests {
             )
             .as_deref(),
             Some("go test ./pkg/api -run TestHandler")
+        );
+
+        // Rust integration test targeting (`--test <stem>`) avoids compiling unrelated test binaries
+        let env4 = oxa_fake::TestEnv::new();
+        let cwd4 = env4.work();
+        fs::write(cwd4.join("Cargo.toml"), "[workspace]\nmembers = [\"core-a\"]\n").unwrap();
+        fs::create_dir_all(cwd4.join("core-a/tests")).unwrap();
+        fs::write(cwd4.join("core-a/Cargo.toml"), "[package]\nname = \"core-a\"\n").unwrap();
+        fs::write(cwd4.join("core-a/tests/smoke.rs"), "#[test] fn t() {}\n").unwrap();
+        assert_eq!(
+            resolve_verify_command_filtered(
+                &cwd4,
+                Scope::Targeted,
+                &["core-a/tests/smoke.rs".into()],
+                Some("t")
+            )
+            .as_deref(),
+            Some("cargo test -p core-a --test smoke t")
+        );
+        // Mixing src + tests falls back to full crate test run
+        assert_eq!(
+            resolve_verify_command_filtered(
+                &cwd4,
+                Scope::Targeted,
+                &["core-a/src/lib.rs".into(), "core-a/tests/smoke.rs".into()],
+                None
+            )
+            .as_deref(),
+            Some("cargo test -p core-a")
         );
     }
 }

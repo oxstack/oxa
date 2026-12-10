@@ -70,6 +70,9 @@ pub(crate) fn schema() -> Result<oxa_core::output_schema::OutputSchema, OxaError
 /// for this preset, including on /reload. User shell escapes are also refused.
 pub(crate) struct LeadHooks;
 impl Hooks for LeadHooks {
+    fn intercepts_tool_calls(&self) -> bool {
+        false
+    }
     fn owns_resources(&self) -> bool {
         true
     }

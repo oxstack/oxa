@@ -18,13 +18,13 @@ pub fn file_lists(branch: &[&Entry]) -> (Vec<String>, Vec<String>) {
             EntryBody::Msg { wire, .. } if wire.role == Role::Assistant => {
                 for call in &wire.tool_calls {
                     match call.name.as_str() {
-                        "read" | "outline" => {
+                        "read" => {
                             if let Some(path) = path_arg(&call.args_raw) {
                                 read.insert(path);
                             }
                         }
-                        "read_many" => {
-                            for path in read_many_paths(&call.args_raw) {
+                        "read_many" | "outline" => {
+                            for path in paths_arg(&call.args_raw) {
                                 read.insert(path);
                             }
                         }
@@ -77,36 +77,39 @@ fn path_arg(args_raw: &str) -> Option<String> {
     (!path.is_empty()).then(|| path.to_owned())
 }
 
-fn read_many_paths(args_raw: &str) -> Vec<String> {
+fn paths_arg(args_raw: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<Value>(args_raw) else {
         return Vec::new();
     };
-    v.get("paths")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(Value::as_str)
-                .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+    let mut out = Vec::new();
+    if let Some(arr) = v.get("paths").and_then(Value::as_array) {
+        for s in arr.iter().filter_map(Value::as_str).filter(|s| !s.is_empty()) {
+            out.push(s.to_owned());
+        }
+    }
+    if let Some(s) = v.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        out.push(s.to_owned());
+    }
+    out
 }
 
 fn edit_many_paths(args_raw: &str) -> Vec<String> {
     let Ok(v) = serde_json::from_str::<Value>(args_raw) else {
         return Vec::new();
     };
-    v.get("edits")
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
+    let mut out = Vec::new();
+    for key in ["files", "edits"] {
+        if let Some(arr) = v.get(key).and_then(Value::as_array) {
+            for s in arr
+                .iter()
                 .filter_map(|item| item.get("path").and_then(Value::as_str))
                 .filter(|s| !s.is_empty())
-                .map(ToOwned::to_owned)
-                .collect()
-        })
-        .unwrap_or_default()
+            {
+                out.push(s.to_owned());
+            }
+        }
+    }
+    out
 }
 
 fn apply_patch_paths(args_raw: &str) -> Vec<String> {
@@ -181,10 +184,10 @@ mod tests {
             "e1",
             vec![
                 ("read_many", json!({"paths": ["src/a.rs", "src/b.rs"]})),
-                ("outline", json!({"path": "src/c.rs"})),
+                ("outline", json!({"paths": ["src/c.rs"]})),
                 (
                     "edit_many",
-                    json!({"edits": [{"path": "src/b.rs", "oldText": "x", "newText": "y"}]}),
+                    json!({"files": [{"path": "src/b.rs", "edits": [{"oldText": "x", "newText": "y"}]}]}),
                 ),
                 (
                     "apply_patch",

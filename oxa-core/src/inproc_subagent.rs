@@ -20,10 +20,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-const MAX_TASKS: usize = 8;
 const MAX_REMOTE_CONCURRENCY: usize = 4;
-const DEFAULT_MAX_TURNS: u64 = 10;
-const MAX_TURNS_CAP: u64 = 20;
 const RESULT_CAP_BYTES: usize = 6144;
 
 /// Configuration for an in-process read-only subagent tool.
@@ -47,34 +44,66 @@ pub struct InprocSubagentTool {
     spec: ToolSpec,
     cfg: InprocSubagentConfig,
     counter: AtomicUsize,
+    detected_remote: std::sync::OnceLock<bool>,
 }
 
 impl InprocSubagentTool {
     pub fn new(cfg: InprocSubagentConfig) -> Self {
+        Self::with_name_and_source("subagent", Source::Builtin, cfg)
+    }
+
+    /// Opt-in variant (`--tools +explore` / `defaultTools: ["+explore"]`) for standalone `oxa`,
+    /// adding zero bytes to the default frozen prefix while providing zero-boot parallel read-only
+    /// research sharing the parent's warm engine connection and cache affinity.
+    pub fn new_opt_in(name: &str, cfg: InprocSubagentConfig) -> Self {
+        Self::with_name_and_source(name, Source::Extension(format!("builtin:{name}")), cfg)
+    }
+
+    fn with_name_and_source(name: &str, source: Source, cfg: InprocSubagentConfig) -> Self {
         let spec = ToolSpec {
-            name: "subagent".to_string(),
+            name: name.to_string(),
             description: "Run one or more read-only codebase research tasks in parallel in-process (reusing the warm model connection). Cite exact paths and line ranges in findings.".to_string(),
-            schema_json: r#"{"type":"object","properties":{"task":{"type":"string"},"tasks":{"type":"array","items":{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false},"minItems":1,"maxItems":8},"max_turns":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":false}"#.to_string(),
+            schema_json: r#"{"type":"object","properties":{"task":{"type":"string"},"tasks":{"type":"array","items":{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false},"minItems":1},"max_turns":{"type":"integer","minimum":1}},"additionalProperties":false}"#.to_string(),
             class: ToolClass::Read,
             exposure: Exposure::Direct,
-            source: Source::Builtin,
+            source,
         };
         Self {
             spec,
             cfg,
             counter: AtomicUsize::new(0),
+            detected_remote: std::sync::OnceLock::new(),
         }
     }
 
-    fn parse_tasks(args: &Value) -> Result<(Vec<String>, u64), String> {
-        let max_turns = args
-            .get("max_turns")
-            .and_then(Value::as_u64)
-            .unwrap_or(DEFAULT_MAX_TURNS)
-            .clamp(1, MAX_TURNS_CAP);
+    fn is_remote(&self) -> bool {
+        if self.cfg.remote {
+            return true;
+        }
+        *self.detected_remote.get_or_init(|| {
+            let target = (!self.cfg.model.is_empty()).then_some(self.cfg.model.as_str());
+            self.cfg
+                .engine
+                .info(target)
+                .map(|i| i.caps.remote)
+                .unwrap_or(false)
+        })
+    }
+
+    fn parse_tasks(args: &Value) -> Result<(Vec<String>, Option<u64>), String> {
+        let max_turns = match args.get("max_turns") {
+            None | Some(Value::Null) => None,
+            Some(v) => {
+                let n = v
+                    .as_u64()
+                    .filter(|&n| n >= 1)
+                    .ok_or_else(|| "max_turns must be a positive integer".to_string())?;
+                Some(n)
+            }
+        };
         if let Some(arr) = args.get("tasks").and_then(Value::as_array) {
-            if arr.is_empty() || arr.len() > MAX_TASKS {
-                return Err(format!("tasks must contain between 1 and {MAX_TASKS} entries"));
+            if arr.is_empty() {
+                return Err("tasks must contain at least 1 entry".to_string());
             }
             let mut out = Vec::with_capacity(arr.len());
             for item in arr {
@@ -99,7 +128,7 @@ impl InprocSubagentTool {
         Err("subagent requires task (string) or tasks (nonempty array)".to_string())
     }
 
-    fn run_one(&self, task: &str, max_turns: u64, cx: &ToolCtx) -> Result<String, String> {
+    fn run_one(&self, task: &str, max_turns: Option<u64>, cx: &ToolCtx) -> Result<String, String> {
         if cx.cancel.is_cancelled() {
             return Err("Cancelled.".to_string());
         }
@@ -111,10 +140,12 @@ impl InprocSubagentTool {
         };
 
         let mut merged = self.cfg.settings.merged().clone();
-        if let Some(obj) = merged.as_object_mut() {
-            let oxa = obj.entry("oxa").or_insert_with(|| json!({}));
-            if let Some(oxa_obj) = oxa.as_object_mut() {
-                oxa_obj.insert("maxTurns".to_string(), json!(max_turns));
+        if let Some(limit) = max_turns {
+            if let Some(obj) = merged.as_object_mut() {
+                let oxa = obj.entry("oxa").or_insert_with(|| json!({}));
+                if let Some(oxa_obj) = oxa.as_object_mut() {
+                    oxa_obj.insert("maxTurns".to_string(), json!(limit));
+                }
             }
         }
         let child_settings = Settings::from_values(merged, json!({}));
@@ -139,7 +170,7 @@ impl InprocSubagentTool {
                 cwd: self.cfg.cwd.clone(),
                 selection,
                 resources: self.cfg.resources.clone(),
-                model: Some(self.cfg.model.clone()),
+                model: (!self.cfg.model.is_empty()).then(|| self.cfg.model.clone()),
                 thinking: self.cfg.thinking,
                 mode: Some(Mode::Plan),
                 session_id: Some(child_id),
@@ -205,7 +236,7 @@ impl Tool for InprocSubagentTool {
     }
 
     fn default_selected(&self) -> bool {
-        true
+        self.spec.source == Source::Builtin
     }
 
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
@@ -225,7 +256,7 @@ impl Tool for InprocSubagentTool {
             };
         }
 
-        let concurrency = if self.cfg.remote {
+        let concurrency = if self.is_remote() {
             tasks.len().min(MAX_REMOTE_CONCURRENCY)
         } else {
             1

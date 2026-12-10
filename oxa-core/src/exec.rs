@@ -155,7 +155,7 @@ pub fn request(
         .unwrap_or_else(|e| e.into_inner())
         .take();
     let mut speculative =
-        (opts.kind == TurnKind::Chat && opts.events && st.hooks.is_empty() && st.host_rx.is_none())
+        (opts.kind == TurnKind::Chat && opts.events && !st.hooks.iter().any(|h| h.intercepts_tool_calls()))
             .then(SpeculativePool::default);
     let progress = crate::progress::observer(st);
     if let Some(progress) = &progress {
@@ -170,7 +170,8 @@ pub fn request(
     }
     let mut prefilled = 0;
     let mut generated = false;
-    let started = progress.as_ref().map(|_| Instant::now());
+    let request_started = Instant::now();
+    let started = progress.as_ref().map(|_| request_started);
     let mut first_output = None;
     let mut first_text = None;
     let mut on = |ev: StreamEvent| {
@@ -236,6 +237,9 @@ pub fn request(
     };
     if scoped {
         st.shared.settle_literal_output(max_tokens, turn.usage.completion);
+    }
+    if opts.kind == TurnKind::Chat && st.info.caps.remote {
+        crate::think::observe_cloud_turn(st, thinking_level, request_started.elapsed(), &turn);
     }
     crate::Handle {
         shared: st.shared.clone(),
@@ -1855,7 +1859,7 @@ impl SpeculativePool {
         {
             return;
         }
-        const SPECULATIVE_TOOLS: [&str; 6] = ["read", "read_many", "outline", "grep", "find", "ls"];
+        const SPECULATIVE_TOOLS: [&str; 7] = ["read", "read_many", "outline", "grep", "find", "ls", "lsp"];
         if !SPECULATIVE_TOOLS.contains(&call.name.as_str()) {
             self.seen_mutating = true;
             return;
@@ -1975,6 +1979,20 @@ fn run_reads_with_speculative(
                 (out, started.elapsed())
             });
             live_handles.push((k, handle));
+        }
+        if st.host_rx.is_some() {
+            let mut pause = Duration::from_micros(200);
+            while live_handles.iter().any(|(_, h)| !h.is_finished())
+                || pre.iter().any(|h| h.as_ref().is_some_and(|h| !h.is_finished()))
+            {
+                let served = serve_level(st, Serve::Run, sink, ui);
+                pause = if served {
+                    Duration::from_micros(200)
+                } else {
+                    (pause * 2).min(Duration::from_millis(5))
+                };
+                std::thread::sleep(pause);
+            }
         }
         for (k, handle) in pre.into_iter().enumerate() {
             if let Some(handle) = handle {
@@ -2624,5 +2642,99 @@ mod speculative_reads_tests {
             })
             .collect();
         assert_eq!(tool_texts, vec!["contents of a.txt", "contents of b.txt"]);
+    }
+
+    #[test]
+    fn non_intercepting_hooks_allow_speculative_reads_while_intercepting_hooks_disable_them() {
+        struct InterceptingHook;
+        impl oxa_proto::Hooks for InterceptingHook {
+            fn fire(
+                &self,
+                _p: oxa_proto::HookPoint,
+                _payload: &Value,
+                _ui: &mut dyn Ui,
+            ) -> oxa_proto::HookReply {
+                oxa_proto::HookReply::Continue
+            }
+            fn tools(&self) -> Vec<Arc<dyn Tool>> {
+                Vec::new()
+            }
+            fn commands(&self) -> Vec<oxa_proto::CommandSpec> {
+                Vec::new()
+            }
+            fn run_command(
+                &self,
+                _name: &str,
+                _args: &str,
+                _ui: &mut dyn Ui,
+            ) -> Result<(), oxa_proto::OxaError> {
+                Ok(())
+            }
+            fn prompt_sections(&self) -> Vec<(String, String)> {
+                Vec::new()
+            }
+        }
+
+        let run_case = |hooks: Vec<Arc<dyn oxa_proto::Hooks>>| -> usize {
+            let env = oxa_fake::TestEnv::new();
+            let runs = Arc::new(AtomicUsize::new(0));
+            let seen_mid = Arc::new(AtomicUsize::new(0));
+            let engine = Arc::new(SlowTwoToolEngine {
+                turn_count: AtomicUsize::new(0),
+                tool_runs: runs.clone(),
+                tool_runs_seen_mid_stream: seen_mid.clone(),
+            });
+            let read_tool: Arc<dyn Tool> = Arc::new(CountingReadTool {
+                spec: ToolSpec {
+                    name: "read".into(),
+                    description: "read".into(),
+                    schema_json: "{}".into(),
+                    class: ToolClass::Read,
+                    exposure: oxa_proto::Exposure::Direct,
+                    source: oxa_proto::Source::Builtin,
+                },
+                runs,
+            });
+            let dirs = oxa_config::Dirs::under(env.root());
+            let mut session = crate::Session::open(
+                crate::Deps {
+                    engine,
+                    store: Arc::new(oxa_session::MemStore::new()),
+                    tools: vec![read_tool],
+                    hooks,
+                    policy: Box::new(AllowAllPolicy),
+                    sandbox: Arc::new(NullSandbox),
+                    settings: oxa_config::Settings::default(),
+                    dirs,
+                    cwd: env.work(),
+                    selection: crate::ToolSelection::default(),
+                    resources: oxa_resources::Resources::default(),
+                    model: Some("test-model".into()),
+                    thinking: Some(oxa_proto::ThinkingLevel::Off),
+                    mode: Some(oxa_proto::Mode::Workspace),
+                    session_id: None,
+                    jobs: crate::fresh_jobs(),
+                },
+                crate::Open::New,
+            )
+            .unwrap();
+            let mut sink = VecSink::default();
+            let mut ui = oxa_proto::HeadlessUi::default();
+            session
+                .prompt("read both files".into(), Vec::new(), &mut sink, &mut ui)
+                .unwrap();
+            seen_mid.load(AtomicOrdering::SeqCst)
+        };
+
+        assert_eq!(
+            run_case(vec![Arc::new(oxa_proto::NoHooks)]),
+            1,
+            "non-intercepting built-in hooks must keep mid-stream speculative reads enabled"
+        );
+        assert_eq!(
+            run_case(vec![Arc::new(InterceptingHook)]),
+            0,
+            "intercepting extension hooks must disable mid-stream speculative reads"
+        );
     }
 }

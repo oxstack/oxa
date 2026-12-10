@@ -664,18 +664,169 @@ pub(crate) fn request_thinking(st: &SessionState, kind: TurnKind) -> bool {
     request_thinking_plan(st, kind).0
 }
 
+/// Runtime-calibrated profile of the active remote model, learned directly from observed
+/// turn telemetry (latency, reasoning-vs-visible output, and prompt-cache behavior) rather
+/// than hardcoded model-name allowlists. Resets automatically whenever `st.model` changes.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CloudProfile {
+    /// Deterministic FNV-1a hash of the model ID these observations belong to.
+    pub model_hash: u64,
+    /// Learned that this model spends heavy reasoning time/tokens on tool-calling turns.
+    /// Ordinary `Reason::Failure` tool follow-ups stay at `Low` effort instead of escalating,
+    /// while stuck states (`Repeat`/`Fruitless`) and user prompts still use full session effort.
+    pub heavy_reasoner: bool,
+    /// Learned that changing `thinking_level` mid-conversation invalidates this model/provider's
+    /// prompt cache. Keep `thinking_level` constant across turns once observed.
+    pub effort_pins_cache: bool,
+    /// Snapshot of the previous chat turn on this model (for effort-change cache-miss detection).
+    pub last_level: Option<oxa_proto::ThinkingLevel>,
+    pub last_prompt_tokens: u32,
+    pub last_cached_tokens: u32,
+    pub last_prefix_sha: [u8; 32],
+    pub last_wire_len: usize,
+}
+
+fn hash_model(model: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in model.as_bytes() {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    if h == 0 {
+        1
+    } else {
+        h
+    }
+}
+
+impl CloudProfile {
+    /// Whether these observations belong to `model`.
+    pub fn matches_model(&self, model: &str) -> bool {
+        self.model_hash != 0 && self.model_hash == hash_model(model)
+    }
+
+    /// Ensure observations belong to `model`, resetting on a `/model` switch.
+    fn for_model(&mut self, model: &str) {
+        let h = hash_model(model);
+        if self.model_hash != h {
+            *self = Self {
+                model_hash: h,
+                ..Self::default()
+            };
+        }
+    }
+
+    /// Observe a completed remote chat turn and update self-calibrating heuristics.
+    pub fn observe_turn(
+        &mut self,
+        model: &str,
+        sent_level: Option<oxa_proto::ThinkingLevel>,
+        prefix_sha: [u8; 32],
+        wire_len: usize,
+        elapsed: std::time::Duration,
+        turn: &oxa_proto::AssistantTurn,
+    ) {
+        self.for_model(model);
+
+        // 1. Self-calibrating heavy-reasoner detection (model-agnostic).
+        // Inspect only tool-calling turns so long final answers never trigger it.
+        // Subtract visible text + tool-call args conservatively (~3 bytes/token) so a fast
+        // model emitting a large `write` or `apply_patch` payload is never misclassified.
+        if !turn.msg.tool_calls.is_empty() {
+            let visible_bytes = turn.msg.content.as_deref().map_or(0, str::len)
+                + turn
+                    .msg
+                    .tool_calls
+                    .iter()
+                    .map(|c| c.name.len() + c.args_raw.len())
+                    .sum::<usize>();
+            let visible_tokens_est = (visible_bytes / 3) as u32;
+            let hidden_reasoning_est = if turn.usage.unreported {
+                0
+            } else {
+                turn.usage.completion.saturating_sub(visible_tokens_est)
+            };
+            let explicit_reasoning_est = turn.msg.reasoning.as_deref().map_or(0, |r| (r.len() / 4) as u32);
+            let reasoning_tokens_est = hidden_reasoning_est.max(explicit_reasoning_est);
+            if (reasoning_tokens_est >= 800 && elapsed >= std::time::Duration::from_secs(8))
+                || (reasoning_tokens_est >= 400 && elapsed >= std::time::Duration::from_secs(20))
+            {
+                self.heavy_reasoner = true;
+            }
+        }
+
+        // 2. Self-calibrating effort-cache sensitivity detection (model-agnostic).
+        // If we changed `thinking_level` on a monotonically growing conversation with an
+        // unchanged frozen prefix and the provider's prompt cache invalidated, latch
+        // `effort_pins_cache` so the rest of the session keeps effort constant.
+        if !self.effort_pins_cache
+            && !turn.usage.unreported
+            && !turn.usage.cached_missing
+            && self.last_prefix_sha == prefix_sha
+            && wire_len > self.last_wire_len
+            && self.last_prompt_tokens >= 2_000
+            && sent_level.is_some()
+            && self.last_level.is_some()
+            && sent_level != self.last_level
+        {
+            let rewrote_cache = turn
+                .usage
+                .cache_write
+                .is_some_and(|w| w >= self.last_prompt_tokens / 2)
+                && turn.usage.cached < self.last_prompt_tokens / 4;
+            let cache_collapsed =
+                self.last_cached_tokens >= 1_000 && turn.usage.cached < self.last_cached_tokens / 2;
+            if rewrote_cache || cache_collapsed {
+                self.effort_pins_cache = true;
+            }
+        }
+
+        self.last_level = sent_level;
+        if !turn.usage.unreported {
+            self.last_prompt_tokens = turn.usage.prompt;
+            self.last_cached_tokens = if turn.usage.cached_missing {
+                0
+            } else {
+                turn.usage.cached
+            };
+        }
+        self.last_prefix_sha = prefix_sha;
+        self.last_wire_len = wire_len;
+    }
+}
+
+/// Record runtime telemetry from a completed remote chat turn.
+pub(crate) fn observe_cloud_turn(
+    st: &mut SessionState,
+    sent_level: Option<oxa_proto::ThinkingLevel>,
+    elapsed: std::time::Duration,
+    turn: &oxa_proto::AssistantTurn,
+) {
+    if !st.info.caps.remote {
+        return;
+    }
+    let sha = st.prefix.sha256;
+    let wire_len = st.transcript.wire().len();
+    let model = st.model.clone();
+    st.stats
+        .cloud_profile
+        .observe_turn(&model, sent_level, sha, wire_len, elapsed, turn);
+}
+
 /// Cache-safe thinking & effort plan for `exec::request`.
 ///
 /// On local models (`!st.info.caps.remote`), routine tool follow-ups toggle `enable_thinking`
 /// off (which is cache-safe on Ornith/Qwen3.6 when `preserve_thinking != Some(false)`).
 ///
 /// On cloud models (`st.info.caps.remote`):
-/// - Anthropic Claude models hash `output_config.effort` into conversation-level prompt caches,
-///   so changing effort mid-conversation invalidates cached turns. Keep both `thinking` and
-///   `thinking_level` constant across turns on Claude models for maximum cache-hit rate.
-/// - Other cloud models (OpenAI Responses, Alibaba, etc.) keep `thinking: true` and step
-///   `thinking_level` down to `Low` on routine non-escalated tool follow-ups, escalating back
-///   to the full session level on failures, repeats, fruitless loops, or new prompts.
+/// - When the provider hashes `output_config.effort` into conversation-level prompt caches
+///   (known on Anthropic Messages wire, or detected dynamically via [`CloudProfile::effort_pins_cache`]
+///   on any future provider/model), keep `thinking_level` constant across turns.
+/// - Otherwise keep `thinking: true` and step `thinking_level` down to `Low` on routine
+///   non-escalated tool follow-ups, escalating back to the full session level on failures,
+///   repeats, fruitless loops, or new prompts. If runtime telemetry calibrates this model as a
+///   [`CloudProfile::heavy_reasoner`], ordinary `Reason::Failure` follow-ups stay at `Low` while
+///   stuck escalations (`Repeat`/`Fruitless`) and user prompts keep full session effort.
 pub(crate) fn request_thinking_plan(
     st: &SessionState,
     kind: TurnKind,
@@ -690,13 +841,19 @@ pub(crate) fn request_thinking_plan(
         && policy(st) == ThinkingPolicy::Auto
         && tool_followups(st) == ToolFollowups::Auto
         && st.thinking.enabled()
-        && st.stats.escalation.on.is_none()
         && !st.stats.escalation.overrun
     {
-        if is_anthropic_model(&st.model) {
+        let profile = &st.stats.cloud_profile;
+        let same_model = profile.matches_model(&st.model);
+        if is_anthropic_model(&st.model) || (same_model && profile.effort_pins_cache) {
             return (true, Some(st.thinking));
         }
-        return (true, Some(cloud_routine_level(st.thinking)));
+        let heavy = same_model && profile.heavy_reasoner;
+        let routine_ok =
+            st.stats.escalation.on.is_none() || (heavy && st.stats.escalation.on == Some(Reason::Failure));
+        if routine_ok {
+            return (true, Some(cloud_routine_level(st.thinking)));
+        }
     }
     (thinking_for(st, reply), Some(st.thinking))
 }
@@ -869,5 +1026,158 @@ mod tests {
         assert_eq!(cloud_routine_level(L::Medium), L::Low);
         assert_eq!(cloud_routine_level(L::Low), L::Low);
         assert_eq!(cloud_routine_level(L::Minimal), L::Minimal);
+    }
+
+    #[test]
+    fn cloud_profile_calibrates_heavy_reasoner_and_cache_sensitivity_without_model_names() {
+        use oxa_proto::{AssistantTurn, Finish, ThinkingLevel as L, ToolCall, Usage};
+        use std::time::Duration;
+
+        let make_tool_turn = |args_len: usize, completion: u32, reasoning: Option<&str>, usage: Usage| {
+            let mut msg = WireMsg::assistant("");
+            msg.reasoning = reasoning.map(str::to_string);
+            msg.tool_calls = vec![ToolCall {
+                id: "c1".into(),
+                name: "read".into(),
+                args_raw: "x".repeat(args_len),
+            }];
+            AssistantTurn {
+                msg,
+                finish: Finish::ToolCalls,
+                usage: Usage { completion, ..usage },
+                timings: None,
+                level: L::Medium,
+                model: String::new(),
+            }
+        };
+
+        let sha = [7u8; 32];
+        let mut prof = CloudProfile::default();
+
+        // Fast model calling a tool: not heavy.
+        let fast = make_tool_turn(
+            40,
+            120,
+            None,
+            Usage {
+                prompt: 4000,
+                cached: 0,
+                cache_write: Some(4000),
+                ..Usage::default()
+            },
+        );
+        prof.observe_turn(
+            "future-vendor/fast-v9",
+            Some(L::Medium),
+            sha,
+            2,
+            Duration::from_secs(2),
+            &fast,
+        );
+        assert!(!prof.heavy_reasoner);
+        assert!(!prof.effort_pins_cache);
+
+        // Fast model writing a huge file (2000 visible tokens of args, ~2100 completion): NOT heavy!
+        let big_write = make_tool_turn(
+            6500,
+            2200,
+            None,
+            Usage {
+                prompt: 5000,
+                cached: 3800,
+                ..Usage::default()
+            },
+        );
+        prof.observe_turn(
+            "future-vendor/fast-v9",
+            Some(L::Low),
+            sha,
+            4,
+            Duration::from_secs(10),
+            &big_write,
+        );
+        assert!(!prof.heavy_reasoner);
+        assert!(
+            !prof.effort_pins_cache,
+            "cache hit preserved across effort step-down"
+        );
+
+        // Unknown future provider where stepping effort Medium -> Low busts prompt cache:
+        let mut cache_prof = CloudProfile::default();
+        let t1 = make_tool_turn(
+            40,
+            150,
+            None,
+            Usage {
+                prompt: 4000,
+                cached: 0,
+                cache_write: Some(4000),
+                ..Usage::default()
+            },
+        );
+        cache_prof.observe_turn(
+            "future-vendor/cache-strict",
+            Some(L::Medium),
+            sha,
+            2,
+            Duration::from_secs(2),
+            &t1,
+        );
+        assert!(!cache_prof.effort_pins_cache);
+        let t2 = make_tool_turn(
+            40,
+            150,
+            None,
+            Usage {
+                prompt: 4800,
+                cached: 0,
+                cache_write: Some(4800),
+                ..Usage::default()
+            },
+        );
+        cache_prof.observe_turn(
+            "future-vendor/cache-strict",
+            Some(L::Low),
+            sha,
+            4,
+            Duration::from_secs(3),
+            &t2,
+        );
+        assert!(
+            cache_prof.effort_pins_cache,
+            "effort-induced cache bust auto-detected"
+        );
+
+        // Unknown future slow deep-reasoning model spending 1500 hidden reasoning tokens over 14s on a small tool call:
+        let slow = make_tool_turn(
+            40,
+            1600,
+            None,
+            Usage {
+                prompt: 3500,
+                ..Usage::default()
+            },
+        );
+        prof.observe_turn(
+            "future-vendor/deep-v1",
+            Some(L::Medium),
+            sha,
+            2,
+            Duration::from_secs(14),
+            &slow,
+        );
+        assert!(prof.heavy_reasoner, "heavy reasoner auto-detected from telemetry");
+        assert!(!prof.effort_pins_cache, "model switch reset prior state");
+
+        // Switching to a brand new model clears heavy_reasoner immediately:
+        prof.observe_turn(
+            "future-vendor/fast-v10",
+            Some(L::Medium),
+            sha,
+            2,
+            Duration::from_secs(1),
+            &fast,
+        );
+        assert!(!prof.heavy_reasoner);
     }
 }

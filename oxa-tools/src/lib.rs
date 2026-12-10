@@ -30,6 +30,7 @@ mod find;
 mod grep;
 mod jobs;
 mod ls;
+mod lsp;
 mod outline;
 mod patch;
 mod read;
@@ -111,11 +112,17 @@ pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available:
 pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
     tools.push(Arc::new(read::ReadManyTool::new()));
     tools.push(Arc::new(outline::OutlineTool::new()));
+    tools.push(Arc::new(lsp::LspTool::new()));
     let verifier = if shell_available {
         tools.iter().find(|tool| tool.spec().name == "bash").cloned()
     } else {
         None
     };
+    if let Some(verifier) = &verifier {
+        if let Some(edit_slot) = tools.iter_mut().find(|tool| tool.spec().name == "edit") {
+            *edit_slot = Arc::new(EditTool::with_verifier(Some(verifier.clone())));
+        }
+    }
     tools.push(Arc::new(patch::PatchTool::new(verifier.clone())));
     tools.push(Arc::new(checkpoint::CheckpointTool::new()));
     if let Some(verifier) = verifier {
@@ -124,12 +131,11 @@ pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool)
 }
 
 fn file_batch<'a>(args: &'a oxa_proto::Value, field: &str) -> Result<&'a [oxa_proto::Value], String> {
-    const MAX_FILES: usize = 16;
     args.get(field)
         .and_then(oxa_proto::Value::as_array)
-        .filter(|items| (1..=MAX_FILES).contains(&items.len()))
+        .filter(|items| !items.is_empty())
         .map(Vec::as_slice)
-        .ok_or_else(|| format!("{field} must contain between 1 and {MAX_FILES} items"))
+        .ok_or_else(|| format!("{field} must be a nonempty array"))
 }
 
 /// #202: [`builtin_tools_with_shell_and_jobs`] with the bash tool running through `sandbox`

@@ -6,14 +6,19 @@
 
 use crate::descriptions::{self, errors, limits};
 use oxa_proto::{Access, Tool, ToolCtx, ToolOutput, ToolSpec, Value};
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock, RwLock};
+use std::time::SystemTime;
 
-/// Maximum files outlined when expanding directories in a single call.
+/// Maximum files outlined when expanding directories without a `query` filter.
+/// With a `query`, all non-ignored source files are searched (output remains bounded by the
+/// tool output cap, and the in-memory symbol cache stays bounded by `MAX_SYMBOL_CACHE_ENTRIES`).
 const MAX_DIR_FILES: usize = 64;
-/// Maximum files scanned when filtering by a symbol `query`.
-const MAX_QUERY_DIR_FILES: usize = 512;
+/// Maximum cached file symbol tables retained in memory across calls.
+const MAX_SYMBOL_CACHE_ENTRIES: usize = 16_384;
 /// Maximum file size scanned for outlining (1 MiB).
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Maximum characters kept per signature line.
@@ -73,10 +78,10 @@ impl Tool for OutlineTool {
         if include_body && query_lower.is_none() {
             return ToolOutput::error("include_body requires query to select specific symbols");
         }
-        let file_cap = if query_lower.is_some() {
-            MAX_QUERY_DIR_FILES
+        let file_cap: Option<usize> = if query_lower.is_some() {
+            None
         } else {
-            MAX_DIR_FILES
+            Some(MAX_DIR_FILES)
         };
         if cx.cancel.is_cancelled() {
             return ToolOutput::error(errors::ABORTED);
@@ -114,7 +119,7 @@ impl Tool for OutlineTool {
                 let mut found = collect_dir_files(&abs, cx);
                 found.sort();
                 for path in found {
-                    if items.len() >= file_cap {
+                    if file_cap.is_some_and(|cap| items.len() >= cap) {
                         truncated_dir = true;
                         break;
                     }
@@ -161,8 +166,8 @@ impl Tool for OutlineTool {
         }
         if truncated_dir || omitted_files > 0 {
             let mut notes = Vec::new();
-            if truncated_dir {
-                notes.push(format!("directory walk capped at {file_cap} source files"));
+            if let (true, Some(cap)) = (truncated_dir, file_cap) {
+                notes.push(format!("directory walk capped at {cap} source files"));
             }
             if omitted_files > 0 {
                 notes.push(format!("{omitted_files} more file(s) omitted due to output cap"));
@@ -186,8 +191,8 @@ impl Tool for OutlineTool {
 
 fn parse_paths(args: &Value) -> Result<Vec<&str>, String> {
     if let Some(arr) = args.get("paths").and_then(Value::as_array) {
-        if arr.is_empty() || arr.len() > 16 {
-            return Err("paths must contain between 1 and 16 entries".into());
+        if arr.is_empty() {
+            return Err("paths must be a nonempty array".into());
         }
         let mut out = Vec::with_capacity(arr.len());
         for v in arr {
@@ -202,7 +207,7 @@ fn parse_paths(args: &Value) -> Result<Vec<&str>, String> {
     if let Some(single) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
         return Ok(vec![single]);
     }
-    Err("outline requires paths (array of 1..=16 paths) or path".into())
+    Err("outline requires paths (nonempty array of paths) or path".into())
 }
 
 fn collect_dir_files(dir: &Path, cx: &ToolCtx) -> Vec<PathBuf> {
@@ -342,6 +347,59 @@ pub fn outline_file_compact(path: &Path, max_bytes: usize) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
+#[derive(Clone)]
+struct CachedSymbols {
+    len: u64,
+    mtime: Option<SystemTime>,
+    total_lines: usize,
+    symbols: Arc<Vec<Symbol>>,
+}
+
+fn symbol_cache() -> &'static RwLock<HashMap<PathBuf, CachedSymbols>> {
+    static CACHE: OnceLock<RwLock<HashMap<PathBuf, CachedSymbols>>> = OnceLock::new();
+    CACHE.get_or_init(|| RwLock::new(HashMap::new()))
+}
+
+fn lookup_cached_symbols(
+    path: &Path,
+    len: u64,
+    mtime: Option<SystemTime>,
+) -> Option<(usize, Arc<Vec<Symbol>>)> {
+    let guard = symbol_cache().read().ok()?;
+    let entry = guard.get(path)?;
+    if entry.len == len && entry.mtime == mtime && entry.mtime.is_some() {
+        Some((entry.total_lines, Arc::clone(&entry.symbols)))
+    } else {
+        None
+    }
+}
+
+fn store_cached_symbols(
+    path: PathBuf,
+    len: u64,
+    mtime: Option<SystemTime>,
+    total_lines: usize,
+    symbols: Arc<Vec<Symbol>>,
+) {
+    if mtime.is_none() {
+        return;
+    }
+    if let Ok(mut guard) = symbol_cache().write() {
+        if guard.len() >= MAX_SYMBOL_CACHE_ENTRIES && !guard.contains_key(&path) {
+            guard.clear();
+        }
+        guard.insert(
+            path,
+            CachedSymbols {
+                len,
+                mtime,
+                total_lines,
+                symbols,
+            },
+        );
+    }
+}
+
 fn outline_one(
     display: &str,
     abs: &Path,
@@ -353,30 +411,66 @@ fn outline_one(
     let meta = file
         .metadata()
         .map_err(|e| format!("Cannot stat {display}: {e}"))?;
-    if meta.len() > MAX_FILE_BYTES {
-        return Err(format!("File too large to outline ({} bytes)", meta.len()));
+    let len = meta.len();
+    if len > MAX_FILE_BYTES {
+        return Err(format!("File too large to outline ({len} bytes)"));
     }
-    let mut bytes = Vec::with_capacity(meta.len() as usize);
-    file.read_to_end(&mut bytes)
-        .map_err(|e| format!("Cannot read {display}: {e}"))?;
-    if bytes.iter().take(8192).any(|&b| b == 0) {
-        return Err(errors::read_binary_refused(display));
-    }
-    let text = String::from_utf8_lossy(&bytes);
-    let lang = detect_lang(abs).unwrap_or(Lang::Generic);
-    let mut symbols = extract_symbols(&text, lang);
-    let source_lines: Vec<&str> = text.lines().collect();
-    let total_lines = source_lines.len();
-    if let Some(q) = query_lower {
-        symbols.retain(|s| s.sig.to_ascii_lowercase().contains(q));
-        if symbols.is_empty() {
+    let mtime = meta.modified().ok();
+    let cached = lookup_cached_symbols(abs, len, mtime);
+
+    let (total_lines, all_symbols, loaded_text): (usize, Arc<Vec<Symbol>>, Option<String>) =
+        if let Some((lines, syms)) = cached {
+            if let Some(q) = query_lower {
+                let any_match = syms.iter().any(|s| s.sig.to_ascii_lowercase().contains(q));
+                if !any_match {
+                    // Fast path: non-matching cached file skipped with zero file read or parsing.
+                    return Ok(None);
+                }
+            }
+            if include_body {
+                let mut bytes = Vec::with_capacity(len as usize);
+                file.read_to_end(&mut bytes)
+                    .map_err(|e| format!("Cannot read {display}: {e}"))?;
+                (lines, syms, Some(String::from_utf8_lossy(&bytes).into_owned()))
+            } else {
+                (lines, syms, None)
+            }
+        } else {
+            let mut bytes = Vec::with_capacity(len as usize);
+            file.read_to_end(&mut bytes)
+                .map_err(|e| format!("Cannot read {display}: {e}"))?;
+            if bytes.iter().take(8192).any(|&b| b == 0) {
+                return Err(errors::read_binary_refused(display));
+            }
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            let lang = detect_lang(abs).unwrap_or(Lang::Generic);
+            let syms = Arc::new(extract_symbols(&text, lang));
+            let lines = text.lines().count();
+            store_cached_symbols(abs.to_path_buf(), len, mtime, lines, Arc::clone(&syms));
+            (lines, syms, Some(text))
+        };
+
+    let symbols: Vec<&Symbol> = if let Some(q) = query_lower {
+        let matched: Vec<&Symbol> = all_symbols
+            .iter()
+            .filter(|s| s.sig.to_ascii_lowercase().contains(q))
+            .collect();
+        if matched.is_empty() {
             return Ok(None);
         }
-    } else if symbols.is_empty() {
+        matched
+    } else if all_symbols.is_empty() {
         return Ok(Some(format!(
             "({total_lines} lines, no top-level symbols detected)"
         )));
-    }
+    } else {
+        all_symbols.iter().collect()
+    };
+
+    let source_lines: Vec<&str> = loaded_text
+        .as_deref()
+        .map(|t| t.lines().collect())
+        .unwrap_or_default();
     let mut out = String::new();
     let mut rendered_bodies = 0usize;
     for sym in symbols {
@@ -389,7 +483,7 @@ fn outline_one(
         if include_body && rendered_bodies < MAX_BODIES_PER_FILE {
             rendered_bodies += 1;
             let start = sym.start_line.saturating_sub(1);
-            let end = sym.end_line.min(total_lines);
+            let end = sym.end_line.min(source_lines.len());
             let capped_end = end.min(start + MAX_BODY_LINES);
             for (offset, line) in source_lines[start..capped_end].iter().enumerate() {
                 let _ = writeln!(out, "  {:>4} | {line}", start + offset + 1);
@@ -1089,5 +1183,26 @@ def main():
         assert_eq!(sql_syms.len(), 1);
         let rb_syms = extract_symbols("class Invoice\n  def total\n  end\nend\n", Lang::RubyElixir);
         assert_eq!(rb_syms.len(), 2);
+
+        // Incremental mtime/size cache hits on repeated queries and invalidates immediately on edit.
+        let again = tool.run(
+            &serde_json::json!({ "paths": ["."], "query": "compute", "include_body": true }),
+            &cx,
+            &mut |_| {},
+        );
+        assert_eq!(again.text, with_body.text);
+        std::fs::write(
+            cwd.join("calc.rs"),
+            "pub fn compute_v2(x: i32) -> i32 {\n    x * 3 + 7\n}\n",
+        )
+        .unwrap();
+        let updated = tool.run(
+            &serde_json::json!({ "paths": ["."], "query": "compute_v2", "include_body": true }),
+            &cx,
+            &mut |_| {},
+        );
+        assert!(!updated.is_error, "{updated:?}");
+        assert!(updated.text.contains("compute_v2"), "{}", updated.text);
+        assert!(updated.text.contains("x * 3 + 7"), "{}", updated.text);
     }
 }

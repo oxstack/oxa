@@ -45,7 +45,7 @@ The documentation is in [docs/](docs/README.md):
 | `oxc-gateway` | 1 | cloud provider routing, prompt-cache keys/TTL, accounting, and secret storage |
 | `oxc-local` | 1 | local GGUF engine supervision and native runtime admission |
 | `oxa-session` | 1 | session files (JSON Lines tree), transcript fold, tree operations |
-| `oxa-tools` | 1 | built-in tools (`read`, `read_many`, `outline`, `edit`, `edit_many`, `apply_patch`, `write`, `bash`, `verify`, `checkpoint`, `grep`, `find`, `ls`, `ask`) and structured failure shaping |
+| `oxa-tools` | 1 | built-in tools (`read`, `read_many`, `outline`, `edit`, `edit_many`, `apply_patch`, `write`, `bash`, `verify`, `checkpoint`, `grep`, `find`, `ls`, `ask`, opt-in `lsp`) and structured failure shaping |
 | `oxa-sandbox` | 1 | `bubblewrap` (Linux) and `seatbelt` (macOS) sandboxes with per-session read-only spill mounts |
 | `oxa-perm` | 1 | permission modes, access policy, project trust |
 | `oxa-compact` | 1 | compaction, verified-state ledger, and branch-summary policy |

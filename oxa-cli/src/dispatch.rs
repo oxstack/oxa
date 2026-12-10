@@ -745,6 +745,34 @@ impl Built {
         if !self.supervised_child {
             let (selected, _) = oxa_core::resolve_toolset(&tools, &self.selection);
             oxa_tools::add_workflow_tools(&mut tools, selected.get("bash").is_some());
+            if !self.lead {
+                let read_tools: Vec<Arc<dyn oxa_proto::Tool>> = tools
+                    .iter()
+                    .filter(|t| {
+                        matches!(
+                            t.spec().name.as_str(),
+                            "read" | "read_many" | "outline" | "grep" | "find" | "ls"
+                        )
+                    })
+                    .cloned()
+                    .collect();
+                tools.push(Arc::new(oxa_core::InprocSubagentTool::new_opt_in(
+                    "explore",
+                    oxa_core::InprocSubagentConfig {
+                        engine: self.engine.clone(),
+                        model: self.model.clone().unwrap_or_default(),
+                        thinking: self.thinking,
+                        remote: false,
+                        parent_session_id: session_id.clone().unwrap_or_default(),
+                        cwd: self.cwd.clone(),
+                        dirs: self.dirs.clone(),
+                        settings: self.settings.clone(),
+                        resources: self.resources.clone(),
+                        sandbox: sandbox.clone(),
+                        read_tools,
+                    },
+                )));
+            }
         }
         // Owner questions belong to lead sessions (including unattended leads). Keep worker
         // declarations and their small frozen prefixes unchanged.
