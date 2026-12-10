@@ -41,6 +41,10 @@ pub(crate) struct DoneState {
     tree_stale: bool,
     /// The "prove it" state of the run (B4a).
     pub(crate) proof: Proof,
+    /// Most recent recognized check command and whether it passed (for compaction fact ledger).
+    last_check: Option<(String, bool)>,
+    /// Relative paths saved by file tools in this run (for targeted verification suggestions).
+    edited_files: Vec<String>,
     /// Each finish fact gets one nudge turn per run ([`finish_decision`]).
     nudged_unproven: bool,
     nudged_jobs: bool,
@@ -241,20 +245,38 @@ impl DoneState {
             if saved_files(res) {
                 self.dirty = true;
                 self.proof.changed();
-            }
-            if res.is_error {
-                continue;
+                record_edited_paths(&mut self.edited_files, call, res);
             }
             match res.tool_name.as_str() {
-                "bash" if check_exited_successfully(&res.ui) => {
-                    if serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
-                        .is_ok_and(|args| crate::think::executed_check("bash", &args).is_some())
-                    {
+                "verify" => {
+                    let passed = !res.is_error && check_exited_successfully(&res.ui);
+                    if let Some(cmd) = res.ui.get("command").and_then(oxa_proto::Value::as_str) {
+                        self.last_check = Some((compact_cmd_label(cmd), passed));
+                    }
+                    if passed {
                         self.proof.passed();
                     }
                 }
-                "apply_patch" | "edit_many" if check_exited_successfully(&res.ui["check"]) => {
+                "bash" => {
+                    if let Ok(args) = serde_json::from_str::<oxa_proto::Value>(&call.args_raw) {
+                        if crate::think::executed_check("bash", &args).is_some() {
+                            let passed = !res.is_error && check_exited_successfully(&res.ui);
+                            if let Some(cmd) = args.get("command").and_then(oxa_proto::Value::as_str) {
+                                self.last_check = Some((compact_cmd_label(cmd), passed));
+                            }
+                            if passed {
+                                self.proof.passed();
+                            }
+                        }
+                    }
+                }
+                "apply_patch" | "edit_many"
+                    if !res.is_error && check_exited_successfully(&res.ui["check"]) =>
+                {
                     if crate::think::executed_check("bash", &res.ui["check"]).is_some() {
+                        if let Some(cmd) = res.ui["check"].get("command").and_then(oxa_proto::Value::as_str) {
+                            self.last_check = Some((compact_cmd_label(cmd), true));
+                        }
                         self.proof.passed();
                     }
                     let revision = self.proof.revision;
@@ -267,9 +289,48 @@ impl DoneState {
                         );
                     }
                 }
+                "apply_patch" | "edit_many" if res.ui.get("check").is_some_and(|c| !c.is_null()) => {
+                    if crate::think::executed_check("bash", &res.ui["check"]).is_some() {
+                        if let Some(cmd) = res.ui["check"].get("command").and_then(oxa_proto::Value::as_str) {
+                            self.last_check = Some((compact_cmd_label(cmd), false));
+                        }
+                    }
+                }
                 _ => {}
             }
         }
+    }
+
+    /// Compact deterministic ledger lines preserved across compactions so long runs never lose
+    /// track of edit/check verification status.
+    pub(crate) fn verified_state_lines(&self, cwd: Option<&Path>) -> Vec<String> {
+        let mut lines = Vec::new();
+        if self.proof.edited() {
+            if self.proof.unproven() {
+                lines.push(
+                    "Edits: workspace files modified in this run; no check has passed since the last edit."
+                        .to_string(),
+                );
+                if let Some(cmd) =
+                    cwd.and_then(|dir| crate::repo_profile::suggest_targeted_check(dir, &self.edited_files))
+                {
+                    lines.push(format!("Suggested targeted check: `{cmd}`"));
+                }
+            } else {
+                lines.push(
+                    "Edits: workspace files modified in this run; a check passed after the last edit."
+                        .to_string(),
+                );
+            }
+        }
+        if let Some((cmd, passed)) = &self.last_check {
+            let status = if *passed { "passed" } else { "failed" };
+            lines.push(format!("Last check: `{cmd}` ({status})"));
+        }
+        if let Some(CheckObservation::Failed { identity, .. }) = &self.observation {
+            lines.push(format!("Failing done check: {identity}"));
+        }
+        lines
     }
 
     /// Start of a run: remember whether tree tracking is needed; capture the baseline lazily
@@ -331,11 +392,56 @@ fn needs_tree_check(calls: &[ToolCall]) -> bool {
 
 fn could_pass_check(calls: &[ToolCall]) -> bool {
     calls.iter().any(|call| match call.name.as_str() {
+        "verify" => true,
         "bash" => serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
             .is_ok_and(|args| crate::think::executed_check("bash", &args).is_some()),
         "apply_patch" | "edit_many" => has_check_arg(call),
         _ => false,
     })
+}
+
+fn record_edited_paths(out: &mut Vec<String>, call: &ToolCall, res: &CallResult) {
+    const MAX_TRACKED: usize = 32;
+    let push = |out: &mut Vec<String>, p: &str| {
+        let p = p.trim().trim_start_matches("./");
+        if !p.is_empty() && out.len() < MAX_TRACKED && !out.iter().any(|e| e == p) {
+            out.push(p.to_string());
+        }
+    };
+    if let Some(files) = res.ui.get("files").and_then(oxa_proto::Value::as_array) {
+        for item in files {
+            if let Some(p) = item
+                .as_str()
+                .or_else(|| item.get("path").and_then(oxa_proto::Value::as_str))
+            {
+                push(out, p);
+            }
+        }
+    }
+    if let Ok(args) = serde_json::from_str::<oxa_proto::Value>(&call.args_raw) {
+        if let Some(p) = args.get("path").and_then(oxa_proto::Value::as_str) {
+            push(out, p);
+        }
+        if let Some(files) = args.get("files").and_then(oxa_proto::Value::as_array) {
+            for item in files {
+                if let Some(p) = item.get("path").and_then(oxa_proto::Value::as_str) {
+                    push(out, p);
+                }
+            }
+        }
+    }
+}
+
+fn compact_cmd_label(cmd: &str) -> String {
+    let single = cmd.split_whitespace().collect::<Vec<_>>().join(" ");
+    const MAX: usize = 120;
+    if single.chars().count() <= MAX {
+        single
+    } else {
+        let mut s: String = single.chars().take(MAX.saturating_sub(3)).collect();
+        s.push_str("...");
+        s
+    }
 }
 
 fn has_check_arg(call: &ToolCall) -> bool {
@@ -351,6 +457,10 @@ fn call_may_mutate_outside_file_tools(call: &ToolCall) -> bool {
             false
         }
         "apply_patch" | "edit_many" => has_check_arg(call),
+        "checkpoint" => serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
+            .ok()
+            .and_then(|v| v.get("action")?.as_str().map(|a| a == "restore"))
+            .unwrap_or(true),
         "bash" => !serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
             .ok()
             .and_then(|v| v.get("command")?.as_str().map(is_readonly_bash))
@@ -496,7 +606,11 @@ pub(crate) fn finish_decision(
         match fact {
             FinishFact::Unproven if !state.nudged_unproven => {
                 state.nudged_unproven = true;
-                return FinishDecision::Nudge(crate::prompt::PROVE_IT_NUDGE.to_string());
+                let mut nudge = crate::prompt::PROVE_IT_NUDGE.to_string();
+                if let Some(cmd) = crate::repo_profile::suggest_targeted_check(&st.cwd, &state.edited_files) {
+                    nudge.push_str(&format!("\nSuggested targeted check: `{cmd}`"));
+                }
+                return FinishDecision::Nudge(nudge);
             }
             FinishFact::JobsRunning(ids)
                 if !state.nudged_jobs && st.settings.user_bool("oxa.done.waitForJobs", false) =>
@@ -1095,5 +1209,99 @@ mod tests {
         assert!(!is_readonly_bash("git checkout main"));
         assert!(!is_readonly_bash("sort -o file.txt file.txt"));
         assert!(!is_readonly_bash("git -c core.fsmonitor=evil status"));
+    }
+
+    #[test]
+    fn verified_state_lines_track_edits_and_last_check() {
+        let mut state = DoneState::default();
+        assert!(state.verified_state_lines(None).is_empty());
+
+        let call = ToolCall {
+            id: "c1".into(),
+            name: "bash".into(),
+            args_raw: r#"{"command":"cargo test -p oxa-core"}"#.into(),
+        };
+        let mut failed = [CallResult {
+            msg: oxa_proto::WireMsg::tool_result("c1", "FAILED"),
+            tool_name: "bash".into(),
+            is_error: true,
+            ui: serde_json::json!({ "exit": 1 }),
+            warn: false,
+        }];
+        state.proof.changed();
+        state.note_results(std::slice::from_ref(&call), &mut failed);
+        let lines = state.verified_state_lines(None);
+        assert!(
+            lines.iter().any(|l| l.contains("no check has passed")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("cargo test -p oxa-core") && l.contains("(failed)")),
+            "{lines:?}"
+        );
+
+        let mut passed = [CallResult {
+            msg: oxa_proto::WireMsg::tool_result("c1", "ok"),
+            tool_name: "bash".into(),
+            is_error: false,
+            ui: serde_json::json!({ "exit": 0 }),
+            warn: false,
+        }];
+        state.note_results(&[call], &mut passed);
+        let lines = state.verified_state_lines(None);
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("a check passed after the last edit")),
+            "{lines:?}"
+        );
+        assert!(
+            lines
+                .iter()
+                .any(|l| l.contains("cargo test -p oxa-core") && l.contains("(passed)")),
+            "{lines:?}"
+        );
+    }
+
+    #[test]
+    fn verify_tool_updates_proof_and_last_check() {
+        let mut state = DoneState::default();
+        state.proof.changed();
+        assert!(state.proof.unproven());
+
+        let call = ToolCall {
+            id: "v1".into(),
+            name: "verify".into(),
+            args_raw: r#"{"scope":"targeted"}"#.into(),
+        };
+        let mut failed = [CallResult {
+            msg: oxa_proto::WireMsg::tool_result("v1", "FAILED"),
+            tool_name: "verify".into(),
+            is_error: true,
+            ui: serde_json::json!({ "exit": 1, "command": "cargo test -p oxa-tools" }),
+            warn: false,
+        }];
+        state.note_results(std::slice::from_ref(&call), &mut failed);
+        assert!(state.proof.unproven());
+        assert_eq!(
+            state.last_check.as_ref().map(|(c, p)| (c.as_str(), *p)),
+            Some(("cargo test -p oxa-tools", false))
+        );
+
+        let mut passed = [CallResult {
+            msg: oxa_proto::WireMsg::tool_result("v1", "ok"),
+            tool_name: "verify".into(),
+            is_error: false,
+            ui: serde_json::json!({ "exit": 0, "command": "cargo test -p oxa-tools" }),
+            warn: false,
+        }];
+        state.note_results(&[call], &mut passed);
+        assert!(!state.proof.unproven());
+        assert_eq!(
+            state.last_check.as_ref().map(|(c, p)| (c.as_str(), *p)),
+            Some(("cargo test -p oxa-tools", true))
+        );
     }
 }

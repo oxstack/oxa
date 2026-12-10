@@ -8,7 +8,11 @@
 /// with meaningful noise that can be removed. Returns `None` for unrecognized outputs or when
 /// condensation would not save significant bytes.
 pub(crate) fn extract(text: &str) -> Option<String> {
-    let lines: Vec<&str> = text.lines().collect();
+    let (verify_line, body) = match text.split_once('\n') {
+        Some((first, rest)) if first.starts_with("verify (") && first.contains("): `") => (Some(first), rest),
+        _ => (None, text),
+    };
+    let lines: Vec<&str> = body.lines().collect();
     if lines.len() < 12 {
         return None;
     }
@@ -23,10 +27,87 @@ pub(crate) fn extract(text: &str) -> Option<String> {
         return None;
     }
     // Only replace raw output when we save at least 25% AND at least 1024 bytes.
-    if condensed.len() + 1024 > text.len() || condensed.len() * 4 >= text.len() * 3 {
+    if condensed.len() + 1024 > body.len() || condensed.len() * 4 >= body.len() * 3 {
         return None;
     }
-    Some(condensed.to_string())
+    let mut result = String::new();
+    if let Some(vl) = verify_line {
+        result.push_str(vl);
+        result.push('\n');
+    }
+    if let Some(header) = diagnostic_summary_header(condensed) {
+        result.push_str(&header);
+        result.push('\n');
+    }
+    result.push_str(condensed);
+    Some(result)
+}
+
+/// Build a compact 1-line jump header summarizing error/test-failure counts and the first
+/// `file:line` location so the model can navigate directly to the root cause.
+fn diagnostic_summary_header(condensed: &str) -> Option<String> {
+    let mut errors = 0usize;
+    let mut failed_tests = 0usize;
+    let mut first_loc: Option<String> = None;
+
+    for line in condensed.lines() {
+        let t = line.trim();
+        if t.starts_with("error[")
+            || (t.starts_with("error:")
+                && !t.starts_with("error: could not compile")
+                && !t.starts_with("error: test failed"))
+        {
+            errors += 1;
+        }
+        if (t.starts_with("test ") && t.ends_with("... FAILED"))
+            || t.starts_with("FAILED ")
+            || t.starts_with("--- FAIL: ")
+            || t.starts_with("FAIL [")
+        {
+            failed_tests += 1;
+        }
+        if first_loc.is_none() {
+            if let Some(loc) = t.strip_prefix("--> ").map(str::trim) {
+                if !loc.is_empty() {
+                    first_loc = Some(loc.to_string());
+                }
+            } else if let Some((_, after)) = t.split_once("panicked at ") {
+                let loc = after.trim().trim_end_matches(':');
+                if !loc.is_empty() {
+                    first_loc = Some(loc.to_string());
+                }
+            } else if t.contains(": error TS") {
+                if let Some((loc, _)) = t.split_once(": error TS") {
+                    first_loc = Some(loc.trim().to_string());
+                }
+            } else if t.starts_with("File \"") && t.contains(", line ") {
+                first_loc = Some(t.to_string());
+            } else if let Some(idx) = t.find(".go:") {
+                let after = &t[idx + 4..];
+                let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if !digits.is_empty() {
+                    let prefix = &t[..idx + 3];
+                    let file = prefix.split_whitespace().last().unwrap_or(prefix);
+                    first_loc = Some(format!("{file}:{digits}"));
+                }
+            }
+        }
+    }
+
+    if errors == 0 && failed_tests == 0 && first_loc.is_none() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if errors > 0 {
+        parts.push(format!("{errors} error(s)"));
+    }
+    if failed_tests > 0 {
+        parts.push(format!("{failed_tests} failing test(s)"));
+    }
+    if let Some(loc) = first_loc {
+        parts.push(format!("first: {loc}"));
+    }
+    Some(format!("[diagnostics: {}]", parts.join(", ")))
 }
 
 fn is_status_footer(line: &str) -> bool {
@@ -363,8 +444,27 @@ mod tests {
 
         let extracted = extract(&raw).expect("should condense go test output");
         assert!(extracted.contains("worker_test.go:19: got 5 want 6"));
+        assert!(extracted.contains("first: worker_test.go:19"), "{extracted}");
         assert!(extracted.contains("--- FAIL: TestBroken"));
         assert!(!extracted.contains("TestOk0"));
+    }
+
+    #[test]
+    fn verify_header_and_rust_panic_location_are_preserved() {
+        let mut raw = String::from("verify (targeted): `cargo test -p alpha`\nrunning 90 tests\n");
+        for i in 0..89 {
+            raw.push_str(&format!("test case_{i} ... ok\n"));
+        }
+        raw.push_str("test case_fail ... FAILED\n\nfailures:\n\n---- case_fail stdout ----\n");
+        raw.push_str("thread 'case_fail' panicked at alpha/src/lib.rs:88:9:\nassertion failed\n");
+        raw.push_str("\nfailures:\n    case_fail\n\ntest result: FAILED. 89 passed; 1 failed\nCommand exited with code 101\n");
+
+        let extracted = extract(&raw).expect("should condense verify rust test failure");
+        assert!(
+            extracted.starts_with("verify (targeted): `cargo test -p alpha`\n[diagnostics: "),
+            "{extracted}"
+        );
+        assert!(extracted.contains("first: alpha/src/lib.rs:88:9"), "{extracted}");
     }
 
     #[test]

@@ -365,7 +365,10 @@ impl Session {
         st.prefix = Arc::new(prefix.clone());
         st.transcript = oxa_session::Transcript::default();
         crate::agent_loop::persist(st, EntryBody::Prefix(prefix), sink)?;
-        for msg in wire {
+        for mut msg in wire {
+            // Provider-history signatures are HMAC-bound to the parent's route/session; clear
+            // them on the forked child so cloud routes never fail signature verification.
+            msg.provider_history = None;
             crate::agent_loop::append_entry(
                 st,
                 EntryBody::Msg {

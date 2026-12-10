@@ -842,10 +842,18 @@ fn payload(request: &oxa_proto::ChatRequest<'_>) -> Result<Value, Refusal> {
 
 fn prompt_cache_key(prefix_sha256: &[u8; 32], session: &str) -> String {
     use sha2::{Digest, Sha256};
+    let affinity = match session.rsplit_once(".s") {
+        Some((parent, suffix))
+            if !parent.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            parent
+        }
+        _ => session,
+    };
     let mut hash = Sha256::new();
     hash.update(b"oxa-prompt-cache-key-v1\0");
     hash.update(prefix_sha256);
-    hash.update(session.as_bytes());
+    hash.update(affinity.as_bytes());
     let digest = hash.finalize();
     let mut hex = String::with_capacity(32);
     for byte in &digest[..16] {

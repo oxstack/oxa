@@ -632,7 +632,7 @@ struct Source {
     sessions_dir: PathBuf,
     /// Whether the authenticated live route is installed, and the digest of this executable.
     live: bool,
-    running_sha256: Option<String>,
+    running_sha256: Arc<std::sync::OnceLock<Option<String>>>,
     form: Option<crate::lead_http::FixedForm>,
     owner: Option<Arc<OwnerChat>>,
     desk: Option<ApprovalDesk>,
@@ -680,7 +680,7 @@ impl Source {
             agent_dir: PathBuf::new(),
             sessions_dir: PathBuf::new(),
             live: false,
-            running_sha256: None,
+            running_sha256: Arc::new(std::sync::OnceLock::new()),
             form: None,
             owner: None,
             desk: None,
@@ -834,7 +834,7 @@ impl Source {
             workers: observation.as_ref().and_then(|o| o.bindings.as_ref()),
             quota_deferred: observed.map_or(&[][..], |o| o.quota_deferred.as_slice()),
             live_events: self.live,
-            running_sha256: self.running_sha256.as_deref(),
+            running_sha256: self.running_sha256.get().and_then(Option::as_deref),
             github_quotas: github_quotas.as_ref(),
             durable_asks: durable_asks.as_deref(),
             // Stuck-work signals from the same protected record, with each
@@ -1033,17 +1033,24 @@ pub fn run(dirs: &Dirs, cwd: &Path, env: &Env, out: &mut dyn Write) -> Result<i3
         .map_err(|_| invalid("cannot report lead startup"))?;
     }
     let served_token = client_token.clone();
-    // The live route and the digest of the serving executable, computed once at start: a
-    // changed digest after an update makes an open page reload itself.
+    // The live route and the digest of the serving executable, computed once in the
+    // background so listening never waits on hashing the binary: a changed digest after
+    // an update makes an open page reload itself.
     source.live = true;
-    source.running_sha256 = self_digest();
+    let running_sha256 = Arc::clone(&source.running_sha256);
+    let _ = std::thread::Builder::new().name("oxa-lead-digest".into()).spawn({
+        let slot = Arc::clone(&running_sha256);
+        move || {
+            let _ = slot.set(self_digest());
+        }
+    });
     let source = Arc::new(source);
     let live = crate::lead_http::Live {
         fingerprint: {
             let source = source.clone();
             Box::new(move || source.fingerprint())
         },
-        running_sha256: source.running_sha256.clone(),
+        running_sha256,
         poll: std::time::Duration::from_secs(1),
     };
     let served = crate::lead_http::serve_fixed(
@@ -1547,7 +1554,7 @@ mod live_tests {
         let page = |source: &Source| source.render(crate::lead_page::Page::Home, false);
         assert!(!page(&source).contains("oxa-live-events"));
         source.live = true;
-        source.running_sha256 = Some("a".repeat(64));
+        let _ = source.running_sha256.set(Some("a".repeat(64)));
         let html = page(&source);
         assert!(html.contains("oxa-live-events"));
         assert!(html.contains(&"a".repeat(64)));

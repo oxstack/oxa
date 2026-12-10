@@ -1404,6 +1404,7 @@ fn set_017() {
             "apply_patch",
             "ask",
             "bash",
+            "checkpoint",
             "edit",
             "find",
             "grep",
@@ -1411,6 +1412,7 @@ fn set_017() {
             "outline",
             "read",
             "read_many",
+            "verify",
             "wait",
             "worker",
             "write"
@@ -1440,6 +1442,7 @@ fn set_018() {
             "apply_patch",
             "ask",
             "bash",
+            "checkpoint",
             "edit",
             "find",
             "grep",
@@ -1448,6 +1451,7 @@ fn set_018() {
             "read",
             "read_many",
             "subagent",
+            "verify",
             "wait",
             "worker",
             "write"
@@ -1465,6 +1469,7 @@ fn set_018() {
                 "apply_patch",
                 "ask",
                 "bash",
+                "checkpoint",
                 "edit",
                 "find",
                 "grep",
@@ -1473,6 +1478,7 @@ fn set_018() {
                 "read",
                 "read_many",
                 "subagent",
+                "verify",
                 "wait",
                 "worker",
                 "write"
@@ -1481,7 +1487,8 @@ fn set_018() {
         );
     }
 
-    // `-name` edits the default selection (which includes `subagent`).
+    // `-name` edits the default selection (which includes `subagent`). Removing `bash`
+    // also omits `verify`, which requires the shell tool.
     let rig = with_agent(&[]);
     rig.user_settings(json!({ "defaultTools": ["-bash"] }));
     ok(&rig.print(&[]));
@@ -1490,6 +1497,7 @@ fn set_018() {
         [
             "apply_patch",
             "ask",
+            "checkpoint",
             "edit",
             "find",
             "grep",
@@ -1512,6 +1520,7 @@ fn set_018() {
         [
             "apply_patch",
             "ask",
+            "checkpoint",
             "edit",
             "find",
             "grep",
@@ -1634,7 +1643,10 @@ fn set_024() {
             &[text("ok one"), text("summary text"), text("ok two")],
             &["--n-ctx", "24000"],
         );
-        let mut settings = json!({ "oxa": { "compaction": { "softTokens": 1_000_000 } } });
+        let mut settings = json!({
+            "defaultTools": ["read", "bash", "edit", "write", "grep", "find", "ls"],
+            "oxa": { "compaction": { "softTokens": 1_000_000 } }
+        });
         settings["compaction"] = json!({ "keepRecentTokens": 1 });
         if let Some(r) = reserve {
             settings["compaction"]["reserveTokens"] = json!(r);

@@ -328,6 +328,7 @@ fn execute(
     let mut status: Option<ExitStatus> = None;
     let mut exited_at: Option<Instant> = None;
     let mut eof = false;
+    let mut eof_poll = Duration::from_micros(200);
     let mut term_at: Option<Instant> = None;
     let mut hard_killed = false;
     let mut timed_out = false;
@@ -373,8 +374,10 @@ fn execute(
             }
         }
         if eof && status.is_none() {
-            // The pipe is closed but the child still runs: poll without spinning.
-            std::thread::sleep(POLL);
+            // The pipe often closes microseconds before waitpid reaps the child: back off
+            // quickly from 200 µs up to POLL so fast commands finish immediately without spinning.
+            std::thread::sleep(eof_poll);
+            eof_poll = (eof_poll * 2).min(POLL);
         }
     }
 

@@ -146,13 +146,10 @@ impl Tool for GrepTool {
         // (file to read, text shown before the colon). Sorted by relative path, so the output is
         // sorted by path, and the lines of one file are read in order, so by line too.
         let mut files: Vec<(PathBuf, String)> = if is_dir {
-            let mut found: Vec<(String, PathBuf)> = walk(&root, cx.hidden.as_ref())
-                .filter_map(|r| r.ok())
-                .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
-                .map(|e| (rel_path(&root, e.path()), e.into_path()))
-                .collect();
-            found.sort();
-            found.into_iter().map(|(rel, p)| (p, rel)).collect()
+            let Ok(entries) = walk_entries_parallel(&root, cx.hidden.as_ref(), cx.cancel, true) else {
+                return ToolOutput::error(errors::ABORTED);
+            };
+            entries.into_iter().map(|(rel, p, _)| (p, rel)).collect()
         } else {
             let name = root
                 .file_name()
@@ -163,12 +160,22 @@ impl Tool for GrepTool {
         if let Some(glob) = &q.glob {
             files.retain(|(_, shown)| glob.accepts(shown));
         }
+        // For multi-file directories, pre-filter non-matching files across worker threads so
+        // sequential `scan` only formats files that actually match (preserving exact W4 output).
+        let candidates: Vec<(PathBuf, String)> = if files.len() >= 16 {
+            match filter_matching_files_parallel(&files, &q.re, cx.cancel) {
+                Ok(matched) => matched,
+                Err(()) => return ToolOutput::error(errors::ABORTED),
+            }
+        } else {
+            files
+        };
         let mut acc = Acc {
             limit_file: usize::MAX,
             diet: cx.tune.diet,
             ..Acc::default()
         };
-        for (idx, (path, shown)) in files.iter().enumerate() {
+        for (idx, (path, shown)) in candidates.iter().enumerate() {
             if cx.cancel.is_cancelled() {
                 acc.cancelled = true;
             }
@@ -187,7 +194,7 @@ impl Tool for GrepTool {
             return ToolOutput::ok(errors::GREP_NO_MATCHES);
         }
         if acc.extra {
-            return over_limit(&files, &q, cx);
+            return over_limit(&candidates, &q, cx);
         }
 
         let cap = crate::read::output_cap(&cx.tune);
@@ -213,16 +220,16 @@ impl Tool for GrepTool {
 /// file (streamed, one line at a time), then gives the total and one count per file that has
 /// matches, in the order of the normal output.
 fn over_limit(files: &[(PathBuf, String)], q: &Query, cx: &ToolCtx) -> ToolOutput {
+    let per_file = match count_matches_parallel(files, &q.re, cx.cancel) {
+        Ok(counts) => counts,
+        Err(()) => return ToolOutput::error(errors::ABORTED),
+    };
     let mut total = 0usize;
     let mut counts = Vec::new();
-    for (path, shown) in files {
-        match count_matches(path, &q.re, cx.cancel) {
-            Ok(0) => {}
-            Ok(n) => {
-                total += n;
-                counts.push(diet::grep_file_count(shown, n));
-            }
-            Err(()) => return ToolOutput::error(errors::ABORTED),
+    for ((_, shown), n) in files.iter().zip(per_file) {
+        if n > 0 {
+            total += n;
+            counts.push(diet::grep_file_count(shown, n));
         }
     }
     let cap = crate::read::output_cap(&cx.tune);
@@ -244,6 +251,128 @@ fn over_limit(files: &[(PathBuf, String)], q: &Query, cx: &ToolCtx) -> ToolOutpu
         text.push_str(&errors::notices_suffix(&notices));
     }
     ToolOutput::ok(text)
+}
+
+/// Return whether `path` contains at least one line matching `re`, with the same binary rule
+/// as `scan`. Stops at the first match.
+fn file_has_match(path: &Path, re: &regex::Regex, cancel: &CancelToken) -> Result<bool, ()> {
+    let Some(mut reader) = open_text(path) else {
+        return Ok(false);
+    };
+    let mut raw: Vec<u8> = Vec::new();
+    loop {
+        if cancel.is_cancelled() {
+            return Err(());
+        }
+        raw.clear();
+        match reader.read_until(b'\n', &mut raw) {
+            Ok(0) | Err(_) => return Ok(false),
+            Ok(_) => {}
+        }
+        if raw.last() == Some(&b'\n') {
+            raw.pop();
+        }
+        if raw.last() == Some(&b'\r') {
+            raw.pop();
+        }
+        if re.is_match(&String::from_utf8_lossy(&raw)) {
+            return Ok(true);
+        }
+    }
+}
+
+fn worker_threads(work_items: usize) -> usize {
+    let cpus = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(8);
+    cpus.min(work_items.max(1))
+}
+
+fn filter_matching_files_parallel(
+    files: &[(PathBuf, String)],
+    re: &regex::Regex,
+    cancel: &CancelToken,
+) -> Result<Vec<(PathBuf, String)>, ()> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    let next = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let flags: Vec<AtomicBool> = (0..files.len()).map(|_| AtomicBool::new(false)).collect();
+    let threads = worker_threads(files.len());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+                    cancelled.store(true, Ordering::Relaxed);
+                    return;
+                }
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                if idx >= files.len() {
+                    return;
+                }
+                match file_has_match(&files[idx].0, re, cancel) {
+                    Ok(true) => flags[idx].store(true, Ordering::Relaxed),
+                    Ok(false) => {}
+                    Err(()) => {
+                        cancelled.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    Ok(files
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| flags[*i].load(Ordering::Relaxed))
+        .map(|(_, pair)| pair.clone())
+        .collect())
+}
+
+fn count_matches_parallel(
+    files: &[(PathBuf, String)],
+    re: &regex::Regex,
+    cancel: &CancelToken,
+) -> Result<Vec<usize>, ()> {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    if files.len() < 8 {
+        return files
+            .iter()
+            .map(|(path, _)| count_matches(path, re, cancel))
+            .collect();
+    }
+    let next = AtomicUsize::new(0);
+    let cancelled = AtomicBool::new(false);
+    let counts: Vec<AtomicUsize> = (0..files.len()).map(|_| AtomicUsize::new(0)).collect();
+    let threads = worker_threads(files.len());
+    std::thread::scope(|scope| {
+        for _ in 0..threads {
+            scope.spawn(|| loop {
+                if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+                    cancelled.store(true, Ordering::Relaxed);
+                    return;
+                }
+                let idx = next.fetch_add(1, Ordering::Relaxed);
+                if idx >= files.len() {
+                    return;
+                }
+                match count_matches(&files[idx].0, re, cancel) {
+                    Ok(n) => counts[idx].store(n, Ordering::Relaxed),
+                    Err(()) => {
+                        cancelled.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                }
+            });
+        }
+    });
+    if cancelled.load(Ordering::Relaxed) {
+        return Err(());
+    }
+    Ok(counts.into_iter().map(|c| c.load(Ordering::Relaxed)).collect())
 }
 
 /// The number of matching lines of one file, with the same reading and binary rule as `scan`.
@@ -433,20 +562,34 @@ pub(crate) fn opt_count(args: &Value, key: &str, default: usize, min: usize) -> 
     }
 }
 
-/// Walk `root` with `.gitignore` honoured (also outside a git repository), hidden entries
-/// included, `.git` directories skipped, and no reads of the user's global git configuration.
+/// Walk `root` in parallel with `.gitignore` honoured (also outside a git repository), hidden
+/// entries included, `.git` directories skipped, and no reads of the user's global git config.
 /// #517: entries `hidden` hides (the deny-list below an allowed root) are skipped, and a hidden
-/// directory is never entered.
-pub(crate) fn walk(root: &Path, hidden: Option<&Arc<dyn PathFilter>>) -> ignore::Walk {
+/// directory is never entered. Returns sorted `(rel_path, abs_path, is_dir)` entries so output is
+/// 100% deterministic (W4).
+pub(crate) fn walk_entries_parallel(
+    root: &Path,
+    hidden: Option<&Arc<dyn PathFilter>>,
+    cancel: &CancelToken,
+    files_only: bool,
+) -> Result<Vec<(String, PathBuf, bool)>, ()> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Mutex;
+
     let hidden = hidden.cloned();
     let given = root.to_path_buf();
-    // Resolved once: the walk does not follow links, so the root's real path plus an entry's
-    // relative path is the entry's real path.
     let real_root = std::fs::canonicalize(root).unwrap_or_else(|_| given.clone());
-    ignore::WalkBuilder::new(root)
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8);
+
+    let mut builder = ignore::WalkBuilder::new(root);
+    builder
         .hidden(false)
         .require_git(false)
         .git_global(false)
+        .threads(threads)
         .filter_entry(move |e| {
             if e.depth() == 0 {
                 return true;
@@ -461,8 +604,60 @@ pub(crate) fn walk(root: &Path, hidden: Option<&Arc<dyn PathFilter>>) -> ignore:
                 }
                 None => true,
             }
+        });
+
+    let collected: Mutex<Vec<(String, PathBuf, bool)>> = Mutex::new(Vec::new());
+    let cancelled = AtomicBool::new(false);
+    builder.build_parallel().run(|| {
+        let mut local: Vec<(String, PathBuf, bool)> = Vec::new();
+        let root_ref = root;
+        let collected_ref = &collected;
+        let cancelled_ref = &cancelled;
+        struct Flush<'a> {
+            local: Vec<(String, PathBuf, bool)>,
+            out: &'a Mutex<Vec<(String, PathBuf, bool)>>,
+        }
+        impl Drop for Flush<'_> {
+            fn drop(&mut self) {
+                if !self.local.is_empty() {
+                    let mut guard = self.out.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.append(&mut self.local);
+                }
+            }
+        }
+        let mut flush = Flush {
+            local: std::mem::take(&mut local),
+            out: collected_ref,
+        };
+        Box::new(move |entry| {
+            if cancel.is_cancelled() {
+                cancelled_ref.store(true, Ordering::Relaxed);
+                return ignore::WalkState::Quit;
+            }
+            let Ok(entry) = entry else {
+                return ignore::WalkState::Continue;
+            };
+            if entry.depth() == 0 {
+                return ignore::WalkState::Continue;
+            }
+            let Some(ft) = entry.file_type() else {
+                return ignore::WalkState::Continue;
+            };
+            let is_dir = ft.is_dir();
+            if files_only && !ft.is_file() {
+                return ignore::WalkState::Continue;
+            }
+            let rel = rel_path(root_ref, entry.path());
+            flush.local.push((rel, entry.into_path(), is_dir));
+            ignore::WalkState::Continue
         })
-        .build()
+    });
+    if cancelled.load(Ordering::Relaxed) || cancel.is_cancelled() {
+        return Err(());
+    }
+    let mut entries = collected.into_inner().unwrap_or_else(|e| e.into_inner());
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.2.cmp(&b.2)));
+    Ok(entries)
 }
 
 /// `p` relative to `root`, components joined with `/`.

@@ -163,10 +163,12 @@ impl ManagedNative {
 }
 
 fn prompt_cache_key(prefix_sha256: &[u8; 32], session: &str) -> String {
+    // Share cache affinity between a parent session and its forked subagent children (`<id>.s<n>`).
+    let affinity = session_cache_affinity(session);
     let mut hash = Sha256::new();
     hash.update(b"oxa-prompt-cache-key-v1\0");
     hash.update(prefix_sha256);
-    hash.update(session.as_bytes());
+    hash.update(affinity.as_bytes());
     let digest = hash.finalize();
     let mut hex = String::with_capacity(32);
     for byte in &digest[..16] {
@@ -174,6 +176,17 @@ fn prompt_cache_key(prefix_sha256: &[u8; 32], session: &str) -> String {
         let _ = write!(hex, "{byte:02x}");
     }
     hex
+}
+
+fn session_cache_affinity(session: &str) -> &str {
+    match session.rsplit_once(".s") {
+        Some((parent, suffix))
+            if !parent.is_empty() && !suffix.is_empty() && suffix.bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            parent
+        }
+        _ => session,
+    }
 }
 
 fn append(visible: &mut Sha256, message: &WireMsg, scratch: &mut Vec<u8>) {

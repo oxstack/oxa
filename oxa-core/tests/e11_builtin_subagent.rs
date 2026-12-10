@@ -1749,3 +1749,27 @@ fn the_isolated_setting_keeps_the_childs_own_session_and_names_its_cost() {
         .collect();
     assert_eq!(cost.len(), 1, "{:?}", o.notes);
 }
+
+#[test]
+fn same_model_cloud_child_forks_for_warm_prompt_cache() {
+    let env = TestEnv::new();
+    let host = forking_host(&env);
+    {
+        let mut l = host.limits.lock().unwrap();
+        l["remote"] = json!(true);
+    }
+    let h = hooks_with(
+        child_script(&env, OK_BODY),
+        vec![agent("scout", None)],
+        json!({}),
+        &host,
+    );
+    let o = run(&env, &h, json!({"agent": "scout", "task": "look"}));
+    assert!(!o.out.is_error, "{}", o.out.text);
+    // Same-model cloud child inherits the fork seed (warm Anthropic/OpenAI prompt cache).
+    assert!(
+        env_of(&env, "sess.s1", "OXA_CHILD_FORK").is_some(),
+        "same-model cloud child should fork"
+    );
+    assert_eq!(host.parks(), 0);
+}

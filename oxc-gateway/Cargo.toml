@@ -8,7 +8,7 @@ publish.workspace = true
 
 [features]
 default = []
-share = ["dep:serde_json", "dep:nix", "dep:getrandom", "dep:hmac", "dep:sha2", "dep:tokio", "tokio/net", "tokio/io-util", "dep:oxa-proto"]
+share = ["dep:serde_json", "dep:nix", "dep:getrandom", "dep:hmac", "dep:sha2", "dep:tokio", "tokio/net", "tokio/io-util", "dep:oxa-proto", "dep:oxa-http"]
 upstream-openai = ["dep:serde_json"]
 upstream-anthropic-request = ["dep:serde_json"]
 upstream-anthropic-stream = ["dep:serde_json"]
@@ -18,12 +18,12 @@ accounting = ["policy", "pricing", "dep:nix", "dep:getrandom"]
 ledger = ["accounting", "secrets", "dep:chrono", "dep:getrandom", "dep:hmac", "dep:sha2"]
 policy = ["dep:serde_json"]
 secrets = ["dep:serde_json", "dep:nix"]
-anthropic-client = ["transport", "secrets", "upstream-anthropic-request", "upstream-anthropic-stream", "dep:oxa-proto"]
+anthropic-client = ["transport", "secrets", "upstream-anthropic-request", "upstream-anthropic-stream", "dep:oxa-proto", "dep:oxa-http"]
 anthropic-gateway = ["cloud-only", "ledger", "anthropic-client", "dep:oxa-config"]
-transport = ["dep:reqwest", "dep:tokio", "dep:futures-util", "dep:url", "oxa-http/client"]
+transport = ["dep:reqwest", "dep:tokio", "dep:futures-util", "dep:url", "dep:oxa-http", "oxa-http/client"]
 
 [dependencies]
-oxa-http.workspace = true
+oxa-http = { workspace = true, optional = true }
 oxa-config = { workspace = true, optional = true }
 oxa-proto = { workspace = true, optional = true }
 bigdecimal = { version = "0.4", optional = true }

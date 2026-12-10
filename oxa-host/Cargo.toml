@@ -21,5 +21,8 @@ oxa-tools.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 
+[dev-dependencies]
+oxa-fake.workspace = true
+
 [lints]
 workspace = true

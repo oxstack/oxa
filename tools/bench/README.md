@@ -87,3 +87,14 @@ python3 tools/bench/resume.py /path/to/old/oxa-host /path/to/new/oxa-host
 Use `--sizes 40000 --samples 1 --deadline 20` for a larger session. The
 messages and compactions are fixture data. This measures resume, not provider
 latency or how much an agent remembers across compactions.
+
+## Fast-path offline benchmark
+
+Run `fast_path_bench.py` against local `oxa`, `oxa-host`, and `oxa-fake` binaries
+to measure binary sizes, cold CLI startup, cold single-turn latency, and `outline`
+vs `read_many` token/byte reduction without network access:
+
+```sh
+cargo build --release --locked -p oxa-cli -p oxa-host -p oxa-fake --bins
+python3 tools/bench/fast_path_bench.py --release --samples 7
+```

@@ -42,6 +42,8 @@ pub struct EnvFacts {
     /// Bash is available but its executor cannot provide OS isolation (including the
     /// interactive Linux fallback when bubblewrap is unavailable).
     pub bash_unsandboxed: bool,
+    /// Compact Turn-0 workspace summary (`Workspace: ...`, `Layout: ...`), empty for empty dirs.
+    pub workspace: Vec<String>,
 }
 
 /// The date line's `{weekday} {date}` (the key that says whether the wire already has today).
@@ -89,6 +91,9 @@ pub fn full_block(t: &LocalTime, f: &EnvFacts) -> String {
         lines.push("Sandbox: none. Bash commands run with your user rights and no OS isolation.".to_string());
     } else if f.no_os_sandbox || f.network_unenforced {
         lines.push("Sandbox: none. There is no OS sandbox on this platform, so bash is disabled while the bash network is off.".to_string());
+    }
+    for line in &f.workspace {
+        lines.push(line.clone());
     }
     lines.push(
         "Use this date for \"today\", \"latest\" and \"recent\" (also for web_search freshness).".to_string(),
@@ -220,6 +225,7 @@ pub fn facts(st: &SessionState) -> EnvFacts {
         offline: oxa_proto::offline(),
         no_os_sandbox: !oxa_proto::OS_SANDBOX,
         bash_unsandboxed: st.sandbox.persistence_notice() == Some(oxa_sandbox::NO_OS_SANDBOX_NOTICE),
+        workspace: crate::repo_profile::summarize(&st.cwd),
     }
 }
 
@@ -340,6 +346,7 @@ mod tests {
             offline: false,
             no_os_sandbox: false,
             bash_unsandboxed: false,
+            workspace: Vec::new(),
         }
     }
 

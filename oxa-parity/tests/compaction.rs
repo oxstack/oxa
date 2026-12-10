@@ -239,7 +239,7 @@ fn cmp_001() {
         &[text("small reply"), text("big reply"), text("summary text")],
         opts(),
     );
-    let big = "x".repeat(17_000);
+    let big = "x".repeat(15_000);
     let run = rpc(&env, &srv.url(), &[], &[prompt("hi"), prompt(&big)]);
     let settled = run.at("agent_settled");
     assert_eq!(settled.len(), 2, "two runs must settle:\n{}", run.raw);

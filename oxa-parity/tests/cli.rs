@@ -266,6 +266,7 @@ fn all_tools() -> Vec<String> {
         "apply_patch",
         "ask",
         "bash",
+        "checkpoint",
         "edit",
         "find",
         "grep",
@@ -273,6 +274,7 @@ fn all_tools() -> Vec<String> {
         "outline",
         "read",
         "read_many",
+        "verify",
         "wait",
         "write",
     ])
@@ -1070,6 +1072,7 @@ fn cli_027() {
         "apply_patch",
         "ask",
         "bash",
+        "checkpoint",
         "edit",
         "find",
         "grep",
@@ -1077,6 +1080,7 @@ fn cli_027() {
         "read",
         "read_many",
         "subagent",
+        "verify",
         "wait",
         "write",
     ]);

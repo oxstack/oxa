@@ -45,21 +45,6 @@ fn host_secrets(env: &Env, engine_key: Option<&str>) -> Vec<String> {
         .collect()
 }
 
-pub(crate) fn session_net(
-    sandbox: Arc<dyn Sandbox>,
-    settings: &Settings,
-    env: &Env,
-    engine_key: Option<&str>,
-) -> Arc<NetSandbox> {
-    with_policy(
-        sandbox,
-        settings,
-        true,
-        GhLaunch::Direct,
-        host_secrets(env, engine_key),
-    )
-}
-
 /// Acceptance commands keep the user's network policy without GitHub authentication.
 pub(crate) fn without_github(sandbox: Arc<dyn Sandbox>, settings: &Settings) -> Arc<dyn Sandbox> {
     with_policy(sandbox, settings, false, GhLaunch::Direct, Vec::new())

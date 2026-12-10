@@ -73,8 +73,8 @@ pub const READ_MANY: ToolText = ToolText {
 
 pub const OUTLINE: ToolText = ToolText {
     name: "outline",
-    description: "Extract symbol outlines (types, traits, classes, functions, methods, headings) with 1-based line ranges for source files or directories. Respects .gitignore. Use this to map unfamiliar code quickly before reading exact line ranges.",
-    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16,"description":"Files or directories to outline (relative or absolute)"}},"required":["paths"],"additionalProperties":false}"#,
+    description: "Outline symbols with 1-based line ranges for files or directories (.gitignore-aware). Pass query to filter matching definitions across up to 512 files.",
+    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"query":{"type":"string"}},"required":["paths"],"additionalProperties":false}"#,
     class: ToolClass::Read,
     prompt_snippet: "",
     guidelines: &[],
@@ -94,6 +94,24 @@ pub const PATCH: ToolText = ToolText {
     description: "Apply a text patch across files. Begin with *** Begin Patch and end with *** End Patch. Use *** Add File: path (each line starts with +), *** Delete File: path, or *** Update File: path. Each update hunk starts with @@ or @@ followed by a unique anchor line. Start context lines with a space, removals with -, additions with +. Use *** End of File after a hunk to locate it at the end. Context must match exactly. The whole patch is validated before any file changes.",
     schema_json: r#"{"type":"object","properties":{"patch":{"type":"string"}},"required":["patch"],"additionalProperties":false}"#,
     class: ToolClass::Write,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
+pub const CHECKPOINT: ToolText = ToolText {
+    name: "checkpoint",
+    description: "Save, list, diff, or restore session-scoped file checkpoints without touching git.",
+    schema_json: r#"{"type":"object","properties":{"action":{"type":"string","enum":["save","list","diff","restore"]},"name":{"type":"string"},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":64}},"required":["action"],"additionalProperties":false}"#,
+    class: ToolClass::Write,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
+pub const VERIFY: ToolText = ToolText {
+    name: "verify",
+    description: "Run the project's fast, targeted, or full check (build/typecheck/tests) for modified or listed paths.",
+    schema_json: r#"{"type":"object","properties":{"scope":{"type":"string","enum":["fast","targeted","full"]},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"timeout":{"type":"number"}},"additionalProperties":false}"#,
+    class: ToolClass::Exec,
     prompt_snippet: "",
     guidelines: &[],
 };

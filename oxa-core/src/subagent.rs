@@ -1423,11 +1423,12 @@ impl Run<'_, '_> {
             }
         }
 
-        // #1844 PR 2: a local child forks by default: its prompt continues this session's, so
-        // the engine keeps the state (nothing is parked) and the child prefills nothing of the
-        // parent's context. A cloud child, a remote session and `oxa.subagent.isolated` keep the
-        // isolated path below.
-        let fork_wanted = !self.config.isolated && !remote && !self.limits.remote;
+        // #1844 PR 2 + cloud cache-warm forking: a local child forks by default, and a same-model
+        // cloud child also forks by default so it starts from the parent's warm prompt cache on
+        // Anthropic Messages and OpenAI Responses instead of paying cold prefill cost. Different
+        // child models and `oxa.subagent.isolated: true` keep the isolated path below.
+        let same_model_cloud = remote && self.limits.remote && model == self.limits.model;
+        let fork_wanted = !self.config.isolated && ((!remote && !self.limits.remote) || same_model_cloud);
         let mut fork_seed = None;
         if fork_wanted {
             // A host that cannot hand over the head (a host without the session, or a session

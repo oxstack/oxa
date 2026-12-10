@@ -28,11 +28,16 @@ impl PatchTool {
         Self { spec, verifier }
     }
 
-    fn check_args(&self, args: &Value) -> Result<Option<(&dyn Tool, Value)>, String> {
+    fn check_args(
+        &self,
+        args: &Value,
+        cx: &ToolCtx,
+        paths: &[String],
+    ) -> Result<Option<(&dyn Tool, Value)>, String> {
         let Some(check) = args.get("check") else {
             return Ok(None);
         };
-        let command = check
+        let raw = check
             .as_str()
             .filter(|command| !command.trim().is_empty())
             .ok_or("check must be a nonempty shell command")?;
@@ -40,7 +45,8 @@ impl PatchTool {
             .verifier
             .as_deref()
             .ok_or("the shell tool must be available to run check")?;
-        Ok(Some((verifier, json!({"command":command}))))
+        let command = crate::verify::expand_inline_check(cx.cwd, raw, paths)?;
+        Ok(Some((verifier, json!({"command": command}))))
     }
 }
 
@@ -54,11 +60,13 @@ impl Tool for PatchTool {
     }
 
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
-        let mut access: Vec<_> = parse(args)?
+        let parsed = parse(args)?;
+        let rel_paths: Vec<String> = parsed.iter().map(|f| f.path.to_string()).collect();
+        let mut access: Vec<_> = parsed
             .into_iter()
             .map(|file| Access::Write(crate::resolve_tool_path(cx, file.path)))
             .collect();
-        if let Some((verifier, args)) = self.check_args(args)? {
+        if let Some((verifier, args)) = self.check_args(args, cx, &rel_paths)? {
             access.extend(verifier.access(&args, cx)?);
         }
         Ok(access)
@@ -66,8 +74,9 @@ impl Tool for PatchTool {
 
     fn run(&self, args: &Value, cx: &ToolCtx, live: &mut dyn FnMut(&str)) -> ToolOutput {
         let prepare = || {
-            let check = self.check_args(args)?;
             let files = parse(args)?;
+            let rel_paths: Vec<String> = files.iter().map(|f| f.path.to_string()).collect();
+            let check = self.check_args(args, cx, &rel_paths)?;
             let mut prepared = Vec::with_capacity(files.len());
             let mut paths = HashSet::new();
             let mut inodes = HashSet::new();
@@ -251,14 +260,7 @@ fn apply_hunks(original: &str, hunks: &[Hunk], path: &str) -> Result<String, Str
             .checked_sub(hunk.before.len())
             .filter(|end| *end >= start)
             .ok_or_else(|| format!("{path}: hunk does not fit the remaining lines"))?;
-        let mut matches = (if hunk.eof { end } else { start }..=end)
-            .filter(|index| logical[*index..].starts_with(&hunk.before));
-        let index = matches
-            .next()
-            .ok_or_else(|| format!("{path}: hunk context was not found"))?;
-        if matches.next().is_some() {
-            return Err(format!("{path}: hunk context matches more than once"));
-        }
+        let (index, indent_delta) = find_hunk_match(&logical, start, end, hunk, path)?;
         for line in &lines[cursor..index] {
             result.push_str(line);
         }
@@ -267,7 +269,8 @@ fn apply_hunks(original: &str, hunks: &[Hunk], path: &str) -> Result<String, Str
         }
         cursor = index + hunk.before.len();
         for line in &hunk.after {
-            result.push_str(line);
+            let adjusted = apply_indent_delta(line, indent_delta);
+            result.push_str(&adjusted);
             result.push_str(eol);
         }
         if cursor == lines.len()
@@ -282,6 +285,170 @@ fn apply_hunks(original: &str, hunks: &[Hunk], path: &str) -> Result<String, Str
         result.push_str(line);
     }
     Ok(result)
+}
+
+/// Leading whitespace delta applied to replacement lines when indentation-tolerant matching fires.
+#[derive(Clone, Copy)]
+enum IndentDelta<'a> {
+    None,
+    /// Strip `strip` bytes of leading ASCII spaces/tabs, then prepend `add`.
+    Shift {
+        strip: usize,
+        add: &'a str,
+    },
+}
+
+fn find_hunk_match<'a>(
+    logical: &[&'a str],
+    start: usize,
+    end: usize,
+    hunk: &Hunk<'_>,
+    path: &str,
+) -> Result<(usize, IndentDelta<'a>), String> {
+    let range = if hunk.eof { end } else { start }..=end;
+
+    // 1. Exact line match.
+    let mut exact = range
+        .clone()
+        .filter(|index| logical[*index..].starts_with(&hunk.before));
+    if let Some(index) = exact.next() {
+        if exact.next().is_some() {
+            return Err(format!("{path}: hunk context matches more than once"));
+        }
+        return Ok((index, IndentDelta::None));
+    }
+
+    // 2. Trailing-whitespace-tolerant unique match.
+    let mut rtrim = range.clone().filter(|index| {
+        logical[*index..*index + hunk.before.len()]
+            .iter()
+            .zip(&hunk.before)
+            .all(|(a, b)| a.trim_end() == b.trim_end())
+    });
+    if let Some(index) = rtrim.next() {
+        if rtrim.next().is_none() {
+            return Ok((index, IndentDelta::None));
+        }
+        return Err(format!("{path}: hunk context matches more than once"));
+    }
+
+    // 3. Indentation-tolerant unique match (only when hunk has meaningful non-blank lines).
+    if hunk.before.iter().any(|l| !l.trim().is_empty()) {
+        let mut trimmed = range.filter(|index| {
+            logical[*index..*index + hunk.before.len()]
+                .iter()
+                .zip(&hunk.before)
+                .all(|(a, b)| a.trim() == b.trim())
+        });
+        if let Some(index) = trimmed.next() {
+            if trimmed.next().is_none() {
+                let delta = compute_indent_delta(&logical[index..index + hunk.before.len()], &hunk.before);
+                return Ok((index, delta));
+            }
+            return Err(format!("{path}: hunk context matches more than once"));
+        }
+    }
+
+    // 4. Genuine mismatch: include closest matching lines with 1-based line numbers so the model
+    // can repair the patch in one turn without an extra `read` round trip.
+    let mut msg = format!("{path}: hunk context was not found");
+    if let Some(preview) = closest_preview(logical, start, &hunk.before) {
+        msg.push_str(". Closest lines in file:\n");
+        msg.push_str(&preview);
+    }
+    Err(msg)
+}
+
+fn leading_ws(s: &str) -> &str {
+    let n = s.bytes().take_while(|b| *b == b' ' || *b == b'\t').count();
+    &s[..n]
+}
+
+fn compute_indent_delta<'a>(file_slice: &[&'a str], before: &[&str]) -> IndentDelta<'a> {
+    for (file_line, pat_line) in file_slice.iter().zip(before) {
+        if !file_line.trim().is_empty() && !pat_line.trim().is_empty() {
+            let f_ws = leading_ws(file_line);
+            let p_ws = leading_ws(pat_line);
+            if f_ws == p_ws {
+                return IndentDelta::None;
+            }
+            return IndentDelta::Shift {
+                strip: p_ws.len(),
+                add: f_ws,
+            };
+        }
+    }
+    IndentDelta::None
+}
+
+fn apply_indent_delta(line: &str, delta: IndentDelta<'_>) -> String {
+    match delta {
+        IndentDelta::None => line.to_string(),
+        IndentDelta::Shift { strip, add } => {
+            if line.trim().is_empty() {
+                return line.to_string();
+            }
+            let ws_len = leading_ws(line).len();
+            let cut = strip.min(ws_len);
+            format!("{add}{}", &line[cut..])
+        }
+    }
+}
+
+fn closest_preview(logical: &[&str], start: usize, before: &[&str]) -> Option<String> {
+    if logical.is_empty() || before.is_empty() {
+        return None;
+    }
+    let needles: Vec<&str> = before
+        .iter()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect();
+    if needles.is_empty() {
+        return None;
+    }
+    let window = before.len().clamp(1, 8);
+    let mut best_idx = None;
+    let mut best_score = 0usize;
+    let max_start = logical.len().saturating_sub(1);
+    for idx in start.min(max_start)..logical.len() {
+        let end = (idx + window).min(logical.len());
+        let mut score = 0usize;
+        for line in &logical[idx..end] {
+            let lt = line.trim();
+            if lt.is_empty() {
+                continue;
+            }
+            for &needle in &needles {
+                if lt == needle {
+                    score += 4;
+                } else if lt.contains(needle) || needle.contains(lt) {
+                    score += 2;
+                } else {
+                    let shared = lt
+                        .split(|c: char| !c.is_alphanumeric() && c != '_')
+                        .filter(|w| w.len() >= 3 && needle.contains(w))
+                        .count();
+                    score += shared.min(2);
+                }
+            }
+        }
+        if score > best_score {
+            best_score = score;
+            best_idx = Some(idx);
+        }
+    }
+    let center = best_idx.filter(|_| best_score >= 2)?;
+    let from = center.saturating_sub(1);
+    let to = (center + window + 1).min(logical.len());
+    let mut out = String::new();
+    for (offset, line) in logical[from..to].iter().enumerate() {
+        if offset > 0 {
+            out.push('\n');
+        }
+        out.push_str(&format!("{} | {line}", from + offset + 1));
+    }
+    Some(out)
 }
 
 struct Prepared<'a> {
@@ -403,4 +570,36 @@ fn real_destination(path: &Path) -> PathBuf {
             })
         })
         .unwrap_or_else(|| path.to_path_buf())
+}
+
+#[cfg(test)]
+mod tolerant_tests {
+    use super::*;
+
+    #[test]
+    fn applies_trailing_whitespace_and_indentation_tolerant_hunks() {
+        let orig = "fn main() {\n    let x = 1;  \n    let y = 2;\n}\n";
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n let x = 1;\n-let y = 2;\n+let y = 3;\n*** End Patch";
+        let args = json!({"patch": patch});
+        let files = parse(&args).unwrap();
+        let Action::Update(hunks) = &files[0].action else {
+            panic!("expected update");
+        };
+        let out = apply_hunks(orig, hunks, "a.rs").unwrap();
+        assert_eq!(out, "fn main() {\n    let x = 1;\n    let y = 3;\n}\n");
+    }
+
+    #[test]
+    fn mismatch_error_includes_closest_numbered_lines() {
+        let orig = "fn alpha() {\n    let count = 10;\n    println!(\"{count}\");\n}\n";
+        let patch = "*** Begin Patch\n*** Update File: a.rs\n@@\n-    let count = 99;\n+    let count = 20;\n*** End Patch";
+        let args = json!({"patch": patch});
+        let files = parse(&args).unwrap();
+        let Action::Update(hunks) = &files[0].action else {
+            panic!("expected update");
+        };
+        let err = apply_hunks(orig, hunks, "a.rs").unwrap_err();
+        assert!(err.contains("Closest lines in file:"), "{err}");
+        assert!(err.contains("2 |     let count = 10;"), "{err}");
+    }
 }

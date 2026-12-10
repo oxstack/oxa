@@ -300,11 +300,16 @@ impl EditManyTool {
         Self { spec, verifier }
     }
 
-    fn check(&self, args: &Value) -> Result<Option<(&crate::BashTool, Value)>, String> {
+    fn check(
+        &self,
+        args: &Value,
+        cx: &ToolCtx,
+        paths: &[String],
+    ) -> Result<Option<(&crate::BashTool, Value)>, String> {
         let Some(check) = args.get("check") else {
             return Ok(None);
         };
-        let command = check
+        let raw = check
             .as_str()
             .filter(|text| !text.trim().is_empty())
             .ok_or("check must be a nonempty shell command")?;
@@ -312,7 +317,8 @@ impl EditManyTool {
             .verifier
             .as_deref()
             .ok_or("a Workspace shell is required to run check")?;
-        Ok(Some((verifier, json!({"command":command}))))
+        let command = crate::verify::expand_inline_check(cx.cwd, raw, paths)?;
+        Ok(Some((verifier, json!({"command": command}))))
     }
 
     fn prepare(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<PreparedEdit>, String> {
@@ -345,21 +351,30 @@ impl Tool for EditManyTool {
     }
 
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
-        let mut accesses = crate::file_batch(args, "files")?
-            .iter()
-            .map(|file| {
-                let (path, _) = parse_args(file)?;
-                Ok(Access::Write(crate::resolve_tool_path(cx, &path)))
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        if let Some((verifier, check)) = self.check(args)? {
+        let mut rel_paths = Vec::new();
+        let mut accesses = Vec::new();
+        for file in crate::file_batch(args, "files")? {
+            let (path, _) = parse_args(file)?;
+            accesses.push(Access::Write(crate::resolve_tool_path(cx, &path)));
+            rel_paths.push(path);
+        }
+        if let Some((verifier, check)) = self.check(args, cx, &rel_paths)? {
             accesses.extend(verifier.access(&check, cx)?);
         }
         Ok(accesses)
     }
 
     fn run(&self, args: &Value, cx: &ToolCtx, live: &mut dyn FnMut(&str)) -> ToolOutput {
-        let check = match self.check(args) {
+        let rel_paths: Vec<String> = crate::file_batch(args, "files")
+            .ok()
+            .map(|batch| {
+                batch
+                    .iter()
+                    .filter_map(|file| parse_args(file).ok().map(|(p, _)| p))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let check = match self.check(args, cx, &rel_paths) {
             Ok(check) => check,
             Err(error) => return ToolOutput::error(error),
         };

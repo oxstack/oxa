@@ -22,7 +22,6 @@ serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 oxa-orchestrator = { path = "../oxa-orchestrator" }
-oxa-a2a = { path = "../oxa-a2a" }
 
 [dev-dependencies]
 oxa-fake.workspace = true

@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 /// Maximum files outlined when expanding directories in a single call.
 const MAX_DIR_FILES: usize = 64;
+/// Maximum files scanned when filtering by a symbol `query`.
+const MAX_QUERY_DIR_FILES: usize = 512;
 /// Maximum file size scanned for outlining (1 MiB).
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Maximum characters kept per signature line.
@@ -46,6 +48,23 @@ impl Tool for OutlineTool {
         let raw_paths = match parse_paths(args) {
             Ok(p) => p,
             Err(e) => return ToolOutput::error(e),
+        };
+        let query_lower: Option<String> = match args.get("query") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_ascii_lowercase())
+                }
+            }
+            _ => return ToolOutput::error("query must be a string"),
+        };
+        let file_cap = if query_lower.is_some() {
+            MAX_QUERY_DIR_FILES
+        } else {
+            MAX_DIR_FILES
         };
         if cx.cancel.is_cancelled() {
             return ToolOutput::error(errors::ABORTED);
@@ -83,7 +102,7 @@ impl Tool for OutlineTool {
                 let mut found = collect_dir_files(&abs, cx);
                 found.sort();
                 for path in found {
-                    if items.len() >= MAX_DIR_FILES {
+                    if items.len() >= file_cap {
                         truncated_dir = true;
                         break;
                     }
@@ -110,7 +129,7 @@ impl Tool for OutlineTool {
             return ToolOutput::error(text);
         }
 
-        let outlined = outline_parallel(&items, cx);
+        let outlined = outline_parallel(&items, cx, query_lower.as_deref());
         let mut out = String::new();
         for (path, err) in &errors_out {
             let _ = writeln!(out, "== {path} ==\n{err}");
@@ -118,7 +137,8 @@ impl Tool for OutlineTool {
         let mut omitted_files = 0usize;
         for ((display, _), res) in items.iter().zip(outlined) {
             let section = match res {
-                Ok(text) => format!("== {display} ==\n{text}\n"),
+                Ok(Some(text)) => format!("== {display} ==\n{text}\n"),
+                Ok(None) => continue,
                 Err(err) => format!("== {display} ==\n{err}\n"),
             };
             if out.len() + section.len() > total_cap.saturating_sub(128) && !out.is_empty() {
@@ -130,7 +150,7 @@ impl Tool for OutlineTool {
         if truncated_dir || omitted_files > 0 {
             let mut notes = Vec::new();
             if truncated_dir {
-                notes.push(format!("directory walk capped at {MAX_DIR_FILES} source files"));
+                notes.push(format!("directory walk capped at {file_cap} source files"));
             }
             if omitted_files > 0 {
                 notes.push(format!("{omitted_files} more file(s) omitted due to output cap"));
@@ -138,7 +158,15 @@ impl Tool for OutlineTool {
             let _ = write!(out, "\n[{}; pass specific paths to narrow.]", notes.join("; "));
         }
         if out.is_empty() {
-            out.push_str("(no source files found)");
+            if let Some(q) = &query_lower {
+                let _ = write!(
+                    out,
+                    "(no symbols matching {q:?} found across {} files)",
+                    items.len()
+                );
+            } else {
+                out.push_str("(no source files found)");
+            }
         }
         ToolOutput::ok(out)
     }
@@ -166,43 +194,74 @@ fn parse_paths(args: &Value) -> Result<Vec<&str>, String> {
 }
 
 fn collect_dir_files(dir: &Path, cx: &ToolCtx) -> Vec<PathBuf> {
+    struct Flush<'a> {
+        local: Vec<PathBuf>,
+        out: &'a std::sync::Mutex<Vec<PathBuf>>,
+    }
+    impl Drop for Flush<'_> {
+        fn drop(&mut self) {
+            if !self.local.is_empty() {
+                self.out
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .append(&mut self.local);
+            }
+        }
+    }
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get().clamp(2, 8))
+        .unwrap_or(4);
     let mut builder = ignore::WalkBuilder::new(dir);
     builder
         .hidden(true)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
-        .sort_by_file_path(|a, b| a.cmp(b));
-    let mut files = Vec::new();
-    for entry in builder.build().flatten() {
-        if cx.cancel.is_cancelled() {
-            break;
-        }
-        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
-            continue;
-        }
-        let path = entry.into_path();
-        if let Some(filter) = &cx.hidden {
-            if filter.hides(&path) {
-                continue;
+        .threads(threads);
+    let files = std::sync::Mutex::new(Vec::new());
+    builder.build_parallel().run(|| {
+        let mut flush = Flush {
+            local: Vec::new(),
+            out: &files,
+        };
+        Box::new(move |entry| {
+            if cx.cancel.is_cancelled() {
+                return ignore::WalkState::Quit;
             }
-        }
-        if detect_lang(&path).is_some() {
-            files.push(path);
-        }
-    }
-    files
+            if let Ok(entry) = entry {
+                if entry.file_type().is_some_and(|ft| ft.is_file()) {
+                    let path = entry.into_path();
+                    if cx.hidden.as_ref().is_none_or(|f| !f.hides(&path)) && detect_lang(&path).is_some() {
+                        flush.local.push(path);
+                        if flush.local.len() >= 64 {
+                            flush
+                                .out
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .append(&mut flush.local);
+                        }
+                    }
+                }
+            }
+            ignore::WalkState::Continue
+        })
+    });
+    files.into_inner().unwrap_or_else(|e| e.into_inner())
 }
 
-fn outline_parallel(items: &[(String, PathBuf)], cx: &ToolCtx) -> Vec<Result<String, String>> {
+fn outline_parallel(
+    items: &[(String, PathBuf)],
+    cx: &ToolCtx,
+    query_lower: Option<&str>,
+) -> Vec<Result<Option<String>, String>> {
     const MAX_THREADS: usize = 8;
     if items.len() <= 1 {
         return items
             .iter()
-            .map(|(disp, abs)| outline_one(disp, abs, cx))
+            .map(|(disp, abs)| outline_one(disp, abs, cx, query_lower))
             .collect();
     }
-    let mut results: Vec<Option<Result<String, String>>> = (0..items.len()).map(|_| None).collect();
+    let mut results: Vec<Option<Result<Option<String>, String>>> = (0..items.len()).map(|_| None).collect();
     let workers = items.len().min(MAX_THREADS);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let slots = std::sync::Mutex::new(&mut results);
@@ -216,7 +275,7 @@ fn outline_parallel(items: &[(String, PathBuf)], cx: &ToolCtx) -> Vec<Result<Str
                 let Some((disp, abs)) = items.get(idx) else {
                     break;
                 };
-                let res = outline_one(disp, abs, cx);
+                let res = outline_one(disp, abs, cx, query_lower);
                 slots.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(res);
             });
         }
@@ -227,7 +286,55 @@ fn outline_parallel(items: &[(String, PathBuf)], cx: &ToolCtx) -> Vec<Result<Str
         .collect()
 }
 
-fn outline_one(display: &str, abs: &Path, cx: &ToolCtx) -> Result<String, String> {
+/// Return a compact one-line symbol summary (`sig [start-end], ...`) for a source file,
+/// bounded to `max_bytes`. Used by compaction to preserve the working set's symbol map across
+/// context resets so the model does not need to re-read modified files.
+pub fn outline_file_compact(path: &Path, max_bytes: usize) -> Option<String> {
+    if max_bytes < 40 {
+        return None;
+    }
+    let lang = detect_lang(path)?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.iter().take(4096).any(|&b| b == 0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let syms = extract_symbols(&text, lang);
+    if syms.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut omitted = 0usize;
+    for sym in &syms {
+        if sym.depth > 1 {
+            continue;
+        }
+        let sig = sym.sig.split('{').next().unwrap_or(&sym.sig).trim();
+        let entry = format!("{sig} [{}-{}]", sym.start_line, sym.end_line);
+        let sep = if out.is_empty() { "" } else { "; " };
+        if out.len() + sep.len() + entry.len() + 16 > max_bytes {
+            omitted += 1;
+            continue;
+        }
+        out.push_str(sep);
+        out.push_str(&entry);
+    }
+    if omitted > 0 && !out.is_empty() {
+        let _ = write!(out, " (+{omitted} more)");
+    }
+    (!out.is_empty()).then_some(out)
+}
+
+fn outline_one(
+    display: &str,
+    abs: &Path,
+    cx: &ToolCtx,
+    query_lower: Option<&str>,
+) -> Result<Option<String>, String> {
     let mut file = crate::checked::open(cx, abs).map_err(|e| format!("Cannot read {display}: {e}"))?;
     let meta = file
         .metadata()
@@ -243,10 +350,17 @@ fn outline_one(display: &str, abs: &Path, cx: &ToolCtx) -> Result<String, String
     }
     let text = String::from_utf8_lossy(&bytes);
     let lang = detect_lang(abs).unwrap_or(Lang::Generic);
-    let symbols = extract_symbols(&text, lang);
+    let mut symbols = extract_symbols(&text, lang);
     let total_lines = text.lines().count();
-    if symbols.is_empty() {
-        return Ok(format!("({total_lines} lines, no top-level symbols detected)"));
+    if let Some(q) = query_lower {
+        symbols.retain(|s| s.sig.to_ascii_lowercase().contains(q));
+        if symbols.is_empty() {
+            return Ok(None);
+        }
+    } else if symbols.is_empty() {
+        return Ok(Some(format!(
+            "({total_lines} lines, no top-level symbols detected)"
+        )));
     }
     let mut out = String::new();
     for sym in symbols {
@@ -260,7 +374,7 @@ fn outline_one(display: &str, abs: &Path, cx: &ToolCtx) -> Result<String, String
     if out.ends_with('\n') {
         out.pop();
     }
-    Ok(out)
+    Ok(Some(out))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -794,5 +908,17 @@ def main():
         assert!(out.text.contains("pub fn visible()"), "{}", out.text);
         assert!(!out.text.contains("ignored.rs"), "{}", out.text);
         assert!(!out.text.contains("secret.rs"), "{}", out.text);
+
+        // Query filter returns only matching symbol definitions and omits non-matching files.
+        std::fs::write(cwd.join("other.rs"), "pub struct Unrelated;\n").unwrap();
+        let filtered = tool.run(
+            &serde_json::json!({ "paths": ["."], "query": "VISI" }),
+            &cx,
+            &mut |_| {},
+        );
+        assert!(!filtered.is_error, "{filtered:?}");
+        assert!(filtered.text.contains("lib.rs"), "{}", filtered.text);
+        assert!(filtered.text.contains("pub fn visible()"), "{}", filtered.text);
+        assert!(!filtered.text.contains("other.rs"), "{}", filtered.text);
     }
 }
