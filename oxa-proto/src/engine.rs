@@ -201,6 +201,10 @@ pub trait Engine: Send + Sync {
     /// target's, read before its first request even when it is not loaded
     /// (`EngineInfo::limits_for` says which). Never loads a model.
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError>;
+    /// Whether a local model may advertise additional capabilities after its first reply.
+    fn late_capabilities(&self) -> bool {
+        true
+    }
     /// Observed local child policy without I/O; empty model means the resident child.
     /// Remote engines return None.
     fn local_memory_status(&self, _model: &str) -> Option<(u32, &'static str, u64)> {

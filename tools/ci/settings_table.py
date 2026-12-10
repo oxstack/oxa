@@ -1,7 +1,7 @@
 """Render the settings.md setting tables from oxa-config's page sheet (#2042, R3).
 
-`oxa/oxa-config/src/descriptor/sheet/` holds one module per section of
-`oxa/docs/pages/settings.md`: the section title and one row per documented setting (key, type,
+`oxa-config/src/descriptor/sheet/` holds one module per section of
+`docs/pages/settings.md`: the section title and one row per documented setting (key, type,
 default, meaning), in page order. The page's prose and its other sections stay hand-written; only
 the blocks between `<!-- generated:<id> -->` and `<!-- /generated:<id> -->` are written here, so a
 settings-docs merge conflict is fixed by rerunning this generator instead of by hand:
@@ -18,8 +18,8 @@ import re
 import sys
 
 ROOT = Path(__file__).resolve().parents[2]
-SHEET = ROOT / 'oxa/oxa-config/src/descriptor/sheet'
-PAGE = ROOT / 'oxa/docs/pages/settings.md'
+SHEET = ROOT / 'oxa-config/src/descriptor/sheet'
+PAGE = ROOT / 'docs/pages/settings.md'
 
 REGENERATE = 'python3 tools/ci/settings_table.py --write'
 

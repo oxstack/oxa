@@ -229,7 +229,7 @@ fn open_epoch_inner(
     // `epoch` when a prefix was already in force, so no second rebase is logged here.
     persist(st, EntryBody::Prefix(prefix.clone()), sink)?;
     st.tune = tune;
-    st.prefix = prefix;
+    st.prefix = Arc::new(prefix);
     st.all_tools = all;
     st.active = active;
     st.stats.epochs += 1;

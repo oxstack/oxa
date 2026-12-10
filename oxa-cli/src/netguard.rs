@@ -1,7 +1,7 @@
 //! Wave H: the network decisions of the front end (O-167(b), P3, P4). Every
 //! decision is here; `dispatch.rs` only calls in.
 use oxa_config::{dirs_from_env, Env, Settings};
-use oxa_proto::{Level, OxaError, PermissionMode, Sandbox};
+use oxa_proto::{Level, OxaError, Sandbox};
 use oxa_sandbox::{sandbox_net_setting, NetSandbox, SETTING_SANDBOX_NET};
 use std::path::Path;
 use std::sync::Arc;
@@ -58,14 +58,6 @@ pub(crate) fn session_net(
         GhLaunch::Direct,
         host_secrets(env, engine_key),
     )
-}
-
-/// S11: yolo gives bash the network whatever `oxa.sandbox.net` says; the setting still applies to
-/// auto and standard. Say so at the start instead of ignoring the setting silently. Enforcement
-/// does not change, and an offline session has no bash network in any mode, so it is not noted.
-pub(crate) fn yolo_net_notice(level: PermissionMode, net: Option<&str>, offline: bool) -> Option<String> {
-    (level == PermissionMode::Yolo && !offline && !sandbox_net_setting(net))
-        .then(|| format!("yolo: bash has the network; {SETTING_SANDBOX_NET}=off applies to auto/standard"))
 }
 
 /// Acceptance commands keep the user's network policy without GitHub authentication.
@@ -476,28 +468,27 @@ pub(crate) fn policy_from(flag_offline: bool, env: &Env, user: &Settings) -> (bo
 }
 
 /// Install the process network policy (`oxa_proto::set_net_policy`) before anything connects.
-pub(crate) fn install(flag_offline: bool, env: &Env, session_dir: Option<&Path>, cwd: &Path) {
+pub(crate) fn install(flag_offline: bool, env: &Env, session_dir: Option<&Path>, cwd: &Path) -> Settings {
     let user = match dirs_from_env(env, session_dir) {
         Ok(dirs) => Settings::load(&dirs, cwd, false),
         Err(_) => Settings::default(),
     };
     let (offline, allow_remote) = policy_from(flag_offline, env, &user);
     oxa_proto::set_net_policy(offline, allow_remote);
+    user
 }
 
 /// P3 at startup: the engine endpoint must be loopback unless `oxa.engine.allowRemote` (and
 /// never a remote one while offline). The same check runs at every engine connect.
 pub(crate) fn check_endpoint(base_url: &str) -> Result<(), OxaError> {
-    match oxa_proto::url_host(base_url) {
-        Some(host) => oxa_proto::check_engine_host(&host),
-        None => Ok(()), // not a URL: `HttpEngine::new` reports it
-    }
+    oxa_engine::Url::parse(base_url)?.check_engine_host()
 }
 
 /// P3: the one startup notice for an allowed remote engine.
 pub(crate) fn endpoint_notice(base_url: &str) -> Option<(Level, String)> {
-    let host = oxa_proto::url_host(base_url)?;
-    (!oxa_proto::is_loopback_host(&host)).then(|| (Level::Warning, oxa_proto::remote_engine_notice(&host)))
+    let url = oxa_engine::Url::parse(base_url).ok()?;
+    (!url.tls && !oxa_proto::is_loopback_host(&url.host))
+        .then(|| (Level::Warning, oxa_proto::remote_engine_notice(&url.host)))
 }
 
 #[cfg(test)]
@@ -793,22 +784,5 @@ mod tests {
         // Only untrusted entries: nothing.
         let only = sep(&[proj.to_str().unwrap(), "rel"]);
         assert_eq!(trusted_executable("gh", Some(&only), Some(&proj)), None);
-    }
-
-    #[test]
-    fn yolo_start_notes_net_off() {
-        // S11: yolo ignores `oxa.sandbox.net=off`; the start says so, and enforcement is unchanged.
-        let note = yolo_net_notice(PermissionMode::Yolo, Some("off"), false).expect("a notice");
-        assert!(
-            note.contains("oxa.sandbox.net=off applies to auto/standard"),
-            "{note}"
-        );
-        assert!(!note.contains('\n'));
-        // Nothing to say when the network is on, when the setting is unset, in other modes, or
-        // when offline already removes the bash network.
-        assert_eq!(yolo_net_notice(PermissionMode::Yolo, None, false), None);
-        assert_eq!(yolo_net_notice(PermissionMode::Yolo, Some("on"), false), None);
-        assert_eq!(yolo_net_notice(PermissionMode::Auto, Some("off"), false), None);
-        assert_eq!(yolo_net_notice(PermissionMode::Yolo, Some("off"), true), None);
     }
 }

@@ -72,7 +72,7 @@ fn state(env: &TestEnv, turns: Vec<ScriptTurn>, settings: Settings) -> (SessionS
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: ThinkingLevel::Off,

@@ -5,7 +5,7 @@ use oxa_interactive::{
     oxa_activity_line, oxa_footer, oxa_hint_bar, oxa_hud, oxa_splash, oxa_title_text, Activity, BudgetMeter,
     BudgetScope, BudgetUnit, HeaderInfo, HintContext, Skin, StatusModel, ViewModel,
 };
-use oxa_proto::{Mode, ThinkingLevel};
+use oxa_proto::{Autonomy, Mode, ThinkingLevel};
 use oxa_tui::{strip_ansi, visible_width, ColorMode, Theme};
 
 /// A coloured theme (the `oxa` palette may still be plain while U1 lands).
@@ -23,6 +23,7 @@ fn full_status() -> StatusModel {
         model: "qwen3-coder-30b".to_string(),
         thinking: Some(ThinkingLevel::Medium),
         mode: Some(Mode::Workspace),
+        autonomy: Autonomy::Yolo,
         context_tokens: 15_000,
         n_ctx: 33_000,
         last_cached: Some(14_737),
@@ -137,12 +138,10 @@ fn hud_is_one_line_that_fits_every_width() {
 }
 
 #[test]
-fn hud_snapshot_at_121_columns() {
+fn hud_snapshot_includes_every_segment_at_full_width() {
     let st = full_status();
     let line = strip_ansi(&hud(&st, 158, &colour()));
-    // #1512 S3: the full line (with the guard and the location segment) fits in 158 columns:
-    // no segment is dropped.
-    let expected = " OXA │ qwen3-coder-30b · medium │ CTX █████░░░░░ 45% 15k/33k │ CACHE █████ 99% │ 42.1 tok/s │ ● READY │ standard │ no sandbox · dangerous commands ask │ local";
+    let expected = " OXA │ qwen3-coder-30b · medium │ CTX █████░░░░░ 45% 15k/33k │ CACHE █████ 99% │ 42.1 tok/s │ ● READY │ standard │ no sandbox │ local";
     assert_eq!(line, expected);
 }
 
@@ -195,13 +194,14 @@ fn hud_segments_appear_monotonically_as_width_grows() {
 #[test]
 fn hud_drops_speed_first() {
     let st = full_status();
-    // #1512 S3: the full line with the guard is 158 columns.
-    let at_120 = plain_hud(&st, 158);
-    assert!(at_120.contains("tok/s"), "the full line fits in 158: {at_120:?}");
-    // 13 columns less drops only the speed segment, the first drop.
-    let at_100 = plain_hud(&st, 145);
-    assert!(!at_100.contains("tok/s"), "speed is the first drop: {at_100:?}");
-    assert!(at_100.contains("CACHE 99%") || at_100.contains("CACHE █████ 99%"));
+    let full = plain_hud(&st, 160);
+    assert!(full.contains("tok/s"), "{full:?}");
+    let narrower = plain_hud(&st, 128);
+    assert!(
+        !narrower.contains("tok/s"),
+        "speed is the first drop: {narrower:?}"
+    );
+    assert!(narrower.contains("CACHE █████ 99%"), "{narrower:?}");
 }
 
 #[test]
@@ -1001,7 +1001,7 @@ fn splash_has_logo_and_part_of_suite_at_120() {
     let text = strip_ansi(&lines.join("\n"));
     assert!(text.contains("▄▀▀▄ ▀▄ ▄▀ ▄▀▀▄"), "{text}");
     assert!(text.contains("OXA v0.2.0"), "{text}");
-    assert!(text.contains("part of ox-llm"), "{text}");
+    assert!(text.contains("written by Oscar"), "{text}");
     assert!(text.contains("qwen3-coder-30b"), "{text}");
     assert!(text.contains("http://127.0.0.1:8090"), "{text}");
     assert!(text.contains("theme oxa"), "{text}");

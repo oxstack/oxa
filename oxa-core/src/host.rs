@@ -23,8 +23,8 @@ use crate::agent_loop::persist;
 use crate::{SessionState, Shared, ToolSelection};
 use oxa_proto::{
     codes, tool_errors, Access, AgentEvent, Answer, CompactReason, DangerAnswer, Decision, Delivery, Entry,
-    EntryBody, EventSink, ExecSpec, Exposure, HookPoint, HookReply, Hooks, Host, HostAction, Level, OxaError,
-    Tool, ToolCtx, Ui, Value, WireMsg,
+    EntryBody, EventSink, ExecSpec, Exposure, HookPoint, HookReply, Hooks, Host, HostAction, Level, Mode,
+    OxaError, Tool, ToolCtx, Ui, Value, WireMsg,
 };
 use serde_json::json;
 use std::sync::atomic::Ordering;
@@ -1169,6 +1169,9 @@ fn gate_pinned_in(
 
 /// Sandboxed command: policy first, then the sandbox (no unsandboxed fallback).
 fn exec_gated(st: &mut SessionState, mut spec: ExecSpec, ui: &mut dyn Ui) -> Result<Value, OxaError> {
+    if st.mode == Mode::Plan {
+        spec.writable = false;
+    }
     if spec.net {
         oxa_proto::check_online("a command with network access")?; // P4: no network grant offline
     }
@@ -1479,7 +1482,7 @@ mod tests {
     use super::*;
     use crate::Handle;
     use oxa_config::{Dirs, Settings};
-    use oxa_proto::{Autonomy, Engine, FrozenPrefix, HeadlessUi, Mode, ThinkingLevel, VecSink, YoloSwitch};
+    use oxa_proto::{Autonomy, Engine, FrozenPrefix, HeadlessUi, ThinkingLevel, VecSink, YoloSwitch};
     use oxa_sandbox::NoSandbox;
     use oxa_session::{MemStore, SessionStore, Transcript, Tree};
 
@@ -1524,7 +1527,8 @@ mod tests {
                 sections: Vec::new(),
                 tools_json: String::new(),
                 sha256: [0u8; 32],
-            },
+            }
+            .into(),
             model: info.model.clone(),
             thinking: ThinkingLevel::Off,
             mode: Mode::Workspace,
@@ -1887,6 +1891,48 @@ mod tests {
         let (level, text) = notice.expect("a notice in the event stream");
         assert!(matches!(level, Level::Warning), "{text}");
         assert!(text.starts_with("Needs owner approval (request "), "{text}");
+    }
+
+    #[test]
+    fn extension_exec_mounts_the_workspace_read_only_in_plan() {
+        struct RecordMount(Mutex<Option<bool>>);
+        impl oxa_proto::Sandbox for RecordMount {
+            fn check(&self) -> Result<(), OxaError> {
+                Ok(())
+            }
+
+            fn bwrap_args(&self, _: &ExecSpec) -> Vec<String> {
+                Vec::new()
+            }
+
+            fn run(
+                &self,
+                spec: &ExecSpec,
+                _: &oxa_proto::CancelToken,
+                _: &mut dyn FnMut(&[u8]),
+            ) -> oxa_proto::ExecResult {
+                *self.0.lock().unwrap() = Some(spec.writable);
+                oxa_proto::ExecResult::default()
+            }
+        }
+
+        let mut f = fixture();
+        let sandbox = Arc::new(RecordMount(Mutex::new(None)));
+        f.st.sandbox = sandbox.clone();
+        let spec = ExecSpec {
+            command: "pwd".into(),
+            cwd: f.st.cwd.clone(),
+            writable: true,
+            net: false,
+            timeout_s: None,
+            env: Vec::new(),
+        };
+        let mut ui = HeadlessUi::default();
+        for (mode, writable) in [(Mode::Workspace, true), (Mode::Plan, false)] {
+            f.st.mode = mode;
+            exec_gated(&mut f.st, spec.clone(), &mut ui).expect("run extension command");
+            assert_eq!(*sandbox.0.lock().unwrap(), Some(writable));
+        }
     }
 
     /// An extension's own `cwd` never moves the workspace boundary: `rm -rf` of an absolute

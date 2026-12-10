@@ -369,7 +369,7 @@ fn direct_shell_script_filename_follows_normal_mode_permissions() {
         );
         assert_eq!(
             decide_in(&cwd, Mode::Ask, Autonomy::Yolo, command),
-            Decision::Allow,
+            Decision::Ask,
             "{command}"
         );
     }

@@ -2,10 +2,9 @@
 //! worktree. Pure functions only: nothing here spawns a process or touches the filesystem; the
 //! caller runs the argv it gets back.
 //!
-//! * **Permission ladder.** plan < ask < workspace (standard) < auto < yolo. A worker never runs
+//! * **Permission ladder.** plan < ask < workspace < auto < standard. A worker never runs
 //!   wider than its parent: a requested mode above the parent's ceiling is clamped to it and a
-//!   notice is returned. A worker without a requested mode inherits its parent's ceiling (yolo
-//!   parent, yolo worker; auto, auto; workspace, workspace; plan, plan); an explicit narrower
+//!   notice is returned. A worker without a requested mode inherits its parent's ceiling; an explicit narrower
 //!   mode still wins.
 //! * **Worktrees.** `git -c core.hooksPath=/dev/null worktree add --no-checkout -b agent/<name>
 //!   <repo-parent>/.oxa-worktrees/<repo>/<name> <base>`: metadata only on the host, so no hook,
@@ -39,7 +38,7 @@ impl WorkerMode {
             WorkerMode::Ask => "ask",
             WorkerMode::Workspace => "workspace",
             WorkerMode::Auto => "auto",
-            WorkerMode::Yolo => "yolo",
+            WorkerMode::Yolo => "standard",
         }
     }
 }
@@ -72,6 +71,7 @@ pub struct WorkerSpec {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Narrowing {
     pub offline: bool,
+    pub sandbox: bool,
     /// An explicit `--no-approve` must not fall back to project auto-trust in the child.
     pub no_approve: bool,
     /// `--no-context-files`: do not rediscover repository instructions in the worker checkout.
@@ -112,9 +112,9 @@ pub fn valid_name(name: &str) -> bool {
 fn ceiling(parent_mode: Mode, parent_autonomy: Autonomy) -> WorkerMode {
     match (parent_mode, parent_autonomy) {
         (Mode::Plan, _) => WorkerMode::Plan,
+        (Mode::Ask, _) => WorkerMode::Ask,
         (_, Autonomy::Yolo) => WorkerMode::Yolo,
         (_, Autonomy::Auto) => WorkerMode::Auto,
-        (Mode::Ask, Autonomy::Standard) => WorkerMode::Ask,
         (Mode::Workspace, Autonomy::Standard) => WorkerMode::Workspace,
     }
 }
@@ -215,6 +215,7 @@ pub(super) fn scope_args(
     }
     for (on, flag) in [
         (n.offline, "--offline"),
+        (n.sandbox, "--sandbox"),
         (n.no_approve, "--no-approve"),
         (n.no_context_files, "--no-context-files"),
         (n.no_tools, "--no-tools"),
@@ -341,11 +342,11 @@ mod tests {
         let (args, notice) =
             child_argv(&spec(Some(WorkerMode::Yolo)), Mode::Workspace, Autonomy::Standard).unwrap();
         assert_eq!(perm(&args), "workspace");
-        assert!(!args.iter().any(|a| a == "yolo"));
+        assert!(!args.iter().any(|a| a == "standard"));
         assert!(notice.is_some());
         // No requested mode under a yolo parent: yolo, no notice.
         let (args, notice) = child_argv(&spec(None), Mode::Workspace, Autonomy::Yolo).unwrap();
-        assert_eq!(perm(&args), "yolo");
+        assert_eq!(perm(&args), "standard");
         assert!(notice.is_none());
         // An explicit narrower mode under yolo still wins.
         let (args, notice) = child_argv(
@@ -364,7 +365,7 @@ mod tests {
         // Yolo parent with yolo asked for explicitly: yolo, no notice.
         let (args, notice) =
             child_argv(&spec(Some(WorkerMode::Yolo)), Mode::Workspace, Autonomy::Yolo).unwrap();
-        assert_eq!(perm(&args), "yolo");
+        assert_eq!(perm(&args), "standard");
         assert!(notice.is_none());
         // Yolo parent, plan table mode: still plan.
         let (args, _) = child_argv(&spec(Some(WorkerMode::Yolo)), Mode::Plan, Autonomy::Yolo).unwrap();
@@ -379,15 +380,15 @@ mod tests {
             child_argv(&spec(Some(WorkerMode::Auto)), Mode::Workspace, Autonomy::Auto).unwrap();
         assert_eq!(perm(&auto_args), "auto");
         assert!(notice.is_none());
-        // The same effective mode with an ask table: auto as well.
+        // An explicit ask table remains the ceiling.
         let (args, notice) = child_argv(&spec(Some(WorkerMode::Auto)), Mode::Ask, Autonomy::Auto).unwrap();
-        assert_eq!(perm(&args), "auto");
-        assert!(notice.is_none());
+        assert_eq!(perm(&args), "ask");
+        assert!(notice.is_some());
         // An auto parent never widens to yolo, even when yolo is asked for.
         let (args, notice) =
             child_argv(&spec(Some(WorkerMode::Yolo)), Mode::Workspace, Autonomy::Auto).unwrap();
         assert_eq!(perm(&args), "auto");
-        assert!(!args.iter().any(|a| a == "yolo"));
+        assert!(!args.iter().any(|a| a == "standard"));
         assert!(notice.is_some());
         // An auto parent with no requested mode inherits auto.
         let (args, notice) = child_argv(&spec(None), Mode::Workspace, Autonomy::Auto).unwrap();
@@ -400,7 +401,7 @@ mod tests {
         // The workspace child above is the standard-prompts case, and it still reads that way.
         let pair = ["--permission-mode".to_string(), "workspace".to_string()];
         let parsed = crate::parse_args(&pair, &[]).unwrap();
-        assert_eq!(parsed.level, Some(oxa_proto::PermissionMode::Standard));
+        assert_eq!(parsed.level, Some(oxa_proto::PermissionMode::Ask));
     }
 
     #[test]
@@ -468,6 +469,7 @@ mod tests {
         let mut spec = spec(None);
         spec.narrowing = Narrowing {
             offline: true,
+            sandbox: true,
             no_approve: true,
             no_context_files: true,
             tools: Some(vec!["read".into(), "grep".into()]),
@@ -482,6 +484,7 @@ mod tests {
         let (args, _) = child_argv(&spec, Mode::Workspace, Autonomy::Standard).unwrap();
         for expected in [
             "--offline",
+            "--sandbox",
             "--no-approve",
             "--no-context-files",
             "--tools=read,grep",

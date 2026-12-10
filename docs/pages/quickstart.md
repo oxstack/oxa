@@ -2,13 +2,13 @@
 
 This page takes an installed `oxa` to its first prompt, on a cloud model or on a local one. To install it, see [install.md](install.md). For every flag see [cli.md](cli.md); for the terminal UI see [usage.md](usage.md).
 
-`oxa` is the front door of the ox suite. It talks to the cloud providers itself and it starts the local engine itself. There is no other program to start first.
+Oxa connects directly to cloud providers and compatible Chat Completions servers. For local GGUF models, it can manage an installed OXE server.
 
 ## Requirements
 
 - `oxa` on your `PATH`, or its full path ([install.md](install.md)).
-- A model: a provider key for a cloud model, or a GGUF file and the `oxe` engine for a local model.
-- For the bash tool on Linux: `bubblewrap` (`bwrap`) installed and unprivileged user namespaces enabled. Without a usable `bwrap` the bash tool is disabled and oxa says so at startup. On macOS there is no OS sandbox; see [modes.md](modes.md#macos).
+- A model available through a supported provider, a compatible Chat Completions server, or an OXE installation with a GGUF file.
+- For Bash isolation on Linux, install `bubblewrap` (`bwrap`) and enable unprivileged user namespaces. Direct sessions use host Bash by default. See [Permission modes](modes.md).
 
 ## Cloud models
 
@@ -137,9 +137,9 @@ The sign-in is experimental. `oxa logout chatgpt` removes the saved token. See [
 
 Usage is written to a private ledger in `~/.oxa/agent/cloud-ledger/`. In a session, `/usage` shows the session's statistics; `oxa usage --json` prints today's sums per pool. `--offline` refuses every cloud request.
 
-## Local models
+## Local models through OXE
 
-A local model is a GGUF file on your disk. The `oxe` engine runs it on the CPU. oxa owns the engine: it starts `oxe-server` when the first request needs it, keeps one model loaded, and unloads it after two hours without a request.
+Oxa can manage an installed OXE server for CPU inference with GGUF files. It starts `oxe-server` when the first request needs it, keeps one model loaded, and unloads it after two hours without a request.
 
 Wire a model in with one command, in your own terminal:
 
@@ -172,15 +172,34 @@ What to expect:
 
 Local and cloud models work side by side: with both turned on, `/model` lists them together. The settings that `oxa local add` writes are described in the [native local configuration](../../oxc-local/CONFIGURATION.md).
 
-## Another engine
+## A Chat Completions server
 
-oxa can also talk to any server that speaks the OpenAI-compatible HTTP API, for example an engine you start by hand. Name its address in `OXA_ENGINE_URL`, or list several endpoints in `~/.oxa/agent/models.json`:
+Point Oxa at a running HTTP endpoint that offers model discovery and streaming Chat Completions.
 
 ```console
-$ export OXA_ENGINE_URL=http://127.0.0.1:8080
+$ export OXA_ENGINE_URL=http://127.0.0.1:8080/v1
+$ oxa --list-models
+$ oxa --model <listed-model>
 ```
 
-When no model is configured at all, oxa has nothing to talk to. It stops with one line that names the address it tried, and exit code 2.
+A URL ending in `/v1` uses the standard routes directly. A root URL also works. Oxa uses the model's reported context and output sizes when present. When the listing omits them, Oxa budgets for an 8,192-token context and up to 2,048 output tokens. Tool calling depends on the selected model and server. To set limits for a
+server that omits them, add an endpoint to `~/.oxa/agent/models.json`.
+
+```json
+{
+  "default": "local",
+  "providers": {
+    "local": {
+      "api": "openai-completions",
+      "baseUrl": "http://127.0.0.1:8080/v1",
+      "contextWindow": 32768,
+      "maxOutputTokens": 4096
+    }
+  }
+}
+```
+
+See [provider settings](settings.md) for HTTPS providers and [engine support](engine-support.md) for optional OXE features.
 
 ## First prompt
 
@@ -193,7 +212,9 @@ $ oxa
 
 oxa opens the full-screen interface. Type a request in the editor at the bottom and press Enter. The model reads files with its tools, and the answer appears in the transcript above the editor. Ctrl+C clears the editor, Ctrl+D exits when the editor is empty, and Escape stops a running turn. `/model` switches the model, and the `defaultModel` setting chooses the one to start with.
 
-The default permission mode is `auto`: oxa does not stop to ask, bash runs in the sandbox, and the file tools still refuse credentials and other protected paths. Use `--standard` to be asked before writes outside the project, or `--yolo` for full access without the sandbox. Bash has network access by default, so a command can send what it reads to a host. [modes.md](modes.md) explains each mode.
+Direct sessions default to `standard` and use your account's access. Choose `--ask` to
+approve actions outside the workspace, `--auto` to protect sensitive file paths, or
+`--sandbox` to isolate Bash. See [permission modes](modes.md).
 
 ## Print mode
 
@@ -238,7 +259,7 @@ Session files are written with mode `0600` in `0700` directories, and the MCP to
 
 ## Next steps
 
-- [modes.md](modes.md): standard, auto, yolo and plan.
+- [modes.md](modes.md): standard, ask, auto and plan.
 - [usage.md](usage.md): the interface, keys and slash commands.
 - [cli.md](cli.md): every flag and subcommand.
 - [security.md](security.md): what the model can reach, and how to limit it.

@@ -28,7 +28,6 @@ Tool names, descriptions and schemas are part of the system prompt. They stay th
 
 ## Choosing tools
 
-In a headless run (`-p`, `--mode json`) with the output diet on, the prompt adds one integrity rule: solve the task yourself, do not look up its ready-made solution online and do not read verifier, grader or hidden-test files. The `oxa_result` record reports `web_lookups`, the number of `web_search` calls. It is a prompt rule and a count, not a block: a tool call is never refused because of it.
 
 | Option or setting | Effect |
 |---|---|
@@ -64,10 +63,12 @@ A command with a part that runs detached (an `&` outside quotes, anywhere in the
 
 ## Before a run ends
 
-One decision runs before a run or goal ends. Each open fact gets at most one extra turn per run, then the run ends with a warning and a record; nothing blocks.
+Oxa records unresolved work at the end of the run. Each enabled finish check can ask for one extra turn.
 
 - A run that changed files (a file tool, or a `bash` call that changed the work folder) and ran no passing check afterwards is asked to run the project's check, or to say in one line why none exists (`oxa.done.proveIt`, off by default). A read-only run is never asked. The `oxa_result` record carries `proved` (`true`, `false`, or `null` for a read-only run). The work-folder fingerprint that sees `bash` edits is now also taken when only this setting is on.
-- A goal that completes, or a headless run that ends, while background jobs still run is asked to wait for them or stop them (`oxa.done.waitForJobs`); a headless run's jobs stop when it ends. An interactive chat is never asked, so a dev server costs no turn. The record carries `jobs_running`.
+- A finished goal or headless run reports any active background jobs in `jobs_running`. Set `oxa.done.waitForJobs` to `true` for one extra turn to wait for or stop those jobs. Jobs started by a headless run stop when it exits.
+
+Print and JSON runs accept a final plan or question as the model’s answer. An active goal continues according to its goal state.
 
 ## Repair turn
 
@@ -83,11 +84,15 @@ At most two repairs can follow each other. A valid tool call resets the count. T
 
 ## Repeated calls
 
-A model can get stuck making the same tool call again and again. When a call (any tool: `read`, `bash`, `grep`, `find`, `ls`, `web_search`, MCP and extension tools) has returned the same result three times in a row, with the same arguments and nothing else in between, oxa still runs it but sends a short note instead of the result: the result is unchanged and already in the conversation, change approach. Failing results count too. If the repeats go on, the second note is the last before a warning: the next identical call adds one warning to the transcript, shown and kept in the session, with the remedy (send a more specific instruction, or switch model with `/model`) — and the run continues, so a later reply can still finish the task. An `edit` or `write` that failed changed nothing, so it does not end the run: `read`, failing `edit`, `read`, failing `edit` is caught like the plain repeat. A re-run after a successful edit or any other call, a command whose output changed (a test after a fix, a polling command), or the same call after a new prompt is never affected.
+Set `oxa.toolRepeatGuard: true` to substitute a note for repeated tool results. When a call (any tool: `read`, `bash`, `grep`, `find`, `ls`, `web_search`, MCP and extension tools) has returned the same result three times in a row, with the same arguments and nothing else in between, oxa still runs it but sends a short note instead of the result: the result is unchanged and already in the conversation, change approach. Failing results count too. If the repeats go on, the second note is the last before a warning: the next identical call adds one warning to the transcript, shown and kept in the session, with the remedy (send a more specific instruction, or switch model with `/model`) — and the run continues, so a later reply can still finish the task. An `edit` or `write` that failed changed nothing, so it does not end the run: `read`, failing `edit`, `read`, failing `edit` is caught like the plain repeat. A re-run after a successful edit or any other call, a command whose output changed (a test after a fix, a polling command), or the same call after a new prompt is never affected.
 
-`oxa.toolRepeatGuard: false` turns this off.
+A configured worker advisor with the `repeat_guard` trigger also enables the guard. Set `oxa.toolRepeatGuard: false` to disable it explicitly.
 
 Loops that vary too much for this guard (calls that alternate, output with a timestamp), or one that keeps repeating after the warning, are not ended by it. To bound any of them, set `oxa.maxTurns` to a number of model replies: a run that reaches it ends with a `turn_limit` error. It is off by default.
+
+## Repeated stream output
+
+Oxa preserves repeated output by default. Set `oxa.streamRepeatGuard` to `true` in user settings to stop a reply when it detects three consecutive copies of a long block in the answer or reasoning. The interrupted text stays visible for review and is excluded from future requests.
 
 ## CI polling
 
@@ -148,7 +153,7 @@ normal permission checks remain in force.
 - Interrupting the parent stops the child: SIGTERM to its process group, then SIGKILL after 2 seconds.
 - Plan mode refuses the tool, because it runs a process.
 
-The tool is on by default when the session's model is not Flash and its context window is at least 32K. `oxa.subagent.enabled` sets it explicitly, and `oxa.subagent.smallContext: true` allows it on a smaller window. A child cannot run `subagent` itself (depth 1); a fork child's shared prefix still lists it, and calling it there comes back as an unknown tool.
+The tool is available when at least one agent is configured. Set `oxa.subagent.enabled: false` to turn it off. A child cannot run `subagent` itself (depth 1); a fork child's shared prefix still lists it, and calling it there comes back as an unknown tool.
 
 ## web_search
 

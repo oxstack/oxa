@@ -180,9 +180,9 @@ pub enum Autonomy {
 impl Autonomy {
     pub fn as_str(self) -> &'static str {
         match self {
-            Autonomy::Standard => "standard",
+            Autonomy::Standard => "ask",
             Autonomy::Auto => "auto",
-            Autonomy::Yolo => "yolo",
+            Autonomy::Yolo => "standard",
         }
     }
     fn from_u8(v: u8) -> Autonomy {
@@ -201,70 +201,73 @@ impl Autonomy {
     }
 }
 
-/// The permission modes the user picks (#202): `standard` (prompts), `auto` (no prompts,
-/// sandbox and deny-list on; the default of a fresh install), `yolo` (full access) and `plan`
-/// (read-only). `permissions.defaultMode` holds one of these names.
+/// Public permission modes. Standard gives a direct owner session full access by default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PermissionMode {
-    Standard,
+    Ask,
     Auto,
-    Yolo,
+    Standard,
     Plan,
 }
 
 impl PermissionMode {
     pub const ALL: [PermissionMode; 4] = [
-        PermissionMode::Standard,
+        PermissionMode::Ask,
         PermissionMode::Auto,
-        PermissionMode::Yolo,
+        PermissionMode::Standard,
         PermissionMode::Plan,
     ];
     /// The mode of a fresh install.
-    pub const DEFAULT: PermissionMode = PermissionMode::Auto;
+    pub const DEFAULT: PermissionMode = PermissionMode::Standard;
     pub fn as_str(self) -> &'static str {
         match self {
-            PermissionMode::Standard => "standard",
+            PermissionMode::Ask => "ask",
             PermissionMode::Auto => "auto",
-            PermissionMode::Yolo => "yolo",
+            PermissionMode::Standard => "standard",
             PermissionMode::Plan => "plan",
         }
     }
     pub fn parse(s: &str) -> Option<PermissionMode> {
-        Self::ALL.into_iter().find(|m| m.as_str() == s.trim())
+        let name = s.trim();
+        if name == "yolo" {
+            return Some(Self::Standard);
+        }
+        Self::ALL.into_iter().find(|m| m.as_str() == name)
     }
-    /// How much the mode allows: plan < standard < auto < yolo. A project's settings may only
+    /// How much the mode allows: plan < ask < auto < standard. A project's settings may only
     /// pick a mode whose rank is not above the user's.
     pub fn rank(self) -> u8 {
         match self {
             PermissionMode::Plan => 0,
-            PermissionMode::Standard => 1,
+            PermissionMode::Ask => 1,
             PermissionMode::Auto => 2,
-            PermissionMode::Yolo => 3,
+            PermissionMode::Standard => 3,
         }
     }
     /// The autonomy level of the mode (plan keeps prompts as they are: it denies itself).
     pub fn autonomy(self) -> Autonomy {
         match self {
             PermissionMode::Auto => Autonomy::Auto,
-            PermissionMode::Yolo => Autonomy::Yolo,
-            PermissionMode::Standard | PermissionMode::Plan => Autonomy::Standard,
+            PermissionMode::Standard => Autonomy::Yolo,
+            PermissionMode::Ask | PermissionMode::Plan => Autonomy::Standard,
         }
     }
     /// The mode shown for a session's table mode and the process's autonomy.
     pub fn of(mode: Mode, autonomy: Autonomy) -> PermissionMode {
         match (mode, autonomy) {
             (Mode::Plan, _) => PermissionMode::Plan,
-            (_, Autonomy::Standard) => PermissionMode::Standard,
+            (Mode::Ask, _) => PermissionMode::Ask,
+            (_, Autonomy::Standard) => PermissionMode::Ask,
             (_, Autonomy::Auto) => PermissionMode::Auto,
-            (_, Autonomy::Yolo) => PermissionMode::Yolo,
+            (_, Autonomy::Yolo) => PermissionMode::Standard,
         }
     }
-    /// The mode key's cycle: standard -> auto -> yolo -> standard (plan -> standard).
+    /// The mode key's cycle: ask -> auto -> standard -> ask (plan -> ask).
     pub fn next(self) -> PermissionMode {
         match self {
-            PermissionMode::Standard => PermissionMode::Auto,
-            PermissionMode::Auto => PermissionMode::Yolo,
-            PermissionMode::Yolo | PermissionMode::Plan => PermissionMode::Standard,
+            PermissionMode::Ask => PermissionMode::Auto,
+            PermissionMode::Auto => PermissionMode::Standard,
+            PermissionMode::Standard | PermissionMode::Plan => PermissionMode::Ask,
         }
     }
     /// One line on what the mode does (start notices, stderr in print/rpc runs, the picker).
@@ -276,23 +279,17 @@ impl PermissionMode {
     /// ask (#1512 S3: interactive runs are unsandboxed by default and the floor prompt stays).
     pub fn describe_with(self, os_sandbox: bool) -> &'static str {
         match (self, os_sandbox) {
+            (PermissionMode::Ask, true) => {
+                "prompts for commands and writes; sandbox and protected paths apply"
+            }
+            (PermissionMode::Ask, false) => "prompts for commands and writes; host Bash requires approval",
+            (PermissionMode::Auto, true) => "allow routine operations and keep protected paths",
+            (PermissionMode::Auto, false) => "allow routine operations; host Bash with protected file paths",
             (PermissionMode::Standard, true) => {
-                "prompts before actions outside the workspace; sandbox and deny-list on"
+                "full file-tool access; Bash uses the selected workspace sandbox"
             }
             (PermissionMode::Standard, false) => {
-                "prompts before actions outside the workspace; no OS sandbox, dangerous commands \
-                 ask; deny-list on"
-            }
-            (PermissionMode::Auto, true) => {
-                "no prompts; the bash sandbox, the deny-list and the protected paths stay on"
-            }
-            (PermissionMode::Auto, false) => {
-                "no prompts; no OS sandbox, dangerous commands still ask; the deny-list and \
-                 protected paths stay on"
-            }
-            (PermissionMode::Yolo, _) => {
-                "full access: no prompts, bash runs without the sandbox in your own environment, \
-                 no deny-list and no protected paths for the file tools"
+                "full access: no routine prompts, Bash and file tools use your account's access"
             }
             (PermissionMode::Plan, _) => "read-only: plans, writes nothing",
         }

@@ -473,6 +473,8 @@ fn tree_branch_children_roots() {
     assert_eq!(tree.leaf(), "g", "the last entry in file order is the leaf");
     let ids = |v: Vec<&Entry>| v.iter().map(|e| e.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(tree.branch("b")), ["r", "a", "b"]);
+    assert_eq!(ids(tree.branch_from("b").collect()), ["b", "a", "r"]);
+    assert_eq!(ids(tree.branch_from("g").collect()), ["g"]);
     assert_eq!(ids(tree.branch("r")), ["r"]);
     assert!(tree.branch("zzz").is_empty());
     assert_eq!(ids(tree.children("a")), ["b", "c"]);

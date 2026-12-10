@@ -116,7 +116,7 @@ fn state_with(
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: model.to_string(),
         thinking: ThinkingLevel::Medium,
@@ -165,6 +165,10 @@ fn state(env: &TestEnv, turns: Vec<ScriptTurn>, settings: Settings) -> (SessionS
     state_for(env, turns, settings, "fake-model")
 }
 
+fn repeat_guard_on() -> Settings {
+    Settings::from_values(serde_json::json!({"oxa": {"toolRepeatGuard": true}}), Value::Null)
+}
+
 fn read(id: &str, args: &str) -> ScriptTurn {
     ScriptTurn::tool(id, "read", args)
 }
@@ -206,7 +210,7 @@ fn identical_read_loop_warns_once_and_continues() {
     // The Block 1 shape: the same call again and again, far past the give-up point.
     let mut turns: Vec<ScriptTurn> = (0..20).map(|i| read(&format!("c{i}"), RANGE)).collect();
     turns.push(ScriptTurn::text("the bug is on line 5"));
-    let (mut st, eng) = state(&env, turns, Settings::default());
+    let (mut st, eng) = state(&env, turns, repeat_guard_on());
     let (end, events) = run(&mut st, "find the bug in a.txt");
     // #1448 warning-and-continue: the guard no longer ends the run; the scripted reply after
     // the loop still runs and finishes it.
@@ -250,7 +254,7 @@ fn the_model_can_recover_after_one_notice() {
     let env = TestEnv::new();
     let mut turns: Vec<ScriptTurn> = (0..=LIMIT).map(|i| read(&format!("c{i}"), RANGE)).collect();
     turns.push(ScriptTurn::text("the bug is on line 5"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     let (end, _) = run(&mut st, "find the bug in a.txt");
     assert_eq!(end, RunEnd::Stopped);
     let res = results(&st);
@@ -278,7 +282,7 @@ fn rereads_after_an_edit_never_trip_the_guard() {
         turns.push(read(&format!("last-{i}"), RANGE));
     }
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     let (end, _) = run(&mut st, "edit a.txt");
     assert_eq!(end, RunEnd::Stopped);
     let res = results(&st);
@@ -310,7 +314,7 @@ fn different_ranges_key_order_and_a_new_prompt() {
     // A new prompt starts afresh: the same range again is answered with its content.
     turns.push(read("n0", r#"{"path":"a.txt","limit":2}"#));
     turns.push(ScriptTurn::text("done again"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     assert_eq!(run(&mut st, "page through a.txt").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), 12);
@@ -323,19 +327,15 @@ fn different_ranges_key_order_and_a_new_prompt() {
 }
 
 #[test]
-fn the_setting_turns_the_guard_off() {
+fn repeated_results_are_forwarded_by_default() {
     let env = TestEnv::new();
     let mut turns: Vec<ScriptTurn> = (0..8).map(|i| read(&format!("c{i}"), RANGE)).collect();
     turns.push(ScriptTurn::text("done"));
-    let off = Settings::from_values(
-        serde_json::json!({"oxa": {"toolRepeatGuard": false}}),
-        Value::Null,
-    );
-    let (mut st, _eng) = state(&env, turns, off);
+    let (mut st, _eng) = state(&env, turns, Settings::default());
     assert_eq!(run(&mut st, "read").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), 8);
-    assert!(res.iter().all(|r| !is_notice(r)));
+    assert!(res.iter().all(|r| r == &res[0] && r.contains("line 5")));
 }
 
 #[test]
@@ -408,7 +408,7 @@ fn a_read_after_an_edit_in_the_same_batch_is_not_a_repeat() {
     // After the batch the edit is on the wire: the same read again is fresh content.
     turns.push(read("after", RANGE));
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     assert_eq!(run(&mut st, "edit a.txt").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), LIMIT as usize + 4, "{res:#?}");
@@ -443,7 +443,7 @@ fn identical_bash_loop_warns_once_and_continues() {
         .map(|i| bash(&format!("b{i}"), "echo 'test result: FAILED'; exit 101"))
         .collect();
     turns.push(ScriptTurn::text("done"));
-    let (mut st, eng) = state(&env, turns, Settings::default());
+    let (mut st, eng) = state(&env, turns, repeat_guard_on());
     let (end, events) = run(&mut st, "fix the failing test");
     assert_eq!(end, RunEnd::Stopped, "{end:?}");
     let res = results(&st);
@@ -485,7 +485,7 @@ fn test_reruns_after_edits_never_trip_the_guard() {
     }
     turns.push(bash("t-last", "echo 'test result: FAILED'; exit 101"));
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     assert_eq!(run(&mut st, "fix the failing test").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), 13);
@@ -504,7 +504,7 @@ fn polling_with_changing_output_never_trips_the_guard() {
         .map(|i| bash(&format!("p{i}"), "echo x >> n.txt; wc -l < n.txt"))
         .collect();
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     assert_eq!(run(&mut st, "poll").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), 8);
@@ -527,7 +527,7 @@ fn mixed_tools_never_trip_the_guard() {
         ));
     }
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     assert_eq!(run(&mut st, "look around").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), 15);
@@ -547,7 +547,7 @@ fn identical_calls_inside_one_batch_count() {
             args_raw: r#"{"command":"echo same"}"#.to_string(),
         });
     }
-    let (mut st, _eng) = state(&env, vec![batch, ScriptTurn::text("done")], Settings::default());
+    let (mut st, _eng) = state(&env, vec![batch, ScriptTurn::text("done")], repeat_guard_on());
     assert_eq!(run(&mut st, "go").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), LIMIT as usize + 1);
@@ -570,7 +570,7 @@ fn identical_suffix_after_a_different_call_in_one_batch_counts() {
             args_raw: r#"{"command":"echo same"}"#.to_string(),
         });
     }
-    let (mut st, _eng) = state(&env, vec![batch, ScriptTurn::text("done")], Settings::default());
+    let (mut st, _eng) = state(&env, vec![batch, ScriptTurn::text("done")], repeat_guard_on());
     assert_eq!(run(&mut st, "go").0, RunEnd::Stopped);
     let res = results(&st);
     assert_eq!(res.len(), LIMIT as usize + 2, "{res:#?}");
@@ -616,7 +616,7 @@ fn identical_job_polls_warn_and_continue() {
     )];
     turns.extend((0..20).map(|i| ScriptTurn::tool(&format!("p{i}"), "bash", r#"{"job":"job-1"}"#)));
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state_with(&env, turns, Settings::default(), "fake-model", t);
+    let (mut st, _eng) = state_with(&env, turns, repeat_guard_on(), "fake-model", t);
     let (end, _) = run(&mut st, "run it in the background and poll it");
     jobs.kill_all();
     assert_eq!(end, RunEnd::Stopped, "{end:?}");
@@ -652,7 +652,7 @@ fn poll_run(cmd: &str, poll: &str, sb: Arc<dyn Sandbox>) -> Vec<String> {
         &format!(r#"{{"command":"{cmd}","background":true}}"#),
     )];
     turns.extend((0..LIMIT + 3).map(|i| ScriptTurn::tool(&format!("p{i}"), "bash", poll)));
-    let (mut st, _eng) = state_with(&env, turns, Settings::default(), "fake-model", t);
+    let (mut st, _eng) = state_with(&env, turns, repeat_guard_on(), "fake-model", t);
     run(&mut st, "poll it");
     jobs.kill_all();
     results(&st)
@@ -708,7 +708,7 @@ fn identical_reads_interleaved_with_other_reads_trip_the_guard() {
         turns.push(read(&format!("b{i}"), other));
     }
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     run(&mut st, "look");
     let res = results(&st);
     assert!(is_notice(&res[2 * LIMIT as usize]), "{res:#?}");
@@ -734,7 +734,7 @@ fn identical_reads_interleaved_in_one_batch_trip_the_guard() {
         batch.tool_calls.push(call(&format!("r{i}"), "read", RANGE));
     }
     let turns = vec![batch, ScriptTurn::text("done")];
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     run(&mut st, "look");
     let res = results(&st);
     assert_eq!(res.len(), 2 * LIMIT as usize + 1, "{res:#?}");
@@ -763,7 +763,7 @@ fn an_edit_between_interleaved_batch_reads_breaks_the_run() {
         batch.tool_calls.push(call(&format!("y{i}"), n, a));
     }
     let turns = vec![batch, ScriptTurn::text("done")];
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     run(&mut st, "edit");
     let res = results(&st);
     assert!(res.iter().all(|r| !is_notice(r)), "{res:#?}");
@@ -786,7 +786,7 @@ fn identical_failed_writers_in_one_batch_warn_and_continue() {
         let (mut st, eng) = state(
             &env,
             vec![batch, ScriptTurn::text("recovering")],
-            Settings::default(),
+            repeat_guard_on(),
         );
         let (end, _) = run(&mut st, "fix a.txt");
         // The give-up point inside one batch warns; the reply after the batch still runs.
@@ -830,7 +830,7 @@ fn identical_failed_writer_suffixes_after_commands_get_notices_in_each_batch() {
             turns.push(batch);
         }
         turns.push(ScriptTurn::text("done"));
-        let (mut st, eng) = state(&env, turns, Settings::default());
+        let (mut st, eng) = state(&env, turns, repeat_guard_on());
         assert_eq!(run(&mut st, "fix a.txt").0, RunEnd::Stopped);
         let res = results(&st);
         for batch in res.as_chunks::<{ LIMIT as usize + 2 }>().0 {
@@ -857,7 +857,7 @@ fn failed_edits_between_identical_reads_do_not_break_the_run() {
         turns.push(ScriptTurn::tool(&format!("e{i}"), "edit", BAD_EDIT));
     }
     turns.push(ScriptTurn::text("done"));
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     run(&mut st, "fix a.txt");
     let res = results(&st);
     assert!(res[1].starts_with("Could not find"), "{res:#?}");
@@ -875,7 +875,7 @@ fn failed_edits_between_identical_reads_in_one_batch_do_not_break_the_run() {
         batch.tool_calls.push(call(&format!("r{i}"), "read", RANGE));
     }
     let turns = vec![batch, ScriptTurn::text("done")];
-    let (mut st, _eng) = state(&env, turns, Settings::default());
+    let (mut st, _eng) = state(&env, turns, repeat_guard_on());
     run(&mut st, "fix a.txt");
     let res = results(&st);
     assert_eq!(res.len(), 2 * LIMIT as usize + 1, "{res:#?}");
@@ -989,7 +989,7 @@ fn advisor_returns_to_the_same_worker_and_does_not_repeat_the_call() {
         } else {
             turns.push(ScriptTurn::text("Continued on the original worker."));
         }
-        let (mut st, worker) = state(&env, turns, Settings::default());
+        let (mut st, worker) = state(&env, turns, repeat_guard_on());
         let advisor = Arc::new(Advisor(AtomicUsize::new(0)));
         st.shared.bind_advisor(BoundAdvisor {
             session: st.sref.clone(),

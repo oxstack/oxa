@@ -121,7 +121,7 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         "oxa.done.waitForJobs",
         "",
     )
-    .key(Kind::Bool, "true")
+    .key(Kind::Bool, "false")
     .hidden(),
     // V020-OPTIMIZE #1 / #2: unset = on.
     // The per-prompt environment note (date, time, runtime facts): unset = on.
@@ -193,7 +193,6 @@ pub(super) const ENTRIES: &[Descriptor] = &[
     .key(Kind::Bool, "true")
     .hidden(),
     // Skills another product synced into `~/.agents/skills` (`synced/`); off = skipped.
-    // O-146: unset = on except on Flash and below 32K (`SubagentHooks::declared_for`).
     // Local children can run in their own session and prefix instead of forking.
     d(
         "oxa.subagent.isolated",
@@ -221,8 +220,8 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         .key(Kind::Bool, "true")
         .hidden()
         .user_only(),
-    // Read from the user layer only. Unset follows the mode: yolo `worker`, auto `broker`,
-    // standard `runner`.
+    // Read from the user layer only. Unset follows the mode: standard `worker`, auto `broker`,
+    // ask and plan `runner`.
     d(
         "oxa.work.workerGithub",
         Group::Advanced,

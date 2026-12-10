@@ -76,22 +76,6 @@ fn attended_host_bash_uses_the_toolchain_environment_and_scrubs_output() {
     assert_eq!(live, expected.as_bytes());
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn requiring_sandbox_at_run_start_updates_existing_bash_views() {
-    let env = TestEnv::new();
-    let (sb, _) = full(Autonomy::Standard, &env);
-    let sb = sb.with_os_sandbox(false);
-    let view = sb.with_inner(Arc::new(NoSandbox));
-    let command = spec(&env, "printf ran".into(), true);
-    let result = view.run(&command, &CancelToken::new(), &mut |_| {});
-    assert_eq!(result.exit, Some(0));
-
-    sb.require_os_sandbox();
-    let result = view.run(&command, &CancelToken::new(), &mut |_| {});
-    assert_eq!(result.exit, None);
-}
-
 #[test]
 fn yolo_runs_unsandboxed_outside_the_workspace() {
     let env = TestEnv::new();
@@ -158,13 +142,7 @@ fn switching_takes_effect_at_the_next_command() {
 
 /// A fresh directory under the system temp dir, outside the test's workspace.
 fn tempdir_outside(env: &TestEnv) -> std::path::PathBuf {
-    let base = std::env::temp_dir();
-    let name = format!(
-        "oxa-full-access-{}-{}",
-        std::process::id(),
-        env.root().display().to_string().len()
-    );
-    let dir = base.join(name);
+    let dir = env.root().join("outside-workspace");
     std::fs::create_dir_all(&dir).unwrap();
     assert!(!dir.starts_with(env.work()));
     dir

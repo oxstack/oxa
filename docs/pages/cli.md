@@ -105,7 +105,7 @@ Commands take the place of the message. They do not start a session.
 |---|---|
 | `oxa install <source> [-l]` | add a package (a git URL or a local path) to the settings and install it |
 | `oxa remove <source> [-l]` | remove a package from the settings (`uninstall` is an alias) |
-| `oxa update [source] [--extensions]` | update installed packages, all of them or the one named |
+| `oxa update [--check\|--self\|--all\|--extensions\|source]` | update the standalone executable or installed packages |
 | `oxa list` | list the installed packages |
 | `oxa work <taskfile> \| --issue N \| --pr N --model MODEL` | run tasks in separate git worktrees with external acceptance checks; `oxa work status [--json]` reads its checkpoints ([work.md](../work.md)) |
 | `oxa login chatgpt --experimental [--paste] [--replace]` | explicit owner-only native ChatGPT sign-in |
@@ -125,7 +125,7 @@ Commands take the place of the message. They do not start a session.
 | `oxa share serve --model ALIAS` | start the authenticated streaming OpenAI-compatible listener for explicitly selected native local models in a build with the `share` feature |
 | `oxa share key <add\|list\|revoke>` | owner-only guest key and daily limit management, in a build compiled with the `share` feature |
 
-| `oxa report-issue <draft\|submit>` | draft a scrubbed issue for the ox-llm repository, or post a draft after confirmation |
+| `oxa report-issue <draft\|submit>` | draft a scrubbed issue for the Oxa repository, or post a draft after confirmation |
 | `oxa wipe --session <id> \| --all [--yes] [--engine]` | remove the stored session files and spill files of one session or of all sessions. See [sessions.md](sessions.md#what-oxa-stores-and-how-to-remove-it) |
 
 `oxa work board` keeps a snapshot usable when one pull request exceeds a 100-item GitHub
@@ -150,7 +150,7 @@ Start an interactive owner session with `oxa --share-model ALIAS` to share that 
 
 Metered cloud aliases need `oxa.engine.inProcessCloud`, a configured price, and an entry in the user-only `oxa.share.remoteModels` allowlist. Choose each guest alias with `--model` for foreground serving or `--share-model` for an owner session. Personal subscription routes are excluded. Without `oxa.cloud.daily_budget_usd` there is no USD limit on guest spending (usage is still recorded, and guest request and token quotas apply); `oxa share` and the session status show a warning while that is the case.
 
-`oxa update --self`, `--all` and `--models` report that they are not supported: oxa does not update itself and does not refresh model catalogues. Update oxa by installing a new build.
+Use `oxa update` for the installed executable, `oxa update --check` to check the stable release, and `oxa update --extensions` to update declared packages. `oxa update <source>` selects a package. `oxa update --all` updates the executable and declared packages. See [install and update](install.md#updating-and-removing-oxa).
 
 `oxa report-issue draft` takes `--title <text>` (required), and the notes either inline with `--notes <text>` or from a file with `--notes-file <path>` (relative paths are taken from the current directory). It writes the draft under `issue-drafts/` in the agent directory and prints its path; it posts nothing. `oxa report-issue submit <draft>` posts it after you type `yes` in a terminal. Inside an interactive oxa session, ask for the draft to be published instead: in yolo it posts at once and shows the result; otherwise oxa shows the exact text in an approval dialog (or you type `yes`), and the model can request it but never answer it.
 
@@ -309,16 +309,18 @@ See [tools.md](tools.md) for the tool names.
 
 | Option | Meaning |
 |---|---|
-| `--permission-mode <mode>` | `standard`, `auto`, `yolo`, `plan`, or the table modes `workspace` and `ask`; default: the `permissions.defaultMode` setting, else `auto` |
-| `--standard` | permission mode standard: the permission table asks you |
-| `--auto` | permission mode auto: no prompts; the sandbox and the deny-list stay on |
-| `--yolo` | permission mode yolo, full access: no prompts, bash runs without the sandbox, no deny-list or protected paths for file tools ([security.md](security.md#standard-auto-and-yolo)) |
+| `--permission-mode <mode>` | choose standard, ask, auto or plan |
+| `--standard` | full access for direct sessions, the default |
+| `--ask` | ask before commands and writes |
+| `--auto` | allow routine operations with protected file paths |
+| `--yolo` | alias for `--standard` |
 | `--approve`, `-a` | trust the project's configuration and resources for this run |
 | `--no-approve`, `-na` | ignore the project's configuration and resources for this run |
 | `--share-model <alias>` | share one native local model during the interactive owner session in a build with the `share` feature, repeat to select more aliases |
 | `--share-bind <address>` | set an explicit bind address for `--share-model`. Sharing uses the Tailscale interface by default |
 | `--offline` | offline mode: oxa's own non-local connections are refused, bash has no network, `web_search` is off, and `!cmd` and stdio MCP servers run without network. What it does not cover is in [security.md](security.md#offline-mode) |
-| `--sandbox` | run bash and hooks in the OS sandbox (bubblewrap) for this interactive run, as `oxa.sandbox.interactive` does. Without it an interactive run has no OS sandbox: bash runs with your rights and dangerous commands ask. Unattended runs (subagents, workers, `oxa work`, headless goals) keep the sandbox |
+| `--sandbox` | run bash in the OS sandbox for this session, including when the user setting for unattended runs is off. See [modes.md](modes.md) for the relationship between yolo and sandboxing |
+| `--no-sandbox` | run model Bash with host filesystem access for this session. The last sandbox flag wins. Plan and owner-selected network restrictions still apply |
 
 See [security.md](security.md).
 
@@ -364,7 +366,6 @@ Every boolean variable takes the same eight words, in any case: `1`, `true`, `ye
 | `OXA_PACKAGE_DIR` | accepted and ignored: oxa has no package store to relocate |
 | `OXA_SYSTEM_SKILLS_DIR` | system skills directory, read last. Default `/usr/share/omarchy/default/agents/skills`; empty disables it |
 | `OXA_OFFLINE` | `1`, `true`, `yes` or `on` turns offline mode on, as `--offline` does |
-| `OXA_ALLOW_HOME_CWD` | `1`, `true`, `yes` or `on` allows a start in the home directory, `/` or a parent of home, as the user setting `oxa.allowHomeCwd` does. See [security.md](security.md#starting-in-your-home-directory) |
 | `OXA_CONFIRM_MAX_REQUEST_BYTES` | largest owner confirm request a tool child may send (title and body as JSON, in bytes). A larger request is refused unread and the command says so. Default 8 MiB |
 | `OXA_CONFIRM_READ_TIMEOUT_SECS` | seconds a tool child has to send its whole owner confirm request. Default 60 |
 | `OXA_CONFIRM_MAX_CONNECTIONS` | owner confirm requests served at once; more are answered "none" at once. Default 64 |
@@ -379,7 +380,7 @@ Every boolean variable takes the same eight words, in any case: `1`, `true`, `ye
 | `OXA_TRUST_PROJECT` | `1` or `true` acts as `--approve` for the project trust decision, for unattended runs; an explicit `--no-approve` wins. `oxa work` and lead workers do not pass it on to their children |
 | `OXA_RPC_OWNER_PRESENT` | `1` tells an RPC session that an owner can answer, so the `ask` tool is offered ([tools.md](tools.md#ask)) |
 | `OXA_LEAD_SITUATION` | owner-selected absolute path to the runner's situation document for `oxa lead`, including the Lead loop's worker signals; a relative path is refused and an unreadable or unprotected file stays unavailable |
-| `OXA_SKIP_VERSION_CHECK`, `OXA_SELF_UPDATE_COMMAND`, `OXA_TELEMETRY` | accepted and ignored: oxa has no version check, self-update or telemetry |
+| `OXA_SKIP_VERSION_CHECK`, `OXA_SELF_UPDATE_COMMAND`, `OXA_TELEMETRY` | legacy environment variables, ignored by Oxa |
 | `OXA_CACHE_RETENTION` | accepted and ignored: the engine owns its cache |
 | `OXA_SHARE_VIEWER_URL`, `OXA_RADIUS_GATEWAY` | accepted and ignored: oxa does no uploads |
 | `OXA_CLIPBOARD_OSC52` | `1`, `true`, `yes` or `on` also copies through OSC 52, the escape sequence that terminals relay to the clipboard |

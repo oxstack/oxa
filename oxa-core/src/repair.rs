@@ -177,12 +177,16 @@ fn name_char(c: char) -> bool {
 
 /// The candidate check of the module docs, then [`classify`]. `None` = not a malformed call.
 pub fn detect(turn: &AssistantTurn, tools: &[Declared<'_>]) -> Option<Cause> {
+    Some(classify(candidate(turn)?, tools))
+}
+
+fn candidate(turn: &AssistantTurn) -> Option<&str> {
     if !turn.msg.tool_calls.is_empty() || turn.finish == Finish::Length || turn.msg.role != Role::Assistant {
         return None;
     }
     let content = turn.msg.content.as_deref()?;
     let at = find_opener(content)?;
-    Some(classify(&content[at..], tools))
+    Some(&content[at..])
 }
 
 /// Classify the block that starts at an opener (`<tool_call>` or `<function=`). Checks in
@@ -337,9 +341,8 @@ fn type_fits(t: &str, v: &Value) -> bool {
 /// that is followed only by assistant replies without tool calls (and bookkeeping entries)
 /// counts; anything else on the wire ends the row.
 fn repairs_in_row(st: &SessionState) -> u32 {
-    let leaf = st.tree.leaf().to_string();
     let mut n = 0;
-    for e in st.tree.branch(&leaf).into_iter().rev() {
+    for e in st.tree.branch_from(st.tree.leaf()) {
         match &e.body {
             EntryBody::CustomMessage { custom_type, .. } if custom_type == CUSTOM_TYPE => n += 1,
             EntryBody::Msg { wire, .. } if wire.role == Role::Assistant && wire.tool_calls.is_empty() => {}
@@ -361,22 +364,24 @@ pub(crate) fn repair_turn(
     turn: &AssistantTurn,
     sink: &mut dyn EventSink,
 ) -> Result<bool, OxaError> {
-    if !st.settings.bool(SETTING, true) {
+    if st.active.direct.is_empty() || !st.settings.bool(SETTING, true) {
         return Ok(false);
     }
+    let Some(block) = candidate(turn) else {
+        return Ok(false);
+    };
     let cause = {
-        let specs: Vec<_> = st.active.direct.iter().map(|t| t.spec().clone()).collect();
-        let declared: Vec<Declared<'_>> = specs
+        let declared: Vec<Declared<'_>> = st
+            .active
+            .direct
             .iter()
+            .map(|tool| tool.spec())
             .map(|s| Declared {
                 name: &s.name,
                 schema_json: &s.schema_json,
             })
             .collect();
-        match detect(turn, &declared) {
-            Some(c) => c,
-            None => return Ok(false),
-        }
+        classify(block, &declared)
     };
     let in_row = repairs_in_row(st);
     if in_row >= MAX_IN_ROW {

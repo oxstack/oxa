@@ -74,6 +74,18 @@ pub(crate) enum AdviceResult {
     Escalate,
 }
 
+pub(crate) fn has_repeat_trigger(st: &SessionState) -> bool {
+    st.shared
+        .gate
+        .advisor
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .as_ref()
+        .is_some_and(|advisor| {
+            advisor.session == st.sref && advisor.policy.triggers.contains(&AdviceTrigger::RepeatGuard)
+        })
+}
+
 pub(crate) fn on_repeat(
     st: &mut SessionState,
     call: &ToolCall,

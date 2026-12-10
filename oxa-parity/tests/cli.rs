@@ -6,7 +6,7 @@
 //! Each row test names its source: `// pi: <doc page>` (P rows) or `// invariant: <W-id>` (A rows).
 //! Helpers: `oxa_parity::{oxa_bin, fake_bin, run_oxa, fixture}`, `oxa_fake::TestEnv`.
 
-use oxa_fake::{parse_script, FakeModel, FakeOpts, FakeServer, Recorded, TestEnv};
+use oxa_fake::{parse_script, FakeModel, FakeOpts, FakeServer, Recorded, ScriptTurn, TestEnv};
 use oxa_parity::oxa_bin;
 use oxa_proto::Role;
 use std::io::Write;
@@ -110,6 +110,112 @@ fn code(o: &Output) -> i32 {
 
 fn ok(o: &Output) {
     assert_eq!(code(o), 0, "exit code; stderr: {}", err(o));
+}
+
+#[test]
+fn chat_completions_endpoint_without_oxe_extensions_runs_a_tool() {
+    for base_path in ["", "/v1"] {
+        let env = TestEnv::new();
+        env.write("work/note.txt", "a plain endpoint can use tools");
+        let mut call = ScriptTurn::tool("read-1", "read", r#"{"path":"note.txt"}"#);
+        call.reasoning = Some("adapter-specific reasoning".into());
+        let server = FakeServer::start(
+            vec![call, ScriptTurn::text("Read the file.")],
+            FakeOpts {
+                standard_chat_only: true,
+                ..FakeOpts::default()
+            },
+        )
+        .unwrap();
+        let url = format!("{}{base_path}", server.url());
+        if base_path == "/v1" {
+            env.write(
+                "home/.oxa/agent/models.json",
+                &serde_json::json!({
+                    "default": "openai",
+                    "providers": {"openai": {
+                        "baseUrl": url,
+                        "api": "openai-completions",
+                        "contextWindow": 32768,
+                        "maxOutputTokens": 512,
+                        "maxTokensField": "max_completion_tokens",
+                        "imageInput": true
+                    }}
+                })
+                .to_string(),
+            );
+        }
+        write_fixture_png(&env);
+        let output = run(
+            &env,
+            &url,
+            &[
+                "-p",
+                "--no-session",
+                "--model",
+                "fake-model",
+                "--tools",
+                "read",
+                "Read note.txt",
+                "@img.png",
+            ],
+        );
+        ok(&output);
+        assert_eq!(out(&output).trim(), "Read the file.");
+        let requests = server.requests();
+        assert_eq!(requests.len(), 2);
+        let images = &requests[0]
+            .messages
+            .iter()
+            .find(|message| message.role == Role::User)
+            .unwrap()
+            .images;
+        if base_path == "/v1" {
+            assert_eq!(images.len(), 1, "configured image input sends the attachment");
+            assert_eq!(images[0].mime, "image/png");
+        } else {
+            assert!(images.is_empty(), "unknown image capability sends text only");
+        }
+        let receipt = requests[1]
+            .messages
+            .iter()
+            .find(|msg| msg.role == Role::Tool)
+            .unwrap();
+        assert!(receipt
+            .content
+            .as_deref()
+            .unwrap()
+            .contains("a plain endpoint can use tools"));
+        for req in &requests {
+            let body = std::str::from_utf8(&req.body).unwrap();
+            let payload: serde_json::Value = serde_json::from_str(body).unwrap();
+            if base_path == "/v1" {
+                assert_eq!(payload["max_completion_tokens"], 512);
+                assert!(payload.get("max_tokens").is_none());
+            } else {
+                assert!(payload["max_tokens"].is_u64());
+                assert!(payload.get("max_completion_tokens").is_none());
+            }
+            for key in [
+                "cache_prompt",
+                "chat_template_kwargs",
+                "reasoning_effort",
+                "reasoning_content",
+                "temperature",
+            ] {
+                assert!(!body.contains(key), "{body}");
+            }
+            assert!(req.headers.iter().all(|(key, _)| !key.starts_with("x-oxe-")));
+        }
+        assert_eq!(server.hits("GET", "/v1/models"), 1);
+        assert_eq!(server.hits("POST", "/tokenize"), 0);
+        assert_eq!(server.hits("POST", "/apply-template"), 0);
+        if base_path == "/v1" {
+            assert!(requests.iter().all(|req| req.max_tokens == 512));
+            assert_eq!(server.hits("GET", "/props"), 0);
+            assert_eq!(server.hits("GET", "/_local/status"), 0);
+        }
+    }
 }
 
 fn terminal_result(o: &Output) -> serde_json::Value {
@@ -349,11 +455,7 @@ fn cli_002() {
     assert!(first.contains("question"));
 }
 
-// invariant: W2 (stored and shown; the wire gets the fixed placeholder, never the bytes)
-#[test]
-fn cli_003() {
-    let server = fake(&turns(&["ok"]));
-    let env = TestEnv::new();
+fn write_fixture_png(env: &TestEnv) {
     // a 1x1 PNG
     let png: &[u8] = &[
         0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44, 0x52, 0x00,
@@ -363,6 +465,14 @@ fn cli_003() {
         0x82,
     ];
     std::fs::write(env.work().join("img.png"), png).expect("write png");
+}
+
+// invariant: W2 (stored and shown; the wire gets the fixed placeholder, never the bytes)
+#[test]
+fn cli_003() {
+    let server = fake(&turns(&["ok"]));
+    let env = TestEnv::new();
+    write_fixture_png(&env);
     let o = run(
         &env,
         &server.url(),
@@ -944,12 +1054,12 @@ fn cli_027() {
     assert_eq!(tool_names(&reqs[0]), names(&["read", "ls"]));
     let minus = tool_names(&reqs[1]);
     assert!(!minus.contains(&"ls".to_string()) && minus.contains(&"read".to_string()));
-    // Lead defaults include ask plus subagent where O-146 offers it.
+    // Lead defaults include ask plus subagent when an agent is configured.
     let default_minus_ls = names(&[
         "ask", "bash", "edit", "find", "grep", "read", "subagent", "wait", "write",
     ]);
     assert_eq!(minus, default_minus_ls, "the default selection minus ls");
-    // Below 32K subagent is not offered, but lead-only ask remains.
+    // A smaller model uses the same tool selection.
     let small = fake_opts(
         &turns(&["a"]),
         FakeOpts {
@@ -964,7 +1074,7 @@ fn cli_027() {
     ));
     assert_eq!(
         tool_names(&small.requests()[0]),
-        names(&["ask", "bash", "edit", "find", "grep", "read", "wait", "write"]),
+        default_minus_ls,
         "the default selection minus ls on a model below 32K"
     );
     let mixed = run(&env, &server.url(), &["-p", "-t", "read,+ls", "x"]);
@@ -1074,7 +1184,7 @@ fn cli_031() {
 
 // pi: cli.md default enabled tools are read, bash, edit, write (`defaultTools` changes them)
 // invariant: all eight lead built-ins on by default, plus `subagent` with an available agent
-// where O-146 offers it (not Flash, not below 32K); an explicit defaultTools replaces them
+// on every model; an explicit defaultTools replaces them
 #[test]
 fn cli_032() {
     let server = fake(&turns(&["a", "b"]));
@@ -1084,12 +1194,12 @@ fn cli_032() {
         "---\nname: worker\ndescription: Test worker\n---\nDo the assigned task.\n",
     );
     ok(&run(&env, &server.url(), &["-p", "--no-session", "x"]));
-    // The fake's default model is large and not Flash: eight lead built-ins and subagent.
+    // An available agent adds delegation to the eight default lead tools.
     let mut defaults = all_tools();
     defaults.push("subagent".to_string());
     defaults.sort();
     assert_eq!(tool_names(&server.requests()[0]), defaults);
-    // Flash and models below 32K keep ask, but do not offer subagent.
+    // Flash and small-context models use the same defaults.
     let flash = FakeOpts {
         model: "flash".to_string(),
         models: vec![FakeModel::flash("flash", 65536, Some(2048))],
@@ -1104,8 +1214,8 @@ fn cli_032() {
         ok(&run(&env, &srv.url(), &["-p", "--no-session", "x"]));
         assert_eq!(
             tool_names(&srv.requests()[0]),
-            all_tools(),
-            "{what}: the eight lead built-ins"
+            defaults,
+            "{what}: default tools include delegation"
         );
     }
     env.write(

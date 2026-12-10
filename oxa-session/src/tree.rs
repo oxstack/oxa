@@ -1,5 +1,5 @@
 //! A4: the session tree.
-use std::collections::HashSet;
+use std::collections::HashMap;
 
 use oxa_proto::{Entry, EntryBody};
 
@@ -9,13 +9,22 @@ use oxa_proto::{Entry, EntryBody};
 pub struct Tree {
     entries: Vec<Entry>,
     leaf: String,
+    indices: HashMap<String, usize>,
 }
 
 impl Tree {
     /// Entries in file order. An entry whose parent is unknown is treated as a root.
     pub fn new(e: Vec<Entry>) -> Tree {
         let leaf = e.last().map(|x| x.id.clone()).unwrap_or_default();
-        Tree { entries: e, leaf }
+        let mut indices = HashMap::with_capacity(e.len());
+        for (index, entry) in e.iter().enumerate() {
+            indices.entry(entry.id.clone()).or_insert(index);
+        }
+        Tree {
+            entries: e,
+            leaf,
+            indices,
+        }
     }
     /// Id of the active leaf (`""` for an empty tree).
     pub fn leaf(&self) -> &str {
@@ -23,7 +32,7 @@ impl Tree {
     }
     /// Move the active leaf. Returns false (and changes nothing) when `id` is unknown.
     pub fn set_leaf(&mut self, id: &str) -> bool {
-        if self.index_of(id).is_some() {
+        if self.indices.contains_key(id) {
             self.leaf = id.to_string();
             true
         } else {
@@ -35,35 +44,30 @@ impl Tree {
     pub fn push(&mut self, e: Entry) {
         let becomes_leaf = self.leaf.is_empty() || e.parent.as_deref() == Some(self.leaf.as_str());
         let id = e.id.clone();
+        self.indices.entry(id.clone()).or_insert(self.entries.len());
         self.entries.push(e);
         if becomes_leaf {
             self.leaf = id;
         }
     }
     pub fn get(&self, id: &str) -> Option<&Entry> {
-        self.entries.iter().find(|e| e.id == id)
+        self.indices.get(id).map(|&index| &self.entries[index])
     }
     pub fn entries(&self) -> &[Entry] {
         &self.entries
     }
     /// The path from the root to `leaf`, root first. Empty when `leaf` is unknown.
     pub fn branch(&self, leaf: &str) -> Vec<&Entry> {
-        let Some(mut cur) = self.get(leaf) else {
-            return Vec::new();
-        };
-        let mut out = vec![cur];
-        // A parent cycle (malformed file) stops once the path is longer than the file.
-        while out.len() <= self.entries.len() {
-            match cur.parent.as_deref().and_then(|p| self.get(p)) {
-                Some(p) => {
-                    out.push(p);
-                    cur = p;
-                }
-                None => break,
-            }
-        }
+        let mut out: Vec<_> = self.branch_from(leaf).collect();
         out.reverse();
         out
+    }
+    /// Walk from `leaf` towards the root. A malformed parent cycle is bounded by file length.
+    pub fn branch_from(&self, leaf: &str) -> impl Iterator<Item = &Entry> {
+        std::iter::successors(self.get(leaf), |entry| {
+            entry.parent.as_deref().and_then(|parent| self.get(parent))
+        })
+        .take(self.entries.len().saturating_add(1))
     }
     /// Direct children in file order.
     pub fn children(&self, id: &str) -> Vec<&Entry> {
@@ -74,12 +78,11 @@ impl Tree {
     }
     /// Root entries in file order.
     pub fn roots(&self) -> Vec<&Entry> {
-        let known: HashSet<&str> = self.entries.iter().map(|e| e.id.as_str()).collect();
         self.entries
             .iter()
             .filter(|e| match e.parent.as_deref() {
                 None => true,
-                Some(p) => !known.contains(p),
+                Some(p) => !self.indices.contains_key(p),
             })
             .collect()
     }
@@ -106,9 +109,5 @@ impl Tree {
                 _ => None,
             })
             .flatten()
-    }
-
-    fn index_of(&self, id: &str) -> Option<usize> {
-        self.entries.iter().position(|e| e.id == id)
     }
 }

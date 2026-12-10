@@ -297,14 +297,13 @@ fn has_internal_id(line: &str) -> bool {
 #[test]
 fn security_documents_headless_inbox_policy() {
     let repository = repo_root();
-    let repository = repository.parent().expect("repository root");
     let security = fs::read_to_string(repository.join("SECURITY.md")).expect("read SECURITY.md");
     let security = security.split_whitespace().collect::<Vec<_>>().join(" ");
 
     for required in [
         "`oxa.inbox.headless` set to `true` by default",
         "This user-only setting can opt out",
-        "project settings cannot enable or disable it",
+        "Project settings cannot enable or disable it",
         "Non-persisted sessions",
         "sessions without a pursuing goal",
         "managed-steering path do not mount the plain inbox watcher",
@@ -322,7 +321,6 @@ fn security_documents_headless_inbox_policy() {
 #[test]
 fn security_documents_keyed_go_delegation_policy() {
     let repository = repo_root();
-    let repository = repository.parent().expect("repository root");
     let security = fs::read_to_string(repository.join("SECURITY.md")).expect("read SECURITY.md");
     let security = security.split_whitespace().collect::<Vec<_>>().join(" ");
 
@@ -343,11 +341,10 @@ fn security_documents_keyed_go_delegation_policy() {
 #[test]
 fn memory_store_policy_is_documented_everywhere() {
     let root = repo_root();
-    let repository = root.parent().expect("repository root");
 
     for (page, path, anchor) in [
-        ("AGENTS.md", repository.join("AGENTS.md"), "memory store's"),
-        ("SECURITY.md", repository.join("SECURITY.md"), "memory store"),
+        ("AGENTS.md", root.join("AGENTS.md"), "memory store's"),
+        ("SECURITY.md", root.join("SECURITY.md"), "memory store"),
         (
             "docs/pages/cli.md",
             root.join("docs/pages/cli.md"),
@@ -366,8 +363,7 @@ fn memory_store_policy_is_documented_everywhere() {
     }
 }
 
-/// The user guide must match the owner sandbox policy: watched CLI sessions rely on approvals and
-/// in-process guards, while unattended non-yolo runs retain Bubblewrap.
+/// Attended sessions offer opt-in command approvals and unattended runs retain Bubblewrap.
 #[test]
 fn user_docs_distinguish_interactive_and_unattended_sandboxing() {
     let root = repo_root();
@@ -377,10 +373,11 @@ fn user_docs_distinguish_interactive_and_unattended_sandboxing() {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
 
         for required in [
-            "Interactive CLI sessions do not use an OS sandbox by default",
-            "dangerous commands ask for your approval",
-            "Unattended runs without yolo keep the Bubblewrap sandbox by default",
-            "secret masking, private-path denials, user-only settings, and offline mode",
+            "Interactive sessions and direct CLI prompts use host Bash by default.",
+            "Unattended workers use Bubblewrap by default on Linux.",
+            "`--sandbox` or `--no-sandbox`",
+            "`oxa.approval.dangerous`",
+            "`--offline` still applies",
         ] {
             assert!(
                 text.contains(required),

@@ -72,7 +72,7 @@ fn activity_row(s: &Screen) -> Option<String> {
 }
 
 /// O-184: the splash heads every empty chat: at the start and again after `/new`; it carries
-/// the suite and the author credit; it is part of the transcript, so the conversation
+/// the author credit; it is part of the transcript, so the conversation
 /// follows below it.
 #[test]
 fn splash_heads_every_empty_chat() {
@@ -85,8 +85,8 @@ fn splash_heads_every_empty_chat() {
         },
     );
     let first = rig.pty.wait_for_named("the splash", splash_on, WAIT).unwrap();
-    assert!(first.contains("part of ox-llm"), "{first:?}");
     assert!(first.contains("written by Oscar"), "{first:?}");
+    assert!(!first.contains("part of ox-llm"), "{first:?}");
     assert_eq!(
         first.find_row("OXA v"),
         Some(1),
@@ -279,7 +279,7 @@ fn reduced_motion_shows_a_static_badge() {
     }
 }
 
-/// The block glyphs of the YOLO banner's flame frames (`glyphs().flames`); the static banner
+/// The block glyphs of the standard mode banner's flame frames (`glyphs().flames`); the static banner
 /// draws the single flame instead.
 const FLAME_FRAME_GLYPHS: [char; 4] = ['▁', '▃', '▅', '▇'];
 
@@ -336,7 +336,7 @@ fn animation_off_is_reduced_motion_for_the_run() {
     // The activity line is only observable while the run is held, as in the sibling cases.
     let rig = start_args(
         env,
-        &["--animation", "off"],
+        &["--auto", "--animation", "off"],
         &[],
         FakeOpts {
             hold_headers_ms: 2500,
@@ -366,9 +366,13 @@ fn animation_off_is_reduced_motion_for_the_run() {
     rig.pty.send_key("enter");
     let banner = rig
         .pty
-        .wait_for_named("the YOLO banner", |s| s.find_row("YOLO MODE").is_some(), WAIT)
+        .wait_for_named(
+            "the standard mode banner",
+            |s| s.find_row("STANDARD MODE").is_some(),
+            WAIT,
+        )
         .unwrap();
-    let first = banner.row(banner.find_row("YOLO MODE").expect("banner row"));
+    let first = banner.row(banner.find_row("STANDARD MODE").expect("banner row"));
     assert!(
         !first.chars().any(|c| FLAME_FRAME_GLYPHS.contains(&c)),
         "--animation off is reduced motion: {first:?}"
@@ -377,7 +381,7 @@ fn animation_off_is_reduced_motion_for_the_run() {
     // It is still: the moving frames change every 120 ms.
     std::thread::sleep(Duration::from_millis(500));
     let later = rig.pty.screen();
-    if let Some(r) = later.find_row("YOLO MODE") {
+    if let Some(r) = later.find_row("STANDARD MODE") {
         assert_eq!(later.row(r), first, "the banner does not animate");
     }
 }

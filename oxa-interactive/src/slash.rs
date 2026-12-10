@@ -78,7 +78,7 @@ pub const INTERACTIVE_COMMANDS: [&str; 33] = [
 const OMITTED: [&str; 3] = ["login", "logout", "share"];
 
 /// #202: the usage line of `/mode`.
-const MODE_USAGE: &str = "Usage: /mode [standard|auto|yolo|plan|workspace|ask] [--save]";
+const MODE_USAGE: &str = "Usage: /mode [standard|auto|ask|plan] [--save]";
 
 /// Names added after pi: a template, skill or extension command with the same name wins.
 const OVERRIDABLE: [&str; 2] = ["help", "usage"];
@@ -182,10 +182,10 @@ pub fn dispatch_slash(line: &str, cx: &SlashCx) -> Option<AppAction> {
                 [] if !save => AppAction::Open(SelectorKind::Mode),
                 [name] => match (PermissionMode::parse(name), Mode::parse(name)) {
                     (Some(mode), _) => AppAction::SetPermissionMode { mode, save },
-                    // The table modes `workspace` and `ask` prompt: they come with `standard`.
+                    // The table modes `workspace` and `ask` prompt: they come with `ask`.
                     (None, Some(mode)) if !save => AppAction::Many(vec![
                         AppAction::SetPermissionMode {
-                            mode: PermissionMode::Standard,
+                            mode: PermissionMode::Ask,
                             save: false,
                         },
                         AppAction::Session(SessionCmd::SetMode(mode)),

@@ -154,7 +154,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
         return report(&mut *stderr, &e);
     }
 
-    crate::netguard::install(a.offline, env, a.session_dir.as_deref(), &cwd);
+    let user_settings = crate::netguard::install(a.offline, env, a.session_dir.as_deref(), &cwd);
 
     #[cfg(feature = "share")]
     if !a.share_models.is_empty() || a.share_bind.is_some() {
@@ -200,20 +200,8 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             }
             let result = (|| {
                 let binding = crate::lead_chat::local_binding(&cwd, env)?;
-                let dirs = dirs_from_env(env, None)?;
-                let mode = RunMode::Interactive;
-                let home = crate::home_cwd::check(
-                    mode,
-                    &cwd,
-                    env,
-                    &dirs,
-                    crate::home_cwd::explicit_opt_in(a.level),
-                    &mut *stdin,
-                    &mut *stdout,
-                )?;
                 let mut args = Args::default();
-                let mut prep = binding.prepare(&mut args, env, mode, home.workspace)?;
-                prep.notices.extend(home.warning.map(|w| (Level::Warning, w)));
+                let prep = binding.prepare(&mut args, env, RunMode::Interactive)?;
                 let session = binding.open(&prep, true)?;
                 Ok((args, prep, session, binding))
             })();
@@ -382,12 +370,12 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             Ok(ep) => with_api_key(ep, &a),
             Err(e) => return report(&mut *stderr, &e),
         };
-        let user = Settings::load(&dirs, &cwd, false);
-        let (engine, catalog_notices) =
-            match crate::in_process::select_catalog(&user, &dirs, || fallback_engine(&models, &endpoint)) {
-                Ok(e) => e,
-                Err(e) => return report(&mut *stderr, &e),
-            };
+        let (engine, catalog_notices) = match crate::in_process::select_catalog(&user_settings, &dirs, || {
+            fallback_engine(&models, &endpoint)
+        }) {
+            Ok(e) => e,
+            Err(e) => return report(&mut *stderr, &e),
+        };
         write_diagnostics(
             &mut *stderr,
             catalog_notices.into_iter().map(|text| (Level::Info, text)),
@@ -408,27 +396,12 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             .with_hint(USAGE_HINT);
         return report(&mut *stderr, &e);
     }
-    // Item 3 (sec-prod): a session in the home directory or above it needs the user's say-so.
-    let home = match crate::home_cwd::check(
-        mode,
-        &cwd,
-        env,
-        &dirs,
-        crate::home_cwd::explicit_opt_in(a.level),
-        &mut *stdin,
-        &mut *stdout,
-    ) {
-        Ok(h) => h,
-        Err(e) => return report(&mut *stderr, &e),
-    };
-    let home_workspace = home.workspace;
-
     // CLI-019: pi's question when `--session <id>` names a session of another directory
     // (main.ts `promptConfirm`): the notice and the question on stdout, one answer line from
     // stdin (read byte by byte, so piped prompt text after it stays unread).
     let mut a = a;
     // `oxa.a2a.enabled` (user layer only): the local agent channel and control lane.
-    let a2a_enabled = Settings::load(&dirs, &cwd, false).a2a_enabled();
+    let a2a_enabled = user_settings.a2a_enabled();
     #[cfg(target_os = "linux")]
     let managed_steering = match mode {
         RunMode::Json => {
@@ -477,8 +450,8 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             env,
             &dirs,
             &cwd,
+            &user_settings,
             mode,
-            home_workspace,
             stdin_is_tty,
             stdout_is_tty,
             &mut confirm,
@@ -486,7 +459,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             None,
         )
     };
-    let mut prep = match prepared {
+    let prep = match prepared {
         Ok(p) => p,
         Err(e) if e.code == FORK_DECLINED => {
             // The RPC stream carries JSON records only, and a declined offer is a normal
@@ -507,7 +480,6 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             return report(&mut *stderr, &e);
         }
     };
-    prep.notices.extend(home.warning.map(|w| (Level::Warning, w)));
     // Second pass (pi): the long flags the first pass did not know are parsed again with the
     // flags the loaded extensions registered; one that nobody registered is a usage error.
     let a = if a.unknown.is_empty() {
@@ -717,7 +689,7 @@ struct Built {
     /// combines this policy with platform support before showing it.
     os_sandbox: bool,
     /// #1512 S2: the dangerous-command rules of the user settings, shared by every session.
-    danger: Arc<DangerRules>,
+    danger: Option<Arc<DangerRules>>,
     /// #1512 S5: the approval desk under the agent directory (`None` when it cannot be opened).
     approval_desk: Option<Arc<ApprovalDesk>>,
     /// #1512 S5: what an unattended run does with a dangerous command (`oxa.approval.unattended`).
@@ -797,6 +769,22 @@ impl Built {
         if self.lead {
             tools.retain(|tool| crate::lead_preset::READ_TOOLS.contains(&tool.spec().name.as_str()));
         }
+        let mut policy = ModePolicy::new()
+            .with_guard(session_guard(
+                oxa_perm::PathGuard::with_real_home(
+                    &self.dirs.home,
+                    oxa_sandbox::account_home().as_deref(),
+                    &self.dirs.agent_dir,
+                    &self.dirs.tmp_dir,
+                ),
+                sandbox.as_ref(),
+            ))
+            .with_yolo(self.yolo.clone());
+        if let Some(rules) = &self.danger {
+            // Read saved grants when opening a session so later sessions see changes.
+            let always = Settings::load(&self.dirs, &self.cwd, false).list("oxa.approval.always");
+            policy = policy.with_danger(rules.clone(), always);
+        }
         Deps {
             engine: self.engine.clone(),
             store: self.store.clone(),
@@ -804,30 +792,7 @@ impl Built {
             // Extensions (E1/E2), exec hooks (E5), MCP (E7/E9, F6), the built-in subagent (E11)
             // and codemode (E6); see `hooks.rs`.
             hooks: self.hook_sets.hooks.clone(),
-            // B3: the file tools keep the deny-list and protected paths in standard/auto.
-            // #202/#314: only user-selected yolo outside plan mode bypasses that floor.
-            // #1512 S2: dangerous commands ask in standard and auto; the keys of "always allow"
-            // are read from the user settings now, so a save covers the next session too.
-            policy: Box::new(
-                self.desk_policy(
-                    ModePolicy::new()
-                        .with_guard(session_guard(
-                            oxa_perm::PathGuard::with_real_home(
-                                &self.dirs.home,
-                                oxa_sandbox::account_home().as_deref(),
-                                &self.dirs.agent_dir,
-                                &self.dirs.tmp_dir,
-                            ),
-                            sandbox.as_ref(),
-                        ))
-                        .with_yolo(self.yolo.clone())
-                        .with_danger(
-                            self.danger.clone(),
-                            Settings::load(&self.dirs, &self.cwd, false).list("oxa.approval.always"),
-                        ),
-                    session_id.clone(),
-                ),
-            ),
+            policy: Box::new(self.desk_policy(policy, session_id.clone())),
             // File names follow bash's current view, without giving hooks/extensions the
             // bash-only execution bypass. The shared switch also handles live /yolo changes.
             sandbox: self.bash_sandbox.file_view(sandbox),
@@ -845,11 +810,17 @@ impl Built {
     }
 }
 
-/// #1512 S2: the dangerous-command rules of the user settings. `[]` (the default) is every
-/// built-in rule; a plain entry replaces the built-ins and `+id` / `-id` patch them. The raw
+/// Dangerous-command and publish approvals are opt-in. An explicit empty list enables all
+/// built-in rules; a plain entry replaces the built-ins and `+id` / `-id` patch them. The raw
 /// user entries are read: the merged value has already applied a `+x` / `-x` list to the empty
 /// default, which would turn `["+cmd:x"]` into a plain list that drops every built-in rule.
-fn dangerous_rules(user_settings: &Settings) -> (DangerRules, Vec<String>) {
+fn dangerous_rules(user_settings: &Settings) -> (Option<DangerRules>, Vec<String>) {
+    if !user_settings
+        .user_value(oxa_perm::SETTING_DANGEROUS)
+        .is_some_and(serde_json::Value::is_array)
+    {
+        return (None, Vec::new());
+    }
     let builtin_ids: Vec<String> = oxa_perm::BUILTIN_RULES
         .iter()
         .map(|row| row.0.to_string())
@@ -860,7 +831,8 @@ fn dangerous_rules(user_settings: &Settings) -> (DangerRules, Vec<String>) {
     } else {
         oxa_config::apply_list_patch(&builtin_ids, &patch)
     };
-    DangerRules::from_list(&entries)
+    let (rules, warnings) = DangerRules::from_list(&entries);
+    (Some(rules), warnings)
 }
 
 /// `--goal` runs in print, JSON and the interactive terminal; RPC has no goal path.
@@ -950,8 +922,8 @@ fn prepare(
     env: &Env,
     dirs: &Dirs,
     cwd: &Path,
+    user_settings: &Settings,
     mode: RunMode,
-    home_workspace: bool,
     stdin_is_tty: bool,
     stdout_is_tty: bool,
     confirm: &mut dyn FnMut(&str, &str) -> bool,
@@ -982,18 +954,19 @@ fn prepare(
             .transpose()?
     };
     let mut notices: Vec<(Level, String)> = Vec::new();
-    let user_settings = Settings::load(dirs, cwd, false);
     // #1512 S2: the dangerous-command rules come from the user settings only.
-    let (danger, danger_warnings) = dangerous_rules(&user_settings);
+    let (danger, danger_warnings) = dangerous_rules(user_settings);
     notices.extend(danger_warnings.into_iter().map(|w| (Level::Warning, w)));
     // #1512 S5: the unattended answer (user settings only) and the desk that files requests.
-    let unattended_mode = UnattendedMode::parse(
-        &user_settings
-            .string("oxa.approval.unattended")
-            .unwrap_or_default(),
-    )
-    .unwrap_or_default();
-    let approval_desk = ApprovalDesk::open(&dirs.agent_dir).ok().map(Arc::new);
+    let unattended_mode = user_settings
+        .string("oxa.approval.unattended")
+        .as_deref()
+        .and_then(UnattendedMode::parse)
+        .unwrap_or_default();
+    let approval_desk = danger
+        .as_ref()
+        .and_then(|_| ApprovalDesk::open(&dirs.agent_dir).ok())
+        .map(Arc::new);
     // The read-only proposal session is on by default; only the user's own `false` turns it off.
     if a.lead && !user_settings.bool(crate::lead_preset::SETTING, true) {
         return Err(OxaError::new(
@@ -1013,7 +986,7 @@ fn prepare(
     let endpoint = with_api_key(default_endpoint(&models)?, a);
     // E11: a subagent child sends its requests under the parent's child hint (`child.rs`).
     let child = crate::child::ChildIdentity::from_env(env, &mut notices);
-    if !crate::in_process::cloud_enabled(&user_settings, dirs) {
+    if !crate::in_process::cloud_enabled(user_settings, dirs) {
         notices.extend(crate::netguard::endpoint_notice(&endpoint.base_url));
     }
 
@@ -1039,6 +1012,7 @@ fn prepare(
             env,
             dirs,
             cwd,
+            user_settings,
             &gated,
             mode == RunMode::Interactive && stdin_is_tty && stdout_is_tty,
             &mut notices,
@@ -1113,7 +1087,7 @@ fn prepare(
         )?,
     };
     let continued_go = if a.model.is_none() && a.continue_ && !owner_chat && !child.nested() {
-        continued_go_model(dirs, cwd, &user_settings, store.as_ref(), &mut open)?
+        continued_go_model(dirs, cwd, user_settings, store.as_ref(), &mut open)?
     } else {
         None
     };
@@ -1145,7 +1119,7 @@ fn prepare(
     let sharing = (!a.share_models.is_empty())
         .then(|| {
             crate::share_cmd::prepare_session(
-                &user_settings,
+                user_settings,
                 &settings,
                 dirs,
                 a.share_models.clone(),
@@ -1162,7 +1136,7 @@ fn prepare(
     #[cfg(not(feature = "share"))]
     let shared = crate::in_process::SharedEngines::default();
     let (engine, catalog_notices) = crate::in_process::select_observed(
-        &user_settings,
+        user_settings,
         &settings,
         dirs,
         crate::in_process::ModelSelection {
@@ -1206,28 +1180,6 @@ fn prepare(
             notices.push((Level::Warning, e.message));
         }
     }
-    // O-152, automatic: the identity section is refreshed at every start, before the prefix is
-    // built, from cheap local facts (machine, OS, oxa version) and the engine's model list (a
-    // few loopback requests), so a missed `oxa identity --refresh` or an update never leaves
-    // a stale or generic identity. The file is rewritten only when its bytes change, so the
-    // prefix (and the cache) changes only when a fact did; a running session keeps its epoch's
-    // prefix (W3). When the engine does not answer, an existing file keeps its model list.
-    // Never under test isolation or in a subagent child (its parent just did it); a failure
-    // only keeps the previous text.
-    if !owner_chat && env.get(oxa_proto::names::ENV_TEST_ISOLATION) != Some("1") && !child.nested() {
-        let probe = (!oxa_proto::offline()).then_some(engine.as_ref());
-        let facts = crate::identity_cmd::identity_facts(Path::new("/"), probe);
-        // An old file is kept only when it is in the current format; one written by an older
-        // oxa (old head, cloud model lines) is rewritten with `Models: not known`.
-        let keep_known_models = facts.models.is_empty()
-            && oxa_resources::read_identity(dirs)
-                .is_some_and(|t| t.starts_with(oxa_core::prompt::IDENTITY_HEAD));
-        if !keep_known_models {
-            if let Err(e) = crate::identity_cmd::write_identity(dirs, &facts) {
-                notices.push((Level::Warning, e.message));
-            }
-        }
-    }
     // Resources, package sources included (E10).
     let resources = discover(dirs, cwd, &settings, &opts);
     notices.extend(resources.diagnostics.iter().map(|d| {
@@ -1254,33 +1206,60 @@ fn prepare(
     };
     notices.extend(crate::themes::theme_diagnostics(&theme_sources));
     let theme_paths = crate::themes::theme_paths(&theme_sources);
-    // O-182, #202: one switch for the policy of every session and for the subagent children.
-    // The command line wins; else `permissions.defaultMode` (a project may only lower it).
-    // `--permission-mode workspace|ask` alone keeps its old meaning: the table asks you.
-    let level = a
-        .level
-        .or(match a.permission_mode {
-            Some(Mode::Workspace | Mode::Ask) => Some(oxa_proto::PermissionMode::Standard),
-            _ => None,
-        })
-        .unwrap_or_else(|| settings.default_permission_mode());
+    let kind = crate::run_kind::run_kind(env, &child, mode);
+    let configured_table = settings.string("oxa.mode").as_deref().and_then(Mode::parse);
+    // A selected plan remains read-only even with a conflicting autonomy flag.
+    // An explicit autonomy mode otherwise starts in workspace, including on resume.
+    use oxa_proto::PermissionMode;
+    let level = match (a.permission_mode, a.level) {
+        (Some(Mode::Plan), _) => PermissionMode::Plan,
+        (_, Some(level)) => level,
+        _ => {
+            let default = match kind {
+                crate::run_kind::RunKind::Attended => settings.default_permission_mode(),
+                crate::run_kind::RunKind::Unattended => settings.permission_mode_or(PermissionMode::Auto),
+            };
+            match configured_table {
+                Some(Mode::Plan) => PermissionMode::Plan,
+                Some(Mode::Ask) if default.rank() > PermissionMode::Ask.rank() => PermissionMode::Ask,
+                _ => default,
+            }
+        }
+    };
+    let table_mode = a.permission_mode.or_else(|| match level {
+        PermissionMode::Plan => Some(Mode::Plan),
+        PermissionMode::Ask => Some(Mode::Ask),
+        PermissionMode::Standard | PermissionMode::Auto => a.level.map(|_| Mode::Workspace),
+    });
     let yolo = oxa_proto::YoloSwitch::new(level.autonomy());
-    // #1512 S3: who is at the keyboard decides the OS sandbox (`run_kind.rs`): attended runs
-    // have none by default, unattended runs keep bwrap, yolo has none. bwrap is detected either
-    // way: plan mode and offline/net-off commands need it.
-    let kind = crate::run_kind::run_kind(a, env, &child, mode);
-    let yolo_level = matches!(level, oxa_proto::PermissionMode::Yolo);
+    let yolo_level = matches!(level, oxa_proto::PermissionMode::Standard);
     // Keep the configured policy separate from the live yolo override. If the user leaves
     // startup yolo, FullAccess immediately restores this policy.
-    let os_sandbox = crate::run_kind::os_sandbox_wanted(kind, a, &user_settings);
+    let os_sandbox = crate::run_kind::os_sandbox_wanted(kind, a, user_settings);
+    let explicit_sandbox = crate::run_kind::explicit_sandbox(kind, a, user_settings);
     if let Some(text) = crate::run_kind::no_sandbox_notice(kind, os_sandbox, yolo_level) {
         notices.push((Level::Info, text.to_string()));
     }
-    let layout = crate::sandbox_layout::layout(env, dirs, cwd, home_workspace, &mut notices);
+    let layout = crate::sandbox_layout::layout(
+        env,
+        dirs,
+        cwd,
+        user_settings,
+        &mut notices,
+        os_sandbox && (!yolo_level || explicit_sandbox),
+    );
     let interactive = mode == RunMode::Interactive
         && kind == crate::run_kind::RunKind::Attended
         && level != oxa_proto::PermissionMode::Plan;
-    let sandbox: Arc<dyn Sandbox> = match Bwrap::detect(env.get("PATH").unwrap_or(""), &dirs.home) {
+    let path = env.get("PATH").unwrap_or("");
+    // Standard Bash starts on the host. Locate Bubblewrap for extensions or a
+    // later mode change and leave the process probe to the first actual use.
+    let sandbox_result = if yolo_level && !explicit_sandbox {
+        Bwrap::find(path, &dirs.home)
+    } else {
+        Bwrap::detect(path, &dirs.home)
+    };
+    let sandbox: Arc<dyn Sandbox> = match sandbox_result {
         Ok(mut b) => {
             b.layout = layout.clone();
             // #457: each session gets its own directory at /tmp (`Built::deps`).
@@ -1293,15 +1272,19 @@ fn prepare(
                 )),
             }
             let b = b.with_git_dirs(cwd);
-            notices.extend(b.layout.git.notes.iter().map(|n| (Level::Warning, n.clone())));
+            if os_sandbox && (!yolo_level || explicit_sandbox) {
+                notices.extend(b.layout.git.notes.iter().map(|n| (Level::Warning, n.clone())));
+            }
             Arc::new(b)
         }
         // No usable bubblewrap: interactive sessions run unsandboxed and say so, never claim
         // isolation; unattended runs on Linux disable bash.
         Err(e) => {
             let (sb, notice) = no_bwrap_sandbox(interactive, os_sandbox, &e.message, env, dirs);
-            if let Some(notice) = notice {
-                notices.push(notice);
+            if !yolo_level || explicit_sandbox {
+                if let Some(notice) = notice {
+                    notices.push(notice);
+                }
             }
             sb
         }
@@ -1310,7 +1293,7 @@ fn prepare(
     // bwrap for network-less host commands is found here, before any model command, and shared
     // with the credential discovery of the network guard.
     let net_off = env.get(oxa_work::RUNNER_GITHUB_ENV) == Some("1")
-        || crate::run_kind::sandbox_net_off(&settings, &user_settings);
+        || crate::run_kind::sandbox_net_off(&settings, user_settings);
     let mut policy = oxa_sandbox::ExecPolicy::new(
         env.get("PATH").unwrap_or(""),
         &dirs.home,
@@ -1360,24 +1343,17 @@ fn prepare(
         }
     }
 
-    let table_mode = match (a.permission_mode, level) {
-        (None, oxa_proto::PermissionMode::Plan) => Some(Mode::Plan),
-        (m, _) => m,
-    };
     if let Some(text) = oxa_proto::no_os_sandbox_notice() {
         notices.push((Level::Warning, text.to_string()));
-    }
-    if let Some(text) = crate::netguard::yolo_net_notice(
-        level,
-        settings.string(oxa_sandbox::SETTING_SANDBOX_NET).as_deref(),
-        oxa_proto::offline(),
-    ) {
-        notices.push((Level::Warning, text));
     }
     if !matches!(mode, RunMode::Interactive) {
         notices.push((
             Level::Info,
-            format!("permission mode {}: {}", level.as_str(), level.describe()),
+            format!(
+                "permission mode {}: {}",
+                level.as_str(),
+                level.describe_with(explicit_sandbox || (os_sandbox && !yolo_level))
+            ),
         ));
     }
     // Only the attended TUI may keep network access when the configured network restriction
@@ -1390,8 +1366,9 @@ fn prepare(
     }
     let bash_sandbox = Arc::new(
         oxa_sandbox::FullAccess::with_policy(sandbox.clone(), yolo.clone(), dirs.home.clone(), policy)
-            .with_os_sandbox(os_sandbox)
-            .with_host_controls(layout, host_net),
+            .with_explicit_sandbox(explicit_sandbox)
+            .with_host_controls(layout, host_net)
+            .with_yolo_env(env.pairs()),
     );
     // Exec hooks keep their dedicated sandbox independently of interactive bash.
     let hook_sandbox = oxa_sandbox::FullAccess::hook_sandbox(&bash_sandbox);
@@ -1403,6 +1380,9 @@ fn prepare(
         resources: &resources,
         sandbox: &hook_sandbox,
         trusted: direct_project_trust,
+        explicit_sandbox,
+        mode: table_mode.or(configured_table).unwrap_or(Mode::Workspace),
+        defer_mcp: table_mode.is_none() && !matches!(open, Open::New | Open::Ephemeral),
         nested: child.nested(),
         env,
         yolo: yolo.clone(),
@@ -1482,7 +1462,7 @@ fn prepare(
         yolo,
         bash_sandbox,
         os_sandbox,
-        danger: Arc::new(danger),
+        danger: danger.map(Arc::new),
         approval_desk,
         unattended: unattended_mode,
     };
@@ -1506,13 +1486,13 @@ pub(crate) fn project_trusted(
     env: &Env,
     dirs: &Dirs,
     cwd: &Path,
+    user_settings: &Settings,
     gated: &[String],
     interactive: bool,
     notices: &mut Vec<(Level, String)>,
 ) -> Result<bool, OxaError> {
     // Trust: the user's own settings decide the default; project settings load only when the
     // project is trusted.
-    let user_settings = Settings::load(dirs, cwd, false);
     let default = match user_settings.string("defaultProjectTrust").as_deref() {
         Some("always") => DefaultTrust::Trust,
         Some("never") => DefaultTrust::Untrusted,
@@ -1527,7 +1507,7 @@ pub(crate) fn project_trusted(
     // SEC-003 / EXT-008: the user-level and `-e` extensions answer `project_trust` before the
     // saved decision and the default (pi's `resolveProjectTrusted`).
     let extension = if approve.is_none() && !gated.is_empty() {
-        extension_trust(a, dirs, cwd, &user_settings, &mut trust_store, notices)
+        extension_trust(a, dirs, cwd, user_settings, &mut trust_store, notices)
     } else {
         None
     };
@@ -1887,8 +1867,7 @@ fn run_headless(
         continue_goal,
         ..
     } = prep;
-    // FH-N2: nobody watches a print or JSON run; the prefix of this session carries the
-    // autonomy block and the loop nudges once when a final reply ends on a plan.
+    // Print and JSON sessions get the headless autonomy instructions in their prefix.
     oxa_core::set_headless(true);
     let mut session = match open_named(&built, session_id, open, name.as_deref()) {
         Ok(s) => s,
@@ -1922,10 +1901,6 @@ fn run_headless(
     let mut prompts = prompts;
     if let Some(goal) = session.goal() {
         if goal.status == oxa_session::GoalStatus::Pursuing {
-            if crate::run_kind::unattended_os_sandbox(&built.settings) {
-                built.bash_sandbox.require_os_sandbox();
-                notices.retain(|(_, notice)| notice != crate::run_kind::NO_SANDBOX_NOTICE);
-            }
             if starts_goal {
                 let start = oxa_core::prompt::goal_start(&goal.objective);
                 if let Some((text, _parts)) = prompts.first_mut() {
@@ -2407,8 +2382,18 @@ fn fallback_engine(models: &ModelsConfig, endpoint: &Endpoint) -> Result<Arc<dyn
 
 pub(crate) fn engine_for(endpoint: &Endpoint) -> Result<Arc<dyn Engine>, OxaError> {
     crate::netguard::check_endpoint(&endpoint.base_url)?;
-    let engine = HttpEngine::new(&endpoint.base_url, endpoint.api_key.clone())?;
+    let engine = http_engine(endpoint)?;
     Ok(Arc::new(engine))
+}
+
+fn http_engine(endpoint: &Endpoint) -> Result<HttpEngine, OxaError> {
+    Ok(HttpEngine::new(&endpoint.base_url, endpoint.api_key.clone())?
+        .with_compatible_model(
+            endpoint.context_window,
+            endpoint.max_output_tokens,
+            endpoint.image_input,
+        )
+        .with_max_completion_tokens(endpoint.use_max_completion_tokens))
 }
 
 /// CLI-013: `--api-key` replaces the endpoint's key for this run (sent only as
@@ -2451,7 +2436,7 @@ fn engine_with_settings(endpoint: &Endpoint, settings: &Settings) -> Result<Arc<
         ..oxa_engine::StreamOpts::default()
     };
     // The core owns session retries so every retry uses its backoff and visible notice.
-    let engine = HttpEngine::new(&endpoint.base_url, endpoint.api_key.clone())?.with_opts(opts, 0);
+    let engine = http_engine(endpoint)?.with_opts(opts, 0);
     Ok(Arc::new(engine))
 }
 
@@ -3324,7 +3309,7 @@ mod session_scratch_tests {
             )),
             os_sandbox: false,
             yolo,
-            danger: Arc::new(oxa_perm::DangerRules::builtin()),
+            danger: Some(Arc::new(oxa_perm::DangerRules::builtin())),
             approval_desk: None,
             unattended: UnattendedMode::default(),
         };
@@ -3413,7 +3398,7 @@ mod session_scratch_tests {
             )),
             os_sandbox: false,
             yolo,
-            danger: Arc::new(oxa_perm::DangerRules::builtin()),
+            danger: Some(Arc::new(oxa_perm::DangerRules::builtin())),
             approval_desk: None,
             unattended: UnattendedMode::default(),
         };
@@ -3439,7 +3424,9 @@ mod session_scratch_tests {
         let cwd = env.work();
         let rules = |list: serde_json::Value| {
             let user = serde_json::json!({"oxa": {"approval": {"dangerous": list}}});
-            dangerous_rules(&Settings::from_values(user, serde_json::json!({}))).0
+            dangerous_rules(&Settings::from_values(user, serde_json::json!({})))
+                .0
+                .unwrap()
         };
         let hits = |r: &DangerRules, cmd: &str| -> Vec<String> {
             r.classify(cmd, &cwd, &guard)
@@ -3474,8 +3461,12 @@ mod session_scratch_tests {
         let dirs = Dirs::under(env.root());
         let cwd = env.work();
         let key = "git-push-force git push --force origin main";
-        // The default list is every built-in rule (an empty list never means "no rules").
-        assert_eq!(dangerous_rules(&Settings::default()).0, DangerRules::builtin());
+        assert_eq!(dangerous_rules(&Settings::default()).0, None);
+        let opted_in = Settings::from_values(
+            serde_json::json!({"oxa":{"approval":{"dangerous":[]}}}),
+            serde_json::json!({}),
+        );
+        assert_eq!(dangerous_rules(&opted_in).0, Some(DangerRules::builtin()));
         let dangerous = Access::Exec {
             command: "git push --force origin main".into(),
             net: false,
@@ -3484,7 +3475,9 @@ mod session_scratch_tests {
             "work/.oxa/settings.json",
             &serde_json::json!({"oxa": {"approval": {"dangerous": [], "always": [key]}}}).to_string(),
         );
-        let build = || {
+        let project = Settings::load(&dirs, &cwd, true);
+        assert_eq!(dangerous_rules(&project).0, None);
+        let build = |danger: Option<Arc<DangerRules>>| {
             let base: Arc<dyn Sandbox> = Arc::new(NoSandbox);
             let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
             Built {
@@ -3520,13 +3513,16 @@ mod session_scratch_tests {
                 )),
                 os_sandbox: false,
                 yolo,
-                danger: Arc::new(oxa_perm::DangerRules::builtin()),
+                danger,
                 approval_desk: None,
                 unattended: UnattendedMode::default(),
                 report_dialog: None,
             }
         };
-        let policy = build().deps(None).policy;
+        let policy = build(None).deps(None).policy;
+        assert_eq!(policy.decide(Mode::Workspace, &dangerous, &cwd), Decision::Allow);
+        let rules = Arc::new(DangerRules::builtin());
+        let policy = build(Some(rules.clone())).deps(None).policy;
         assert_eq!(policy.decide(Mode::Workspace, &dangerous, &cwd), Decision::Ask);
         // The user layer, the same key: allowed.
         std::fs::create_dir_all(dirs.settings_file().parent().unwrap()).unwrap();
@@ -3535,7 +3531,7 @@ mod session_scratch_tests {
             serde_json::json!({"oxa": {"approval": {"always": [key]}}}).to_string(),
         )
         .unwrap();
-        let policy = build().deps(None).policy;
+        let policy = build(Some(rules)).deps(None).policy;
         assert_eq!(policy.decide(Mode::Workspace, &dangerous, &cwd), Decision::Allow);
     }
 

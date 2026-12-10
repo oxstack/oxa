@@ -29,8 +29,7 @@ fn tool(tool: &dyn Tool, sandbox: &dyn Sandbox, env: &TestEnv, args: Value) -> (
 
 #[test]
 fn file_tools_preserve_tmp_mounts_git_workspace_and_agent_paths() {
-    let env = TestEnv::new();
-    assert!(env.root().starts_with("/tmp"));
+    let env = TestEnv::new_in("/tmp");
     let roots = ["shared-ro", "shared-rw", "gitdir", "common", "objects", "repo"];
     for root in roots {
         env.write(&format!("{root}/note.txt"), "needle\n");

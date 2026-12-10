@@ -1,5 +1,4 @@
 """The `cargo fmt --check` wrapper: `cargo fmt` looks for `cargo-fmt` on PATH (issue #983)."""
-import json
 import os
 from pathlib import Path
 import shutil
@@ -264,7 +263,7 @@ class CallerWorkspace(unittest.TestCase):
 
     def test_repository_helper_checks_this_checkout(self):
         checkout, _, env, log = self.checkout()
-        self.assertEqual(self.checked(HELPER, ROOT, env, log), ROOT / 'oxa')
+        self.assertEqual(self.checked(HELPER, ROOT, env, log), ROOT)
 
 
     def test_symlink_caller_uses_the_physical_workspace(self):
@@ -287,20 +286,6 @@ class CallerWorkspace(unittest.TestCase):
         cargo = Path(env['CARGO_HOME']) / 'bin' / 'cargo'
         cargo.write_text('#!/bin/sh\nexit 37\n')
         self.assertEqual(self.run_helper(script, workspace, env).returncode, 37)
-
-
-class DoneWiring(unittest.TestCase):
-    def test_done_check_invokes_the_helper(self):
-        done = json.loads((ROOT / '.oxa/settings.json').read_text())['done']
-        self.assertIn('in oxa: ../tools/ci/fmt_check.sh', done)
-        self.assertNotIn('in oxa: cargo fmt --check', done)
-
-    def test_repo_done_assertion_names_the_declared_entry(self):
-        done = json.loads((ROOT / '.oxa/settings.json').read_text())['done']
-        self.assertTrue(done, done)
-        source = (ROOT / 'oxa/oxa-config/tests/repo_done_checks.rs').read_text()
-        for entry in done:
-            self.assertIn(entry, source)
 
 
 if __name__ == '__main__':

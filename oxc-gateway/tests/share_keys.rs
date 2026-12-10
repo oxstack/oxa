@@ -81,7 +81,6 @@ fn revoke_retry_does_not_acknowledge_a_failed_directory_sync() {
             "-f",
             "-qq",
             "-yy",
-            "--kill-on-exit",
             "-e",
             "trace=fsync",
             "-e",

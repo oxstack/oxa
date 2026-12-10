@@ -271,10 +271,23 @@ EOF
             self.assertEqual(len({item['bom-ref'] for item in document['components']}),
                              len(document['components']))
 
-    def test_smoke_tracks_the_execed_server_process(self):
-        smoke = (W.parents[1] / 'packaging/release/smoke.sh').read_text()
-        self.assertRegex(smoke, r'run_server\(\) \{ exec env -i ')
-        self.assertIn('run_server oxe-server --engine stub', smoke)
+    @unittest.skipUnless(os.uname().sysname == 'Linux', 'standalone Linux package')
+    def test_standalone_stage_and_smoke_require_only_oxa(self):
+        scripts = W.parents[1] / 'packaging/release'
+        with tempfile.TemporaryDirectory() as temporary:
+            payload = Path(temporary) / 'payload'
+            # A native fixture with --version and --help, requiring no model or build.
+            fixture = shutil.which('bash')
+            subprocess.run([scripts / 'stage.sh', payload, fixture], check=True)
+            binaries = payload / 'usr/bin'
+            self.assertEqual([path.name for path in binaries.iterdir()], ['oxa'])
+            self.assertTrue((payload / 'usr/share/licenses/oxa/LICENSE').is_file())
+            smoke = subprocess.run(
+                [scripts / 'smoke.sh', binaries / 'oxa'],
+                env=dict(os.environ, SMOKE_VERSION='GNU bash'),
+                capture_output=True, text=True, check=True,
+            )
+            self.assertIn('GNU bash', smoke.stdout)
 
     def test_installer_check_flags_python_recipes_and_scripts(self):
         script = W.parents[1] / 'packaging/release/no-python-installers.sh'

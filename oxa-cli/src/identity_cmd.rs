@@ -33,7 +33,7 @@ pub fn run_identity(words: &[String], dirs: &Dirs, env: &Env, out: &mut dyn Writ
             Some(text) => writeln!(out, "{text}").map_err(write_err)?,
             None => writeln!(
                 out,
-                "No identity installed at {} (the generic text is used):\n{IDENTITY_FALLBACK}",
+                "No identity installed at {}. Run `oxa identity --refresh` to create one.\n{IDENTITY_FALLBACK}",
                 identity_path(dirs).display()
             )
             .map_err(write_err)?,

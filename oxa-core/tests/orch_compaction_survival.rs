@@ -84,7 +84,7 @@ fn build(env: &TestEnv, engine: Arc<dyn Engine>, hooks: Vec<Arc<dyn Hooks>>) -> 
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: ThinkingLevel::Off,

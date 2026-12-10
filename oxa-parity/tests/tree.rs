@@ -1622,10 +1622,7 @@ fn model_row(s: &oxa_parity::pty::Screen) -> String {
     while row > 1 && {
         let t = s.row(row);
         let t = t.trim();
-        t == "sandbox"
-            || t.starts_with("no sandbox")
-            || t.ends_with("YOLO full access")
-            || t.starts_with("YOLO full access")
+        matches!(t, "sandbox" | "no sandbox")
     } {
         row -= 1;
     }

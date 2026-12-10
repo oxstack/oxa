@@ -457,11 +457,9 @@ class GoReview(unittest.TestCase):
         root = SOURCE.parents[2]
         self.assertEqual(review.MAX_COMMENT_PAGES, 200)
         self.assertEqual(review.comment_pages.__defaults__, (review.MAX_COMMENT_PAGES,))
-        for path in ('AGENTS.md', 'SECURITY.md', 'oxa/docs/pages/settings.md'):
-            text = (root / path).read_text()
-            with self.subTest(path=path):
-                self.assertIn('20,000', text)
-                self.assertIn('defer', text.lower())
+        text = (root / 'docs/pages/settings.md').read_text()
+        self.assertIn('20,000', text)
+        self.assertIn('review is deferred', text)
 
     def test_instruction_and_author_boundaries(self):
         self.assertTrue(review.eligible(PR, SHA))

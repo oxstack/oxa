@@ -130,7 +130,12 @@ impl WireMsg {
     /// `Some`), then one `{"type":"image_url","image_url":{"url":"data:M;base64,D"}}` per image.
     /// Without images the bytes are exactly the shapes above.
     pub fn write_json(&self, out: &mut Vec<u8>) {
-        self.write_json_with(out, true);
+        self.write_json_with(out, true, true);
+    }
+
+    /// Standard Chat Completions messages omit provider-specific reasoning history.
+    pub fn write_chat_completions_json(&self, out: &mut Vec<u8>) {
+        self.write_json_with(out, true, false);
     }
 
     /// The length of the canonical bytes with the images left out: what counts as text for the
@@ -138,11 +143,11 @@ impl WireMsg {
     /// for a message without images.
     pub fn text_json_len(&self) -> usize {
         let mut v = Vec::new();
-        self.write_json_with(&mut v, false);
+        self.write_json_with(&mut v, false, true);
         v.len()
     }
 
-    fn write_json_with(&self, out: &mut Vec<u8>, with_images: bool) {
+    fn write_json_with(&self, out: &mut Vec<u8>, with_images: bool, with_reasoning: bool) {
         out.extend_from_slice(b"{\"role\":\"");
         out.extend_from_slice(self.role.as_str().as_bytes());
         out.push(b'"');
@@ -176,7 +181,7 @@ impl WireMsg {
             out.push(b']');
         }
         if self.role == Role::Assistant {
-            if let Some(r) = &self.reasoning {
+            if let Some(r) = self.reasoning.as_ref().filter(|_| with_reasoning) {
                 out.extend_from_slice(b",\"reasoning_content\":");
                 write_json_str(r, out);
             }
@@ -233,7 +238,7 @@ pub fn wire_is_prefix(shorter: &[WireMsg], longer: &[WireMsg]) -> bool {
 }
 
 /// A part of what the user typed or attached. Text parts are joined into the user message;
-/// an image is stored in the session and shown, and the wire gets [`image_placeholder`].
+/// an image is stored in the session and shown. Text-only models get [`image_placeholder`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Part {
     Text(String),
@@ -242,7 +247,7 @@ pub enum Part {
     /// typed text is the wire text minus exactly this suffix; a user message without it is shown
     /// and refilled as its wire text. Never sent, never shown.
     EnvNote(String),
-    /// Never serialised to the wire today (the engine is text-only).
+    /// The saved attachment and the digest of the user-submitted bytes.
     Image {
         path: PathBuf,
         mime: String,

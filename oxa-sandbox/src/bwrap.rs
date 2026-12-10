@@ -1239,7 +1239,7 @@ pub(crate) enum CwdMode {
     Writable,
     /// Plan mode, or a home root without a home workspace: bound read-only.
     ReadOnly,
-    /// The home directory itself, the user confirmed it (`Layout::allow_home_write`): the
+    /// The home directory itself, with `Layout::allow_home_write` enabled: the
     /// home root and its dot-entries read-only, its plain entries read-write
     /// ([`home_workspace_entries`]), the deny-list masked.
     HomeWorkspace,
@@ -1327,14 +1327,19 @@ fn push(a: &mut Vec<String>, xs: &[&str]) {
     a.extend(xs.iter().map(|x| (*x).to_string()));
 }
 
-/// The body of `Bwrap::detect` (lib.rs, architect-owned, must delegate here): find `bwrap` on
-/// `path_var` and probe it. Failure = `no_sandbox` with a hint.
+/// Find and probe the executable when a caller needs isolation immediately.
 #[cfg(target_os = "linux")]
 pub(crate) fn detect_bwrap(path_var: &str, home: &Path) -> Result<Bwrap, OxaError> {
+    let bwrap = find_bwrap(path_var, home)?;
+    check_bwrap(&bwrap)?;
+    Ok(bwrap)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn find_bwrap(path_var: &str, home: &Path) -> Result<Bwrap, OxaError> {
     let bwrap = find_on_path(path_var, "bwrap").ok_or_else(|| {
         OxaError::new(codes::NO_SANDBOX, "bwrap is not available; bash is disabled").with_hint(MISSING_HINT)
     })?;
-    probe(&bwrap)?;
     Ok(Bwrap {
         bwrap,
         home: home.to_path_buf(),
@@ -1357,6 +1362,11 @@ pub(crate) fn check_bwrap(b: &Bwrap) -> Result<(), OxaError> {
 #[cfg(not(target_os = "linux"))]
 pub(crate) fn detect_bwrap(_path_var: &str, _home: &Path) -> Result<Bwrap, OxaError> {
     Err(OxaError::new(codes::NO_SANDBOX, crate::NO_OS_SANDBOX_NOTICE))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn find_bwrap(path_var: &str, home: &Path) -> Result<Bwrap, OxaError> {
+    detect_bwrap(path_var, home)
 }
 
 #[cfg(not(target_os = "linux"))]

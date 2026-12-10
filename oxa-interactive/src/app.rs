@@ -1722,7 +1722,6 @@ pub fn status_from(state: &State, stats: &Stats, prev: &StatusModel) -> StatusMo
         tool_repairs: stats.tool_repairs,
         degraded_context: prev.degraded_context,
         yolo: prev.yolo,
-        yolo_approved: prev.yolo_approved,
         autonomy: prev.autonomy,
         os_sandbox: prev.os_sandbox,
         // #873: the budget projection is not part of the session state; a front end that has

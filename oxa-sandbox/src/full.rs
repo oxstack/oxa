@@ -6,14 +6,13 @@
 //!
 //! #1512 S3: without the OS sandbox (`os_sandbox: false`, the interactive default on Linux)
 //! bash runs with the user's rights too; the approval floor of the policy
-//! asks about dangerous commands. The owner's `oxa.sandbox.net = off` then holds: such a
+//! can ask about configured command approvals. The owner's `oxa.sandbox.net = off` then holds: such a
 //! command goes through bwrap without network, and is refused without bwrap.
 use crate::{
     run_unsandboxed_capture, run_unsandboxed_stdin, ExecDecision, ExecPolicy, ExecRole, Layout, NetSandbox,
 };
 use oxa_proto::{CancelToken, ExecResult, ExecSpec, OxaError, Sandbox, YoloSwitch};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 /// The bash tool's sandbox with the full-access bypass of `yolo`. Where a command runs is one
@@ -23,9 +22,9 @@ pub struct FullAccess {
     switch: YoloSwitch,
     home: PathBuf,
     policy: ExecPolicy,
-    /// #1512 S3: the OS sandbox is part of this run's policy (default on).
-    os_sandbox: Arc<AtomicBool>,
+    explicit_sandbox: bool,
     host_layout: Layout,
+    yolo_env: Arc<Vec<(String, String)>>,
     host_net: Option<Arc<NetSandbox>>,
 }
 
@@ -58,21 +57,23 @@ impl FullAccess {
             switch,
             home,
             policy,
-            os_sandbox: Arc::new(AtomicBool::new(true)),
+            explicit_sandbox: false,
             host_layout: Layout::default(),
+            yolo_env: Arc::default(),
             host_net: None,
         }
     }
 
     /// #1512 S3: `false` runs model bash with the user's rights (no OS sandbox).
     pub fn with_os_sandbox(mut self, on: bool) -> FullAccess {
-        self.os_sandbox = Arc::new(AtomicBool::new(on));
+        self.policy.os_sandbox = on;
         self
     }
 
-    /// Require the OS sandbox for this run and its already constructed tool views.
-    pub fn require_os_sandbox(&self) {
-        self.os_sandbox.store(true, Ordering::Relaxed);
+    /// Apply a sandbox explicitly selected by the operator at any permission level.
+    pub fn with_explicit_sandbox(mut self, enabled: bool) -> Self {
+        self.explicit_sandbox = enabled;
+        self
     }
 
     /// Configure the cleared host shell environment and reuse the session’s output redactor.
@@ -82,10 +83,28 @@ impl FullAccess {
         self
     }
 
+    /// Preserve the operator's shell environment for unrestricted host execution.
+    /// Session controls and credential variables come through dedicated paths.
+    pub fn with_yolo_env(mut self, env: &[(String, String)]) -> Self {
+        self.yolo_env = Arc::new(
+            env.iter()
+                // SSH tooling needs the socket address for the owner's normal Git workflow.
+                .filter(|(key, _)| {
+                    !key.starts_with("OXA_") && (key == "SSH_AUTH_SOCK" || !crate::is_secret_name(key))
+                })
+                .cloned()
+                .collect(),
+        );
+        self
+    }
+
     /// Where a command of `role` runs now.
     pub fn decide(&self, role: ExecRole) -> ExecDecision {
-        self.policy
-            .decide(role, self.switch.full(), self.os_sandbox.load(Ordering::Relaxed))
+        self.policy.decide(
+            role,
+            self.switch.full() && !self.explicit_sandbox,
+            self.policy.os_sandbox,
+        )
     }
 
     fn role_of(s: &ExecSpec) -> ExecRole {
@@ -96,7 +115,7 @@ impl FullAccess {
         }
     }
 
-    fn host_spec(&self, s: &ExecSpec) -> ExecSpec {
+    fn host_spec(&self, s: &ExecSpec, inherit_host_env: bool) -> ExecSpec {
         let mut spec = s.clone();
         let mut env = crate::bwrap::base_env(&self.home.to_string_lossy(), &self.host_layout);
         // The bind layouts keep cache and temp data inside the sandbox. Host execution
@@ -107,6 +126,9 @@ impl FullAccess {
                 "TMPDIR" | "XDG_CACHE_HOME" | "SCCACHE_DIR" | "SCCACHE_SERVER_UDS"
             ) || key == "MISE_STATE_DIR" && value == "/tmp/mise-state")
         });
+        if inherit_host_env {
+            env.extend(self.yolo_env.iter().cloned());
+        }
         env.extend(
             s.env
                 .iter()
@@ -128,8 +150,9 @@ impl FullAccess {
             switch: self.switch.clone(),
             home: self.home.clone(),
             policy: self.policy.clone(),
-            os_sandbox: self.os_sandbox.clone(),
+            explicit_sandbox: self.explicit_sandbox,
             host_layout: self.host_layout.clone(),
+            yolo_env: self.yolo_env.clone(),
             host_net: self.host_net.clone(),
         }
     }
@@ -149,7 +172,8 @@ impl FullAccess {
         Arc::new(FileView {
             inner,
             switch: self.switch.clone(),
-            os_sandbox: self.os_sandbox.clone(),
+            os_sandbox: self.policy.os_sandbox,
+            explicit_sandbox: self.explicit_sandbox,
         })
     }
 
@@ -201,7 +225,7 @@ impl FullAccess {
         live: &mut dyn FnMut(&[u8]),
         capture: bool,
     ) -> ExecResult {
-        let spec = self.host_spec(s);
+        let spec = self.host_spec(s, self.switch.full() && *decision == ExecDecision::Host);
         match decision {
             ExecDecision::Host => {
                 let run = |live: &mut dyn FnMut(&[u8])| match stdin {
@@ -350,7 +374,8 @@ impl Sandbox for HookView {
 struct FileView {
     inner: Arc<dyn Sandbox>,
     switch: YoloSwitch,
-    os_sandbox: Arc<AtomicBool>,
+    os_sandbox: bool,
+    explicit_sandbox: bool,
 }
 
 impl Sandbox for FileView {
@@ -373,7 +398,9 @@ impl Sandbox for FileView {
         self.inner.scratch_dir()
     }
     fn file_scratch_dir(&self, mode: oxa_proto::Mode) -> Option<&std::path::Path> {
-        if (self.switch.full() || !self.os_sandbox.load(Ordering::Relaxed)) && mode != oxa_proto::Mode::Plan {
+        if ((self.switch.full() && !self.explicit_sandbox) || !self.os_sandbox)
+            && mode != oxa_proto::Mode::Plan
+        {
             None
         } else {
             self.inner.file_scratch_dir(mode)
@@ -387,7 +414,8 @@ impl Sandbox for FileView {
             Arc::new(FileView {
                 inner,
                 switch: self.switch.clone(),
-                os_sandbox: self.os_sandbox.clone(),
+                os_sandbox: self.os_sandbox,
+                explicit_sandbox: self.explicit_sandbox,
             }) as Arc<dyn Sandbox>
         })
     }

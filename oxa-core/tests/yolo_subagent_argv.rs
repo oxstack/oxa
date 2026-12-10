@@ -1,5 +1,5 @@
-//! O-182, #202: a subagent child inherits the parent's autonomy level (`--standard`, `--auto`
-//! or `--yolo`). The switch is read when each child's argv is built, so switching it between
+//! O-182, #202: a subagent child inherits the parent's autonomy level (`--ask`, `--auto`
+//! or `--standard`). The switch is read when each child's argv is built, so switching it between
 //! two children changes the second child only.
 //!
 //! The child is a shell script that dumps its argv to `dump-<hint>.txt` (the same shape as the
@@ -109,7 +109,7 @@ fn child_argv(env: &TestEnv, h: &SubagentHooks, hint: &str) -> Vec<String> {
 fn levels(argv: &[String]) -> Vec<&str> {
     argv.iter()
         .map(String::as_str)
-        .filter(|w| ["--standard", "--auto", "--yolo"].contains(w))
+        .filter(|w| ["--ask", "--auto", "--standard"].contains(w))
         .collect()
 }
 
@@ -121,15 +121,15 @@ fn child_argv_carries_the_parents_level_at_start() {
 
     // Standard is explicit too: the child must not take a higher default from its settings.
     let std_argv = child_argv(&env, &h, "sess.s1");
-    assert_eq!(levels(&std_argv), ["--standard"], "{std_argv:?}");
-    let at = std_argv.iter().position(|w| w == "--standard").unwrap();
+    assert_eq!(levels(&std_argv), ["--ask"], "{std_argv:?}");
+    let at = std_argv.iter().position(|w| w == "--ask").unwrap();
     assert_eq!(std_argv[at - 2], "--permission-mode", "{std_argv:?}");
     assert_eq!(std_argv[at - 1], "workspace", "{std_argv:?}");
     assert_eq!(std_argv.last().unwrap(), "Task: look around");
 
     switch.set_level(Autonomy::Yolo);
     let yolo = child_argv(&env, &h, "sess.s2");
-    assert_eq!(levels(&yolo), ["--yolo"], "{yolo:?}");
+    assert_eq!(levels(&yolo), ["--standard"], "{yolo:?}");
     // Nothing else changed.
     let strip = |v: &[String]| -> Vec<String> {
         v.iter()
@@ -159,5 +159,5 @@ fn the_switch_is_shared_not_copied() {
     let h = hooks(&env, Some(&switch));
     let held = switch.clone();
     held.set_level(Autonomy::Yolo);
-    assert_eq!(levels(&child_argv(&env, &h, "sess.s1")), ["--yolo"]);
+    assert_eq!(levels(&child_argv(&env, &h, "sess.s1")), ["--standard"]);
 }

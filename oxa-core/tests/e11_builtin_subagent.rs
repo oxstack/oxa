@@ -13,7 +13,7 @@ use oxa_config::{Dirs, Settings};
 use oxa_core::{discover_agents, AgentDef, SubagentHooks};
 use oxa_fake::TestEnv;
 use oxa_proto::{
-    codes, CancelToken, HeadlessUi, HookPoint, Hooks, Host, HostAction, Level, Mode, OxaError, Tool, ToolCtx,
+    codes, CancelToken, HeadlessUi, Hooks, Host, HostAction, Level, Mode, OxaError, Tool, ToolCtx,
     ToolOutput, Value,
 };
 use serde_json::json;
@@ -961,15 +961,11 @@ fn child_limits_from_model_limits() {
         (Value::Null, None, "24000"),
         (Value::Null, Some(limits("sess", 131072, Some(20000))), "20000"),
         (
-            json!({"oxa": {"subagent": {"softTokens": 9000, "smallContext": true}}}),
+            json!({"oxa": {"subagent": {"softTokens": 9000}}}),
             Some(limits("sess", 16384, Some(12000))),
             "9000",
         ),
-        (
-            json!({"oxa": {"subagent": {"smallContext": true}}}),
-            Some(limits("sess", 16384, None)),
-            "16383",
-        ),
+        (Value::Null, Some(limits("sess", 16384, None)), "16383"),
     ];
     for (settings, lim, want) in cases {
         let env = TestEnv::new();
@@ -1023,39 +1019,6 @@ fn result_capped_with_spill() {
         &run(&env, &h, json!({"agent": "scout", "task": "a"})).out.text,
         text
     );
-}
-
-/// not declared when the session model's context is below 32K, unless
-/// `oxa.subagent.smallContext`; a model switch (new epoch) evaluates again
-#[test]
-fn not_declared_below_min_context() {
-    let env = TestEnv::new();
-    let bin = child_script(&env, OK_BODY);
-    let flash = MockHost::with(&env, limits("sess", 16384, None), json!({"parked": true}), false);
-    let h = hooks_with(bin.clone(), vec![agent("scout", None)], Value::Null, &flash);
-    assert!(h.tools().is_empty(), "Flash (16K): not declared");
-
-    // A switch to a big model: `ModelSelect` re-reads the limits for the next epoch.
-    *flash.limits.lock().unwrap() = limits("sess", 131072, None);
-    let mut ui = HeadlessUi::default();
-    h.fire(HookPoint::ModelSelect, &json!({"model": "big"}), &mut ui);
-    assert_eq!(h.tools().len(), 1, "declared again on the big model");
-    *flash.limits.lock().unwrap() = limits("sess", 16384, None);
-    h.fire(HookPoint::SessionStart, &Value::Null, &mut ui);
-    assert!(h.tools().is_empty());
-
-    let h = hooks_with(
-        bin.clone(),
-        vec![agent("scout", None)],
-        json!({"oxa": {"subagent": {"smallContext": true}}}),
-        &flash,
-    );
-    assert_eq!(h.tools().len(), 1, "smallContext declares it on Flash");
-
-    let big = MockHost::with(&env, limits("sess", 32000, None), json!({"parked": true}), false);
-    let h = hooks_with(bin, vec![agent("scout", None)], Value::Null, &big);
-    assert_eq!(h.tools().len(), 1, "32000 is enough");
-    assert_eq!(SubagentHooks::MIN_CONTEXT, 32000);
 }
 
 /// EG5: each child's hint is cleared after it ends, also after an abort; a failed clear is a

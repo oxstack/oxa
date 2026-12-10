@@ -82,6 +82,12 @@ impl Bwrap {
         bwrap::detect_bwrap(path_var, home)
     }
 
+    /// Locate the sandbox executable without starting it. Use this when the
+    /// initial mode runs commands on the host but may request isolation later.
+    pub fn find(path_var: &str, home: &Path) -> Result<Bwrap, OxaError> {
+        bwrap::find_bwrap(path_var, home)
+    }
+
     /// #457: this sandbox for one session: a fresh session directory under
     /// [`Layout::scratch_root`] at `/tmp`, removed when the returned sandbox (and every clone
     /// of it) is dropped. Without a root, or when the directory cannot be created, `/tmp` is a

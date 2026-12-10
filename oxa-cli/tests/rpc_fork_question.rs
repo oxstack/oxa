@@ -118,10 +118,17 @@ fn rpc_fork_question_reaches_owner() {
         .expect("the forked prompt reaches the engine")
         .messages
         .iter()
+        .filter(|message| message.role == oxa_proto::Role::User)
         .filter_map(|m| m.content.clone())
         .collect();
-    assert!(texts.iter().any(|text| text.starts_with("one\n")), "{texts:?}");
-    assert!(texts.iter().any(|text| text.starts_with("four\n")), "{texts:?}");
+    assert!(
+        texts.iter().any(|text| text.lines().next() == Some("one")),
+        "{texts:?}"
+    );
+    assert!(
+        texts.iter().any(|text| text.lines().next() == Some("four")),
+        "{texts:?}"
+    );
 }
 
 #[test]

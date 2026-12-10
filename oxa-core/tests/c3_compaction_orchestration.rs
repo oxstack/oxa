@@ -101,7 +101,7 @@ fn build_with_store(
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: ThinkingLevel::Off,

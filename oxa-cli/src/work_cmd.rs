@@ -20,6 +20,7 @@ pub(crate) fn trusted(cwd: &Path, env: &Env, dirs: &Dirs) -> Result<bool, String
         env,
         dirs,
         cwd,
+        &Settings::load(dirs, cwd, false),
         &oxa_perm::gated_resources(cwd),
         false,
         &mut vec![],
@@ -171,18 +172,20 @@ pub(crate) fn run(
             content_scan: None,
             offline: oxa_proto::offline(),
             runner_owns_github: false,
-            autonomy: runner_autonomy(&oxa_config::Settings::load(dirs, &root, false)),
+            permission_mode: runner_permission_mode(&oxa_config::Settings::load(dirs, &root, false)),
             worker_github: runner_worker_github(&oxa_config::Settings::load(dirs, &root, false)),
-            // Re-read for every launch, like the autonomy level: lowering
+            // Re-read for every launch, like the permission mode: lowering
             // `permissions.defaultMode` (or pinning `runner`) revokes worker GitHub for the
             // tasks a running queue has not started yet.
             authority_now: Some({
                 let (dirs, root) = (dirs.clone(), root.clone());
                 std::sync::Arc::new(move || {
                     let settings = oxa_config::Settings::load(&dirs, &root, false);
-                    (runner_autonomy(&settings), runner_worker_github(&settings))
+                    (runner_permission_mode(&settings), runner_worker_github(&settings))
                 })
-                    as std::sync::Arc<dyn Fn() -> (oxa_proto::Autonomy, oxa_work::WorkerGithub) + Send + Sync>
+                    as std::sync::Arc<
+                        dyn Fn() -> (oxa_proto::PermissionMode, oxa_work::WorkerGithub) + Send + Sync,
+                    >
             }),
             storage: dirs.agent_dir.join("work").join(key),
         };
@@ -771,24 +774,19 @@ fn queue_options(args: &[String], cwd: &Path) -> Result<(PathBuf, oxa_work::Queu
     Ok((directory, options))
 }
 
-/// The level the runner's workers inherit: yolo only when the owner's own settings say so.
-/// The project layer is never read here, and it could only lower a mode anyway.
-fn runner_autonomy(settings: &oxa_config::Settings) -> oxa_proto::Autonomy {
-    if settings.default_permission_mode() == oxa_proto::PermissionMode::Yolo {
-        oxa_proto::Autonomy::Yolo
-    } else {
-        oxa_proto::Autonomy::default()
-    }
+/// The runner defaults to auto unless the owner selects another mode.
+fn runner_permission_mode(settings: &oxa_config::Settings) -> oxa_proto::PermissionMode {
+    settings.permission_mode_or(oxa_proto::PermissionMode::Auto)
 }
 
 /// GitHub access of the runner's workers. The setting is read from the user layer only; unset
-/// follows the owner's mode (yolo `worker`, auto `broker`, standard `runner`).
+/// follows the owner's mode (standard `worker`, auto `broker`, ask and plan `runner`).
 fn runner_worker_github(settings: &oxa_config::Settings) -> oxa_work::WorkerGithub {
     oxa_work::WorkerGithub::resolve(
         settings
             .user_value("oxa.work.workerGithub")
             .and_then(|v| v.as_str()),
-        settings.default_permission_mode(),
+        settings.permission_mode_or(oxa_proto::PermissionMode::Auto),
     )
 }
 
@@ -831,16 +829,16 @@ mod queue_option_tests {
 
 #[cfg(test)]
 mod registration_tests {
-    use super::{registered_native_worker, runner_autonomy, runner_worker_github};
+    use super::{registered_native_worker, runner_permission_mode, runner_worker_github};
     use oxa_work::WorkerGithub::{Broker, Runner, Worker};
     use serde_json::json;
 
     #[test]
     fn worker_github_is_user_only() {
         let project =
-            json!({"oxa": {"work": {"workerGithub": "worker"}}, "permissions": {"defaultMode": "yolo"}});
+            json!({"oxa": {"work": {"workerGithub": "worker"}}, "permissions": {"defaultMode": "standard"}});
         let settings =
-            oxa_config::Settings::from_values(json!({"permissions": {"defaultMode": "standard"}}), project);
+            oxa_config::Settings::from_values(json!({"permissions": {"defaultMode": "ask"}}), project);
         assert_eq!(runner_worker_github(&settings), Runner);
         let user = |mode: &str, github: Option<&str>| {
             let mut value = json!({"permissions": {"defaultMode": mode}});
@@ -849,26 +847,29 @@ mod registration_tests {
             }
             runner_worker_github(&oxa_config::Settings::from_values(value, json!({})))
         };
-        assert_eq!(user("yolo", None), Worker);
+        assert_eq!(user("standard", None), Worker);
         assert_eq!(user("auto", None), Broker);
-        assert_eq!(user("standard", None), Runner);
-        assert_eq!(user("yolo", Some("runner")), Runner);
+        assert_eq!(user("ask", None), Runner);
+        assert_eq!(user("standard", Some("runner")), Runner);
         assert_eq!(user("standard", Some("broker")), Broker);
     }
 
     #[test]
     fn project_cannot_raise_worker_mode() {
         let settings =
-            oxa_config::Settings::from_values(json!({}), json!({"permissions": {"defaultMode": "yolo"}}));
-        assert_eq!(runner_autonomy(&settings), oxa_proto::Autonomy::Standard);
+            oxa_config::Settings::from_values(json!({}), json!({"permissions": {"defaultMode": "standard"}}));
+        assert_eq!(runner_permission_mode(&settings), oxa_proto::PermissionMode::Auto);
         let owner = oxa_config::Settings::from_values(
-            json!({"permissions": {"defaultMode": "yolo"}}),
             json!({"permissions": {"defaultMode": "standard"}}),
+            json!({"permissions": {"defaultMode": "ask"}}),
         );
-        assert_eq!(runner_autonomy(&owner), oxa_proto::Autonomy::Standard);
+        assert_eq!(runner_permission_mode(&owner), oxa_proto::PermissionMode::Ask);
         let owner =
-            oxa_config::Settings::from_values(json!({"permissions": {"defaultMode": "yolo"}}), json!({}));
-        assert_eq!(runner_autonomy(&owner), oxa_proto::Autonomy::Yolo);
+            oxa_config::Settings::from_values(json!({"permissions": {"defaultMode": "standard"}}), json!({}));
+        assert_eq!(
+            runner_permission_mode(&owner),
+            oxa_proto::PermissionMode::Standard
+        );
     }
 
     #[test]

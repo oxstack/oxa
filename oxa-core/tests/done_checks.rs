@@ -755,7 +755,10 @@ fn repeat_guard_warns_and_continues_and_still_runs_the_done_checks() {
     // The ordinary repair round after the failing check: one more scripted reply.
     turns.push(ScriptTurn::text("fixed now"));
     let engine = Arc::new(ScriptedEngine::new(turns));
-    let settings = Settings::from_values(json!({ "done": ["echo CHECKED; exit 1"] }), json!({}));
+    let settings = Settings::from_values(
+        json!({ "done": ["echo CHECKED; exit 1"], "oxa": {"toolRepeatGuard": true} }),
+        json!({}),
+    );
     let deps = Deps {
         engine: engine.clone(),
         store: Arc::new(MemStore::new()),

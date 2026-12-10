@@ -92,17 +92,17 @@ impl Worker {
     }
     #[cfg(target_os = "linux")]
     fn traced(path: &Path, cap: f64, trace: &Path, inject: bool) -> Self {
-        let mut command = Command::new("strace");
+        // The worker clears its environment. Resolve the test tool on the caller's PATH first.
+        let path_var = std::env::var_os("PATH").expect("test-tool PATH");
+        let tracer = std::env::split_paths(&path_var)
+            .map(|path| path.join("strace"))
+            .find(|path| path.is_file())
+            .and_then(|path| path.canonicalize().ok())
+            .expect("strace is required for the durable-write proof");
+        let mut command = Command::new(tracer);
+        // Closing the worker's stdin in Drop ends its command loop even if tracing stops.
         command
-            .args([
-                "-f",
-                "-qq",
-                "-yy",
-                "--kill-on-exit",
-                "-e",
-                "trace=fsync,fdatasync,ftruncate",
-                "-o",
-            ])
+            .args(["-f", "-qq", "-yy", "-e", "trace=fsync,fdatasync,ftruncate", "-o"])
             .arg(trace);
         if inject {
             command.args(["-e", "inject=fsync:error=EIO:when=1"]);

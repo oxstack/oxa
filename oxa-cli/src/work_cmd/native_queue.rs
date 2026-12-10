@@ -90,13 +90,16 @@ pub(super) fn run(
     // #1376: the publication hold is not offline. The worker keeps the runner's real offline
     // switch, so a provider-backed model works. The hold is enforced by runner-owned GitHub
     // isolation: the worker never receives a credential, GitHub adapters or MCP (even for an
-    // owner in yolo), and `supervise()` strips GitHub from deterministic steps for a native
+    // owner in standard), and `supervise()` strips GitHub from deterministic steps for a native
     // task. Nothing is pushed (`push_approved` stays false; `--publish` is refused).
     context.policy.worker_github = oxa_work::WorkerGithub::Runner;
-    let (live, fallback) = (context.policy.authority_now.take(), context.policy.autonomy);
+    let (live, fallback) = (
+        context.policy.authority_now.take(),
+        context.policy.permission_mode,
+    );
     context.policy.authority_now = Some(Arc::new(move || {
-        let autonomy = live.as_ref().map_or(fallback, |now| now().0);
-        (autonomy, oxa_work::WorkerGithub::Runner)
+        let permission_mode = live.as_ref().map_or(fallback, |now| now().0);
+        (permission_mode, oxa_work::WorkerGithub::Runner)
     }));
     let context = Arc::new(context);
     let root = &context.cwd;

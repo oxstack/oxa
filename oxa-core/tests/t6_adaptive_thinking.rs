@@ -163,7 +163,7 @@ fn state_with(
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: level,
@@ -358,7 +358,7 @@ fn a_repeat_notice_turns_it_on() {
     let (mut st, eng) = state(
         &env,
         turns,
-        settings(json!({"thinking": {"escalation": {"fruitlessCalls": 50}}})),
+        settings(json!({"toolRepeatGuard": true, "thinking": {"escalation": {"fruitlessCalls": 50}}})),
         ThinkingLevel::Medium,
     );
     let ran = run(&mut st, "show me lines 5 to 7");

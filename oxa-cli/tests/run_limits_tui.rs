@@ -62,7 +62,7 @@ fn run(case: &str, turns: Vec<ScriptTurn>) -> (TestEnv, FakeServer) {
     let server = FakeServer::start(turns, FakeOpts::default()).unwrap();
     std::fs::write(
         env.home().join(".oxa/agent/settings.json"),
-        r#"{"oxa":{"engine":{"inProcessCloud":false,"inProcessLocal":false}},"cacheWarming":"off","permissions":{"defaultMode":"yolo"},"retry":{"enabled":false}}"#,
+        r#"{"oxa":{"engine":{"inProcessCloud":false,"inProcessLocal":false}},"cacheWarming":"off","permissions":{"defaultMode":"standard"},"retry":{"enabled":false}}"#,
     )
     .unwrap();
     let output = Command::new("python3")

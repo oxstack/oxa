@@ -123,7 +123,7 @@ fn review_git_evidence_keeps_an_unchanged_main_merge_and_rejects_a_changed_patch
         push_approved: false,
         content_scan: None,
         runner_owns_github: false,
-        autonomy: Default::default(),
+        permission_mode: oxa_proto::PermissionMode::Auto,
         worker_github: Default::default(),
         authority_now: None,
         terminate_binary: None,

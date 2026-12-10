@@ -1,4 +1,4 @@
-//! Degenerate-repetition detector for streamed assistant text (issue #141).
+//! Optional repetition detector for streamed assistant text and reasoning (issue #141).
 //!
 //! A model can fall into a loop where its answer is one paragraph repeated hundreds of times
 //! (DeepSeek V4 Pro: 192 copies, 148 KB, nothing noticed). [`LoopDetector`] watches the streamed
@@ -13,6 +13,8 @@
 //! The text ends with `B B B` where `B` is any block of `MIN_BLOCK..=MAX_BLOCK` bytes, and `B` is
 //! not itself made of a short period (a rule of dashes, a run of identical short lines, padding):
 //! those are ordinary text and code, never reported.
+
+pub(crate) const SETTING: &str = "oxa.streamRepeatGuard";
 
 /// Smallest repeated block, in bytes.
 pub const MIN_BLOCK: usize = 200;

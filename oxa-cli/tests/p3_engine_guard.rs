@@ -84,6 +84,29 @@ fn a_project_cannot_allow_a_remote_engine() {
 }
 
 #[test]
+fn a_remote_https_engine_has_its_own_opt_in_message_and_respects_offline() {
+    let _g = POLICY.lock().unwrap_or_else(|p| p.into_inner());
+    let env = TestEnv::new();
+    let url = "https://provider.example/v1";
+    let (code, _, err) = go(&env, url, &[], &["-p", "--no-session", "x"]);
+    assert_ne!(code, 0);
+    assert!(
+        err.contains("Refused to use the HTTPS engine at provider.example"),
+        "{err}"
+    );
+    assert!(err.contains("oxa.engine.allowRemote"), "{err}");
+
+    env.write(
+        "home/.oxa/agent/settings.json",
+        r#"{"oxa":{"engine":{"allowRemote":true}}}"#,
+    );
+    let (code, _, err) = go(&env, url, &[], &["-p", "--no-session", "--offline", "x"]);
+    assert_ne!(code, 0);
+    let record: serde_json::Value = serde_json::from_str(err.lines().last().unwrap()).unwrap();
+    assert_eq!(record["error_class"], "offline");
+}
+
+#[test]
 fn loopback_engines_need_nothing() {
     let _g = POLICY.lock().unwrap_or_else(|p| p.into_inner());
     let server = FakeServer::start(vec![ScriptTurn::text("a")], FakeOpts::default()).unwrap();

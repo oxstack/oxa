@@ -147,13 +147,6 @@ pub const ENV_TABLE: &[EnvVar] = &[
         kind: EnvKind::User,
     },
     EnvVar {
-        name: "OXA_ALLOW_HOME_CWD",
-        pi_name: None,
-        description: "allow a session in the home directory or above it (1/true/yes/on), as oxa.allowHomeCwd; without it oxa refuses there (print, json, rpc) or asks (interactive)",
-        supported: true,
-        kind: EnvKind::User,
-    },
-    EnvVar {
         name: "OXA_OFFLINE",
         pi_name: Some("PI_OFFLINE"),
         description: "hard offline switch, as --offline (1/true/yes/on): non-local connections refused, bash has no network, web_search off",

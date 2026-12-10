@@ -56,6 +56,8 @@ pub struct FakeOpts {
     /// Serve the controller endpoints (`/_local/status`, `/_local/cache/clear`). `false` = a
     /// plain engine: they answer 404.
     pub controller: bool,
+    /// Expose only the standard model discovery and Chat Completions routes.
+    pub standard_chat_only: bool,
     /// F13: refuse (400) a request that re-sends an assistant tool call whose `arguments` is not
     /// valid JSON, as the engine does (`chat::request`). Default `true`.
     pub strict_tool_args: bool,
@@ -221,6 +223,7 @@ impl Default for FakeOpts {
             build_info: Some(format!("oxe-{}", env!("CARGO_PKG_VERSION"))),
             loading: false,
             controller: true,
+            standard_chat_only: false,
             strict_tool_args: true,
             hold_prefill_ms: 0,
             rewrite_resume_block: None,
@@ -468,6 +471,9 @@ fn handle(mut stream: TcpStream, sh: &Shared) -> io::Result<()> {
         Err(_) => return Ok(()),
     };
     lock(&sh.hits).push((req.method.clone(), req.path.clone()));
+    if sh.opts.standard_chat_only && !matches!(req.path.as_str(), "/v1/models" | "/v1/chat/completions") {
+        return respond_json(&mut stream, 404, &error_value("not_found", "not found"));
+    }
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/health") => respond_json(&mut stream, 200, &json!({"status":"ok"})),
         // Every `model_limits` row is a servable model (the controller's aliases).

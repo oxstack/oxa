@@ -16,12 +16,12 @@ const HOME_PROTECTED_SUMMARY: &str = "the home folder itself, every dotfile and 
 pub(crate) fn home_root_warning(cwd: &Path, home_itself: bool) -> String {
     if home_itself {
         format!(
-            "Bash has no writable directory: oxa was started in {}, which is your home directory\nFix: start oxa in a project directory, or set \"{SETTING_ALLOW_HOME_WRITE}\": true in the user settings.json",
+            "Sandboxed bash has no writable directory: oxa was started in {}, which is your home directory\nFix: start oxa in a project directory, or set \"{SETTING_ALLOW_HOME_WRITE}\": true in the user settings.json",
             cwd.display()
         )
     } else {
         format!(
-            "Bash has no writable directory: oxa was started in {}, which is a parent of your home directory or /\nFix: start oxa in a project directory",
+            "Sandboxed bash has no writable directory: oxa was started in {}, which is a parent of your home directory or /\nFix: start oxa in a project directory",
             cwd.display()
         )
     }
@@ -32,15 +32,6 @@ pub(crate) fn home_workspace_notice() -> String {
     format!("workspace = your home directory: bash can write in its folders and files (protected: {HOME_PROTECTED_SUMMARY})")
 }
 
-/// The extra line of the interactive start question in `$HOME` (`home_cwd`).
-pub(crate) fn home_confirm_effect() -> String {
-    format!("If you go on, your home directory is the workspace: bash can write in its folders and files (protected: {HOME_PROTECTED_SUMMARY}).")
-}
-
-/// The layout for this process; pushes the B3 startup warning or the O-199 home workspace
-/// notice when they apply. `confirmed` = the interactive start in `$HOME` itself was confirmed
-/// (`home_cwd::check`); the user setting [`SETTING_ALLOW_HOME_WRITE`] does the same in every
-/// mode. Neither ever makes `/` or a parent of `$HOME` writable.
 /// True when the binary lives under a writable root (workspace or a writable extra path):
 /// a read-only bind there would make `cargo build`/`clean` fail with EBUSY.
 fn exe_under_writable(exe: &Path, roots: &[&Path]) -> bool {
@@ -53,6 +44,11 @@ fn exe_under_writable(exe: &Path, roots: &[&Path]) -> bool {
                 .as_deref()
                 .is_some_and(|rc| exe.starts_with(rc) || canon.as_deref().is_some_and(|k| k.starts_with(rc)))
     })
+}
+
+#[cfg(test)]
+fn test_layout(env: &Env, dirs: &Dirs, cwd: &Path, notices: &mut Vec<(Level, String)>) -> Layout {
+    layout(env, dirs, cwd, &Settings::load(dirs, cwd, false), notices, true)
 }
 
 #[cfg(test)]
@@ -94,7 +90,7 @@ mod prompt_tests {
             let pairs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
             let e = Env::from_pairs(&pairs);
             let dirs = dirs_from_env(&e, None).expect("dirs");
-            let l = layout(&e, &dirs, &env.work(), false, &mut Vec::new());
+            let l = test_layout(&e, &dirs, &env.work(), &mut Vec::new());
             assert_eq!(
                 env_value(&l, "GIT_TERMINAL_PROMPT").as_deref(),
                 unattended.then_some("0")
@@ -111,10 +107,10 @@ pub(crate) fn layout(
     env: &Env,
     dirs: &Dirs,
     cwd: &Path,
-    confirmed: bool,
+    user: &Settings,
     notices: &mut Vec<(Level, String)>,
+    show_workspace_notice: bool,
 ) -> Layout {
-    let user = Settings::load(dirs, cwd, false);
     let paths = |key: &str| {
         user.list(key)
             .iter()
@@ -127,10 +123,10 @@ pub(crate) fn layout(
             .as_deref()
             .is_some_and(|r| is_home_or_above(r, &dirs.home));
     let home_itself = is_home_itself(cwd, &dirs.home);
-    let allow_home_write = home_itself && (confirmed || user.bool(SETTING_ALLOW_HOME_WRITE, false));
-    if home_root && allow_home_write {
+    let allow_home_write = home_itself && user.bool(SETTING_ALLOW_HOME_WRITE, false);
+    if show_workspace_notice && home_root && allow_home_write {
         notices.push((Level::Info, home_workspace_notice()));
-    } else if home_root {
+    } else if show_workspace_notice && home_root {
         notices.push((Level::Warning, home_root_warning(cwd, home_itself)));
     }
     let read_extra = paths(SETTING_READ_PATHS);
@@ -139,7 +135,7 @@ pub(crate) fn layout(
     // #1541: a worker derives its own per-repository build cache: exactly one more writable
     // path and `CARGO_TARGET_DIR` for it. Failure never blocks; the worker builds without it.
     let mut cache_target = None;
-    match crate::worker_cache::derive(&user, &dirs.home, env, cwd) {
+    match crate::worker_cache::derive(user, &dirs.home, env, cwd) {
         crate::worker_cache::Derived::Path(p) => {
             write_extra.push(p.clone());
             cache_target = Some(p);
@@ -345,26 +341,26 @@ mod tests {
     }
 
     #[test]
-    fn a_confirmed_start_in_home_is_a_workspace_with_one_notice() {
+    fn a_home_workspace_requires_the_user_setting() {
         let env = TestEnv::new();
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        let l = layout(&e, &dirs, &env.home(), true, &mut notices);
+        let l = test_layout(&e, &dirs, &env.home(), &mut notices);
+        assert!(!l.allow_home_write);
+        assert!(notices[0]
+            .1
+            .starts_with("Sandboxed bash has no writable directory"));
+
+        env.write(
+            "home/.oxa/agent/settings.json",
+            r#"{"oxa":{"sandbox":{"allowHomeWrite":true}}}"#,
+        );
+        notices.clear();
+        let l = test_layout(&e, &dirs, &env.home(), &mut notices);
         assert!(l.allow_home_write);
         assert_eq!(notices.len(), 1, "{notices:?}");
         assert_eq!(notices[0].0, Level::Info);
-        assert!(
-            notices[0].1.starts_with("workspace = your home directory"),
-            "{notices:?}"
-        );
-        // Not confirmed, no setting: read-only and the warning.
-        let mut notices = Vec::new();
-        let l = layout(&e, &dirs, &env.home(), false, &mut notices);
-        assert!(!l.allow_home_write);
-        assert!(
-            notices[0].1.starts_with("Bash has no writable directory"),
-            "{notices:?}"
-        );
+        assert!(notices[0].1.starts_with("workspace = your home directory"));
     }
 
     #[test]
@@ -377,7 +373,7 @@ mod tests {
         let (e, dirs) = setup(&env);
         for cwd in [env.root().to_path_buf(), std::path::PathBuf::from("/")] {
             let mut notices = Vec::new();
-            let l = layout(&e, &dirs, &cwd, true, &mut notices);
+            let l = test_layout(&e, &dirs, &cwd, &mut notices);
             assert!(!l.allow_home_write, "{cwd:?}");
             assert!(notices
                 .iter()
@@ -385,7 +381,7 @@ mod tests {
         }
         // A project below home: never a home workspace, no notice.
         let mut notices = Vec::new();
-        let l = layout(&e, &dirs, &env.work(), true, &mut notices);
+        let l = test_layout(&e, &dirs, &env.work(), &mut notices);
         assert!(!l.allow_home_write);
         assert!(notices.is_empty(), "{notices:?}");
     }
@@ -405,7 +401,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        layout(&e, &dirs, &env.work(), false, &mut notices);
+        test_layout(&e, &dirs, &env.work(), &mut notices);
         assert!(
             !notices.iter().any(|(_, t)| t.contains("(never write)")),
             "{notices:?}"
@@ -433,7 +429,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        layout(&e, &dirs, &env.work(), false, &mut notices);
+        test_layout(&e, &dirs, &env.work(), &mut notices);
         assert!(
             notices
                 .iter()
@@ -460,7 +456,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        layout(&e, &dirs, &env.work(), false, &mut notices);
+        test_layout(&e, &dirs, &env.work(), &mut notices);
         assert!(
             notices.iter().any(|(l, t)| *l == Level::Info
                 && t.contains("can also read (never write)")
@@ -495,7 +491,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        layout(&e, &dirs, &env.work(), false, &mut notices);
+        test_layout(&e, &dirs, &env.work(), &mut notices);
         let text = |lvl: Level| {
             notices
                 .iter()
@@ -532,7 +528,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        layout(&e, &dirs, &env.root().join("data/app"), false, &mut notices);
+        test_layout(&e, &dirs, &env.root().join("data/app"), &mut notices);
         assert!(
             !notices.iter().any(|(_, t)| t.contains("never write")),
             "{notices:?}"
@@ -559,7 +555,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        layout(&e, &dirs, &env.root().join("data/app"), false, &mut notices);
+        test_layout(&e, &dirs, &env.root().join("data/app"), &mut notices);
         assert!(
             !notices.iter().any(|(_, t)| t.contains("never write")),
             "{notices:?}"
@@ -586,7 +582,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        let l = layout(&e, &dirs, &env.work(), false, &mut notices);
+        let l = test_layout(&e, &dirs, &env.work(), &mut notices);
         assert_eq!(l.sockets, vec![sock.canonicalize().unwrap()]);
         assert!(
             notices
@@ -607,7 +603,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        let l = layout(&e, &dirs, &env.work(), false, &mut notices);
+        let l = test_layout(&e, &dirs, &env.work(), &mut notices);
         assert!(l.sockets.is_empty());
         assert!(!notices.iter().any(|(_, t)| t.contains("sockets")), "{notices:?}");
     }
@@ -622,7 +618,7 @@ mod tests {
         );
         let (e, dirs) = setup(&env);
         let mut notices = Vec::new();
-        let l = layout(&e, &dirs, &env.work(), false, &mut notices);
+        let l = test_layout(&e, &dirs, &env.work(), &mut notices);
         assert!(l.sockets.is_empty());
         assert!(notices
             .iter()
@@ -662,9 +658,9 @@ mod tests {
         let env = TestEnv::new();
         std::fs::create_dir_all(env.work().join(".git")).unwrap();
         let (e, dirs) = worker_env(&env, &[]);
-        let plain = layout(&setup(&env).0, &dirs, &env.work(), false, &mut Vec::new());
+        let plain = test_layout(&setup(&env).0, &dirs, &env.work(), &mut Vec::new());
         let mut notices = Vec::new();
-        let l = layout(&e, &dirs, &env.work(), false, &mut notices);
+        let l = test_layout(&e, &dirs, &env.work(), &mut notices);
         let target = std::path::PathBuf::from(target_of(&l).expect("cargo target"));
         assert!(target.is_dir() && target.ends_with("cargo-target"), "{target:?}");
         assert!(
@@ -690,12 +686,12 @@ mod tests {
             r#"{"oxa":{"workers":{"sharedCache":false,"cacheDir":"/tmp/elsewhere"}}}"#,
         );
         let (e, dirs) = worker_env(&env, &[]);
-        let l = layout(&e, &dirs, &env.work(), false, &mut Vec::new());
+        let l = test_layout(&e, &dirs, &env.work(), &mut Vec::new());
         let target = target_of(&l).expect("project file cannot turn it off");
         assert!(!target.starts_with("/tmp/elsewhere"), "{target}");
         // The owner's own CARGO_TARGET_DIR wins and adds no write path.
         let (e, dirs) = worker_env(&env, &[("CARGO_TARGET_DIR", "/srv/own-target")]);
-        let l = layout(&e, &dirs, &env.work(), false, &mut Vec::new());
+        let l = test_layout(&e, &dirs, &env.work(), &mut Vec::new());
         assert_eq!(target_of(&l).as_deref(), Some("/srv/own-target"));
         // The user setting turns it off.
         env.write(
@@ -703,7 +699,7 @@ mod tests {
             r#"{"oxa":{"workers":{"sharedCache":false}}}"#,
         );
         let (e, dirs) = worker_env(&env, &[]);
-        let l = layout(&e, &dirs, &env.work(), false, &mut Vec::new());
+        let l = test_layout(&e, &dirs, &env.work(), &mut Vec::new());
         assert!(target_of(&l).is_none());
     }
 }

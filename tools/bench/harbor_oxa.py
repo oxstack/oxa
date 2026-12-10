@@ -7,7 +7,7 @@
 Settings come from agent kwargs (`--ak`) first, then the host environment or `--ae`:
 `oxa_binary` / OXA_BENCH_BINARY, `oxa_sha256` / OXA_BENCH_SHA256, `proxy_url` / OXA_BENCH_PROXY_URL,
 `agent_timeout_sec` / OXA_BENCH_AGENT_TIMEOUT_SEC (default 3600), `margin_sec` / OXA_BENCH_MARGIN_SEC
-(default 120), `allow_home_cwd`, `proxy_trial_prefix`. See README.md.
+(default 120), `proxy_trial_prefix`. See README.md.
 """
 
 import os
@@ -26,7 +26,7 @@ def _truthy(value):
 
 class OxaAgent(BaseInstalledAgent):
     def __init__(self, *args, oxa_binary=None, oxa_sha256=None, proxy_url=None, agent_timeout_sec=None,
-                 margin_sec=None, allow_home_cwd=None, proxy_trial_prefix=None, **kwargs):
+                 margin_sec=None, proxy_trial_prefix=None, **kwargs):
         super().__init__(*args, **kwargs)
         env = self._get_env
         self._binary = core.first(oxa_binary, env("OXA_BENCH_BINARY"))
@@ -35,7 +35,6 @@ class OxaAgent(BaseInstalledAgent):
         self._timeout = float(core.first(agent_timeout_sec, env("OXA_BENCH_AGENT_TIMEOUT_SEC"),
                                          core.DEFAULT_AGENT_TIMEOUT_SEC))
         self._margin = float(core.first(margin_sec, env("OXA_BENCH_MARGIN_SEC"), core.DEFAULT_MARGIN_SEC))
-        self._allow_home = _truthy(core.first(allow_home_cwd, env("OXA_BENCH_ALLOW_HOME_CWD"), False))
         self._trial_prefix = _truthy(core.first(proxy_trial_prefix, env("OXA_BENCH_PROXY_TRIAL_PREFIX"), False))
         # Fail at construction, before any container starts.
         core.check_proxy_url(self._proxy_url)
@@ -66,8 +65,7 @@ class OxaAgent(BaseInstalledAgent):
         model = self.model_name or core.first(self._get_env("OXA_BENCH_MODEL"), core.DEFAULT_MODEL)
         argv = core.build_argv(instruction, model, core.resolve_max_time(self._timeout, self._margin))
         try:
-            await self.exec_as_agent(environment, command=core.run_script(argv),
-                                     env=core.run_env(self._allow_home) or None)
+            await self.exec_as_agent(environment, command=core.run_script(argv))
         finally:
             await self._collect(environment)
             self.populate_context_post_run(context)

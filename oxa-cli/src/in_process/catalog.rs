@@ -90,7 +90,7 @@ mod tests {
     use std::{io::Write, os::unix::fs::OpenOptionsExt, path::PathBuf};
 
     fn home(name: &str) -> (Dirs, PathBuf) {
-        let root = PathBuf::from("/tmp").join(format!("oxa-keyed-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("oxa-keyed-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join(".config/oxc/llm")).unwrap();
         let dirs = Dirs {

@@ -104,10 +104,10 @@ usage, so reported reasoning tokens can be one greater than the text cap.
 - **Prefill.** While you type, a draft message is prefilled; while a long tool call runs, the
   results before it are prefilled (`oxa.prefill.paste`, `oxa.prefill.tools`; timing only, the
   bytes do not change).
-- **Date and environment.** Each prompt you send ends with a short environment note
-  (`oxa.envNote`): the first one in a session carries the date, time zone, model, context size
-  and permission mode, later ones only the local time. The note is appended to your message,
-  never put in the system prompt, so earlier requests stay byte-identical and the cache is reused.
+- **Date and environment.** The environment note (`oxa.envNote`) gives the model the date,
+  time zone, model, context size and permission mode. Oxa refreshes it when the facts change
+  or it leaves the active transcript. Prompts within the same minute reuse the last time note.
+  Oxa appends new notes to your message and preserves the bytes of earlier requests for caching.
 
 ## If no summary can be made
 

@@ -1147,6 +1147,58 @@ fn mcp_022() {
     assert_eq!(read, "echo:r", "a read-class call runs");
 }
 
+#[test]
+fn saved_plan_mode_keeps_configured_mcp_servers_stopped() {
+    let env = TestEnv::new();
+    let (entry, rec) = fake_server_config(&env, "saved_plan", "plain", json!({"exposure": "direct"}));
+    write_json(&user_file(&env), &json!({"mcpServers": {"fake": entry}}));
+    write_json(
+        &env.agent_dir().join("settings.json"),
+        &json!({"permissions": {"defaultMode": "plan"}}),
+    );
+
+    let engine = fake(vec![ScriptTurn::text("plan ready")]);
+    let out = run_oxa(&env, &engine.url(), &["-p", "plan a change"], "");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("plan ready"));
+    assert!(!rec.join("pid").exists(), "the MCP process started in plan mode");
+}
+
+#[test]
+fn reopening_a_plan_session_keeps_configured_mcp_servers_stopped() {
+    let env = TestEnv::new();
+    let engine = fake(vec![ScriptTurn::text("plan saved")]);
+    let out = run_oxa(
+        &env,
+        &engine.url(),
+        &[
+            "-p",
+            "--permission-mode",
+            "plan",
+            "--session-id",
+            "saved-plan",
+            "plan a change",
+        ],
+        "",
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+
+    let (entry, rec) = fake_server_config(&env, "reopened_plan", "plain", json!({"exposure": "direct"}));
+    write_json(&user_file(&env), &json!({"mcpServers": {"fake": entry}}));
+    for flag in ["--session", "--fork"] {
+        let engine = fake(vec![ScriptTurn::text("plan resumed")]);
+        let out = run_oxa(
+            &env,
+            &engine.url(),
+            &["-p", flag, "saved-plan", "continue planning"],
+            "",
+        );
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("plan resumed"));
+        assert!(!rec.join("pid").exists(), "the MCP process started with {flag}");
+    }
+}
+
 /// pi: mcp.md "Use MCP from the SDK": an embedder adds MCP to its session through the library.
 /// invariant: the SDK surface is the Rust API of oxa-mcp (`McpManager`): an embedder loads
 /// `mcp.json`, starts the manager, lists the servers and tools, calls a tool (codemode

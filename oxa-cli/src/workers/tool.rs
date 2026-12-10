@@ -58,9 +58,9 @@ pub fn send_ack_seconds(settings: &oxa_config::Settings) -> u64 {
 /// nested; only an unset variable lets the hook set be built.
 pub const ENV_WORKER_DEPTH: &str = "OXA_WORKER_DEPTH";
 
-const DESCRIPTION: &str = "Background workers: each is a separate oxa process that runs one goal in its own git worktree on branch agent/<name>. Actions: start {name, goal, model?, kind?, job?, reason?, mode?} starts one (name: lowercase letters, digits and dashes, at most 40 characters). Outside Git, a trusted Lead needs the owner to set oxa.workers.repository; no repository tool argument is accepted. Without model the owner's policy (oxa.workers.models) picks one by kind (a job kind such as review, docs or tests); after repeated failures on the same job (job: a stable key such as pr-2127, default the name) it escalates; with no policy the worker uses this session's model. reason is one line on why you chose that model or kind. list shows this session's workers, their model, choice and state; result {name, result: ok or failed, reason} records how a worker's work turned out (call it with failed when review or CI rejects it, so the policy can escalate); stop {name} stops one; send {name, text} delivers a follow-up message to a worker's session inbox and reports its phase. mode is plan, ask, workspace, auto or yolo, never wider than this session; without mode the worker inherits this session's level (a yolo session starts yolo workers, so they can push, open PRs and read CI).";
+const DESCRIPTION: &str = "Background workers: each is a separate oxa process that runs one goal in its own git worktree on branch agent/<name>. Actions: start {name, goal, model?, kind?, job?, reason?, mode?} starts one (name: lowercase letters, digits and dashes, at most 40 characters). Outside Git, a trusted Lead needs the owner to set oxa.workers.repository; no repository tool argument is accepted. Without model the owner's policy (oxa.workers.models) picks one by kind (a job kind such as review, docs or tests); after repeated failures on the same job (job: a stable key such as pr-2127, default the name) it escalates; with no policy the worker uses this session's model. reason is one line on why you chose that model or kind. list shows this session's workers, their model, choice and state; result {name, result: ok or failed, reason} records how a worker's work turned out (call it with failed when review or CI rejects it, so the policy can escalate); stop {name} stops one; send {name, text} delivers a follow-up message to a worker's session inbox and reports its phase. mode is plan, ask, workspace, auto or standard. Workers inherit the session's permissions unless a narrower mode is requested.";
 
-const SCHEMA: &str = r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","list","stop","send","result"]},"name":{"type":"string"},"goal":{"type":"string"},"text":{"type":"string"},"retry":{"type":"string"},"withdraw":{"type":"string"},"model":{"type":"string"},"kind":{"type":"string"},"job":{"type":"string"},"reason":{"type":"string"},"result":{"type":"string","enum":["ok","failed"]},"mode":{"type":"string","enum":["plan","ask","workspace","auto","yolo"]}},"required":["action"]}"#;
+const SCHEMA: &str = r#"{"type":"object","properties":{"action":{"type":"string","enum":["start","list","stop","send","result"]},"name":{"type":"string"},"goal":{"type":"string"},"text":{"type":"string"},"retry":{"type":"string"},"withdraw":{"type":"string"},"model":{"type":"string"},"kind":{"type":"string"},"job":{"type":"string"},"reason":{"type":"string"},"result":{"type":"string","enum":["ok","failed"]},"mode":{"type":"string","enum":["plan","ask","workspace","auto","standard"]}},"required":["action"]}"#;
 
 /// `oxa.workers.enabled` from the user settings only (default true): a project file cannot turn
 /// process launch on or off.
@@ -191,7 +191,7 @@ pub(super) fn parse_mode(text: &str) -> Option<WorkerMode> {
         "ask" => Some(WorkerMode::Ask),
         "workspace" => Some(WorkerMode::Workspace),
         "auto" => Some(WorkerMode::Auto),
-        "yolo" => Some(WorkerMode::Yolo),
+        "standard" | "yolo" => Some(WorkerMode::Yolo),
         _ => None,
     }
 }
@@ -2015,7 +2015,7 @@ mod tests {
         );
         set_session(&hooks, "lead-parent");
         let tool = &hooks.tool;
-        let args = json!({"action": "start", "name": "alpha", "goal": "one", "mode": "yolo"});
+        let args = json!({"action": "start", "name": "alpha", "goal": "one", "mode": "standard"});
         let mut cx = ToolCtx {
             cwd: &cwd,
             spill_dir: &root,
@@ -2857,7 +2857,7 @@ mod tests {
         let hooks = hooks_with_autonomy(&fake, &agent, Vec::new(), ParentScope::default(), Autonomy::Yolo);
         set_session(&hooks, "parent-1");
         let out = hooks.core.start(
-            &json!({"action": "start", "name": "alpha", "goal": "one", "mode": "yolo"}),
+            &json!({"action": "start", "name": "alpha", "goal": "one", "mode": "standard"}),
             &repo,
             Mode::Workspace,
             Autonomy::Yolo,

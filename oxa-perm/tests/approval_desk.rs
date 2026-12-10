@@ -2,7 +2,7 @@
 //! command in the policy. The classifier is tested in `danger_table.rs`.
 use oxa_fake::TestEnv;
 use oxa_perm::{ApprovalDesk, DangerHit, DangerRules, ModePolicy, UnattendedMode};
-use oxa_proto::{Access, Decision, Mode, Policy};
+use oxa_proto::{Access, Autonomy, Decision, Mode, Policy, YoloSwitch};
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -130,6 +130,25 @@ fn desk_once_grant_is_consumed() {
     desk.answer(&id, "once").expect("answer");
     assert!(desk.granted("s1", &cwd, &keys), "the once grant covers the retry");
     assert!(!desk.granted("s1", &cwd, &keys), "and is spent by it");
+}
+
+#[test]
+fn standard_leaves_a_once_grant_available_for_ask_mode() {
+    let env = TestEnv::new();
+    let (desk, _) = open_desk(&env);
+    let cwd = env.work();
+    let request = desk
+        .record("s1", &cwd, DANGEROUS, &[hit()], "pending")
+        .expect("pending");
+    desk.answer(&request, "once").expect("answer");
+
+    let switch = YoloSwitch::new(Autonomy::Yolo);
+    let policy = policy(&desk, "s1", UnattendedMode::Request, false).with_yolo(switch.clone());
+    let command = exec(DANGEROUS);
+    assert_eq!(policy.decide(Mode::Workspace, &command, &cwd), Decision::Allow);
+    switch.set_level(Autonomy::Standard);
+    assert_eq!(policy.decide(Mode::Workspace, &command, &cwd), Decision::Allow);
+    assert_eq!(policy.decide(Mode::Workspace, &command, &cwd), Decision::Ask);
 }
 
 /// A probe must not spend the owner's single approval: `covers` only looks, `consume` spends it

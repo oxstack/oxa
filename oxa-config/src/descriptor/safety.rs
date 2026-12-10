@@ -22,10 +22,10 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         Group::Safety,
         "Permissions",
         "Permission mode at start",
-        "standard, auto, yolo or plan. A project may only lower it.",
+        "Standard is full access for direct sessions. Auto, ask and plan narrow access. A project may only lower it.",
     )
-    .key(Kind::Enum(&["standard", "auto", "yolo", "plan"]), "\"auto\"")
-    .choice(&[("standard", ""), ("auto", ""), ("yolo", ""), ("plan", "")])
+    .key(Kind::Enum(&["standard", "auto", "ask", "plan"]), "\"standard\"")
+    .choice(&[("standard", ""), ("auto", ""), ("ask", ""), ("plan", "")])
     .apply(Apply::Reload)
     .web(WebEdit::Confirm)
     .widens("Changes how much oxa does without asking first."),
@@ -53,19 +53,6 @@ pub(super) const ENTRIES: &[Descriptor] = &[
     .apply(Apply::Reload)
     .web(WebEdit::Confirm)
     .widens("Trusting a new project lets its settings apply without asking."),
-    d(
-        "oxa.allowHomeCwd",
-        Group::Safety,
-        "Permissions",
-        "Start in the home folder",
-        "Allow oxa to start in home, / or a parent of home.",
-    )
-    .key(Kind::Bool, "false")
-    .toggle()
-    .user_only()
-    .apply(Apply::Restart)
-    .web(WebEdit::Confirm)
-    .widens("Lets oxa start in the home folder or above it, so tools reach all of it."),
     d(
         "oxa.offline",
         Group::Safety,

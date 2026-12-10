@@ -23,11 +23,11 @@ export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols CARGO_I
 export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 # Stamp the release name (no leading v) into the binary, as build.sh does.
 if [ -n "${VERSION:-}" ]; then export OX_BUILD_VERSION=${VERSION#v}; fi
-(cd oxa && cargo build --release --locked -p oxa-cli --bin oxa -p oxa-fake --bin oxa-fake)
+cargo build --release --locked -p oxa-cli --bin oxa -p oxa-fake --bin oxa-fake
 out=$root/dist-portable
 rm -rf "$out"
 mkdir -p "$out"
-install -m 0755 oxa/target/release/oxa oxa/target/release/oxa-fake "$out/"
+install -m 0755 target/release/oxa target/release/oxa-fake "$out/"
 # The portability promise: no symbol newer than glibc 2.31, and no libstdc++ (libgcc_s ships in every base image).
 max=$(objdump -T "$out/oxa" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n1)
 echo "highest glibc symbol version required by oxa: ${max:-none}"

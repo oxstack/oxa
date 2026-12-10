@@ -266,27 +266,23 @@ fn shape_images(
     if !owner_blocks && (max == 0 || retained_image_bytes(&messages) <= u64::from(max)) {
         return messages;
     }
-    let mut shaped = messages.as_ref().clone();
+    let mut shaped = Vec::with_capacity(messages.len());
     let mut room = if owner_blocks { 0 } else { u64::from(max) };
     let mut full = owner_blocks;
-    for message in shaped.iter_mut().rev() {
-        if message.images.is_empty() {
-            continue;
-        }
-        let mut kept = Vec::new();
+    for original in messages.iter().rev() {
+        let mut message = clone_without_images(original);
         let mut omitted = 0usize;
-        for image in std::mem::take(&mut message.images).into_iter().rev() {
+        for image in original.images.iter().rev() {
             let bytes = decoded_image_bytes(&image.base64);
             if !full && bytes <= room {
                 room -= bytes;
-                kept.push(image);
+                message.images.push(image.clone());
             } else {
                 full = true;
                 omitted += 1;
             }
         }
-        kept.reverse();
-        message.images = kept;
+        message.images.reverse();
         if omitted > 0 {
             let why = if owner_blocks {
                 "images.blockImages is on".to_string()
@@ -299,7 +295,9 @@ fn shape_images(
                 _ => note,
             });
         }
+        shaped.push(message);
     }
+    shaped.reverse();
     Arc::new(shaped)
 }
 
@@ -307,11 +305,29 @@ fn without_images(messages: Arc<Vec<WireMsg>>) -> Arc<Vec<WireMsg>> {
     if !messages.iter().any(|message| !message.images.is_empty()) {
         return messages;
     }
-    let mut text_only = messages.as_ref().clone();
-    for message in &mut text_only {
-        message.images.clear();
+    Arc::new(messages.iter().map(clone_without_images).collect())
+}
+
+/// Copy message metadata without copying the potentially large image payloads.
+fn clone_without_images(message: &WireMsg) -> WireMsg {
+    let WireMsg {
+        role,
+        content,
+        images: _,
+        reasoning,
+        tool_calls,
+        tool_call_id,
+        provider_history,
+    } = message;
+    WireMsg {
+        role: *role,
+        content: content.clone(),
+        images: Vec::new(),
+        reasoning: reasoning.clone(),
+        tool_calls: tool_calls.clone(),
+        tool_call_id: tool_call_id.clone(),
+        provider_history: provider_history.clone(),
     }
-    Arc::new(text_only)
 }
 
 /// F11: what the engine did with an H4 hint. A kept checkpoint is recorded
@@ -484,13 +500,14 @@ pub(crate) fn run_calls(
             ));
         }
         let mut j = i;
-        while j < n && prepared[j].parallel_read() && !st.tune.image_input {
+        while j < n && prepared[j].parallel_read() {
             j += 1;
         }
         if j - i > 1 {
             let batch = run_parallel(st, &prepared[i..j], sink, ui);
-            for (k, res) in batch.into_iter().enumerate() {
-                outputs[i + k] = Some(res);
+            for (k, (mut output, duration)) in batch.into_iter().enumerate() {
+                admit_batch_images(&mut output, st.tune.max_image_bytes);
+                outputs[i + k] = Some((output, duration));
             }
             i = j;
         } else {
@@ -513,7 +530,12 @@ pub(crate) fn run_calls(
     // Phase 3, in call order: the ToolResult hook, shape, end events.
     let mut out = Vec::with_capacity(n);
     // The repeat guard (`repeat.rs`): this batch's earlier calls and final result texts, in order.
-    let mut batch: Vec<(String, String, String, bool)> = Vec::with_capacity(n);
+    let repeat_guard = st
+        .settings
+        .get(crate::repeat::SETTING)
+        .and_then(Value::as_bool)
+        .unwrap_or_else(|| crate::advice::has_repeat_trigger(st));
+    let mut batch = Vec::new();
     for (((p, res), ahead), call) in prepared.iter().zip(outputs).zip(early).zip(calls) {
         let (mut output, dur) = res.unwrap_or((ToolOutput::error(tool_errors::ABORTED), Duration::ZERO));
         output = apply_result_hook(st, p, output, sink, ui);
@@ -532,13 +554,9 @@ pub(crate) fn run_calls(
         // A successful native goal wait deliberately returns the same result on
         // every scheduled wake. Other tools and failed waits keep the guard.
         let completed_goal_wait = st.goal.is_some() && p.name == "wait" && !output.is_error;
-        if ran && !completed_goal_wait {
-            let earlier: Vec<(&str, &str, &str, bool)> = batch
-                .iter()
-                .map(|(n, a, t, failed)| (n.as_str(), a.as_str(), t.as_str(), *failed))
-                .collect();
+        if repeat_guard && ran && !completed_goal_wait {
             let result = crate::repeat::result_key(&output.text, &output.images);
-            match crate::repeat::judge(st, &p.name, &call.args_raw, &result, &earlier) {
+            match crate::repeat::judge(st, &p.name, &call.args_raw, &result, &batch) {
                 crate::repeat::Verdict::Pass => {}
                 crate::repeat::Verdict::Notice(text) => {
                     sink.emit(&AgentEvent::Notice {
@@ -556,24 +574,26 @@ pub(crate) fn run_calls(
                 }
             }
         }
-        // Retain failed writers too: they still count when the repeated call is that writer.
-        batch.push((
-            p.name.clone(),
-            call.args_raw.clone(),
-            crate::repeat::result_key(&output.text, &output.images),
-            output.is_error,
-        ));
+        if repeat_guard {
+            // Retain failed writers too: they still count when the repeated call is that writer.
+            batch.push((
+                p.name.as_str(),
+                call.args_raw.as_str(),
+                crate::repeat::result_key(&output.text, &output.images),
+                output.is_error,
+            ));
+        }
         let ms = Some(dur.as_millis() as u64);
         crate::fire::tool_end(st, &p.id, &p.name, &output, ms, sink, ui);
         out.push(CallResult {
             // B2b: the images a tool returned (`read` of an image) ride on its result message.
             msg: WireMsg {
-                images: output.images.clone(),
-                ..WireMsg::tool_result(p.id.clone(), output.text.clone())
+                images: output.images,
+                ..WireMsg::tool_result(p.id.clone(), output.text)
             },
             tool_name: p.name.clone(),
             is_error: output.is_error,
-            ui: output.ui.clone(),
+            ui: output.ui,
             warn,
         });
     }
@@ -1119,7 +1139,12 @@ fn prepare(st: &mut SessionState, call: &ToolCall, sink: &mut dyn EventSink, ui:
 
     // Hook `ToolCall`: block, or replace the arguments that execution sees (the wire keeps the
     // original `args_raw`, W2).
-    for h in st.hooks.clone() {
+    for h in st
+        .hooks
+        .clone()
+        .into_iter()
+        .filter(|h| h.wants(HookPoint::ToolCall))
+    {
         let payload = serde_json::json!({"toolName": call.name, "toolCallId": call.id, "input": args});
         match fire_hook(st, &h, HookPoint::ToolCall, &payload, sink, ui) {
             HookReply::Continue => {}
@@ -1455,6 +1480,9 @@ fn apply_result_hook(
     sink: &mut dyn EventSink,
     ui: &mut dyn Ui,
 ) -> ToolOutput {
+    if !crate::fire::wants(st, HookPoint::ToolResult) {
+        return output;
+    }
     let payload = serde_json::json!({
         "toolName": p.name,
         "toolCallId": p.id,
@@ -1689,20 +1717,14 @@ fn guard_hooks(
     // The system text is the frozen prefix (W3): a reply keeps it byte for byte (it is
     // stripped before the guard path below) or the reply is refused.
     let system = (point == HookPoint::ContextWithSystem).then(|| WireMsg::system(st.prefix.system_text()));
-    let payload = match &system {
-        Some(sys) => {
-            let mut full = vec![sys.clone()];
-            full.extend(st.transcript.wire().iter().cloned());
-            context_payload(&full)
-        }
-        None => context_payload(st.transcript.wire()),
-    };
-    let strip = |list: Vec<WireMsg>, sink: &mut dyn EventSink| -> Option<Vec<WireMsg>> {
+    let payload = context_payload(st.transcript.wire(), system.as_ref());
+    let strip = |mut list: Vec<WireMsg>, sink: &mut dyn EventSink| -> Option<Vec<WireMsg>> {
         let Some(sys) = &system else {
             return Some(list);
         };
         if list.first() == Some(sys) {
-            return Some(list[1..].to_vec());
+            list.remove(0);
+            return Some(list);
         }
         sink.emit(&AgentEvent::Notice {
             level: Level::Warning,
@@ -1822,38 +1844,21 @@ fn as_plain_user(m: &WireMsg) -> Option<String> {
     (*m == WireMsg::user(c.clone())).then_some(c)
 }
 
-fn context_payload(wire: &[WireMsg]) -> Value {
+fn context_payload(wire: &[WireMsg], system: Option<&WireMsg>) -> Value {
     // Every wire field is carried (`reasoning`, `toolCallId`, `toolCalls` with the argument
     // string as received), so a handler that returns the list unchanged, or with messages
     // appended, yields a list the W-guard sees as an extension of the wire. Absent fields are
     // left out.
-    let msgs: Vec<Value> = wire
-        .iter()
-        .map(|m| {
-            let mut o = serde_json::Map::new();
-            o.insert("role".to_string(), Value::String(m.role.as_str().to_string()));
-            o.insert(
-                "content".to_string(),
-                m.content.clone().map(Value::String).unwrap_or(Value::Null),
-            );
-            if let Some(r) = &m.reasoning {
-                o.insert("reasoning".to_string(), Value::String(r.clone()));
-            }
-            if let Some(id) = &m.tool_call_id {
-                o.insert("toolCallId".to_string(), Value::String(id.clone()));
-            }
-            if !m.tool_calls.is_empty() {
-                let calls: Vec<Value> = m
-                    .tool_calls
-                    .iter()
-                    .map(|c| serde_json::json!({"id": c.id, "name": c.name, "args": c.args_raw}))
-                    .collect();
-                o.insert("toolCalls".to_string(), Value::Array(calls));
-            }
-            Value::Object(o)
-        })
+    let msgs: Vec<Value> = system
+        .into_iter()
+        .chain(wire)
+        .map(crate::fire::wire_json)
         .collect();
-    serde_json::json!({ "messages": msgs })
+    Value::Object(
+        [("messages".to_owned(), Value::Array(msgs))]
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// A fresh idempotency key (H2), unique per request within the process.
@@ -2002,6 +2007,18 @@ mod request_messages_tests {
             &shape_images(Arc::clone(&history), true, false, 0),
             &history
         ));
+    }
+
+    #[test]
+    fn trimming_images_keeps_the_order_of_retained_parts_in_a_message() {
+        let mut message = image_msg("a", "result", "AAAAAA==");
+        message.images.extend([png("AQID"), png("BAUG")]);
+        let history = Arc::new(vec![WireMsg::user("prompt"), message]);
+        let sent = shape_images(Arc::clone(&history), true, false, 6);
+        assert_eq!(sent[0], history[0]);
+        assert_eq!(sent[1].images, history[1].images[1..]);
+        assert_eq!(sent[1].tool_call_id, history[1].tool_call_id);
+        assert_eq!(history[1].images.len(), 3);
     }
 
     /// #1746 item 1: `images.blockImages` also applies to images already in the history.

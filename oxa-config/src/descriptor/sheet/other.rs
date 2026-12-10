@@ -10,7 +10,7 @@ pub(super) const TITLE: &str = "Other";
 #[rustfmt::skip]
 pub(super) const ROWS: &[PageRow] = &[
     row("externalEditor", "string", "`null`", "editor for Ctrl+G; wins over `VISUAL` and `EDITOR`"),
-    row("oxa.reportIssue.repo", "string", "`null` (reports go to `oxstack/ox-llm`)", "repository for `oxa report-issue submit`, as `OWNER/NAME`; a value that is not `OWNER/NAME` (for example `off`) turns reporting off"),
+    row("oxa.reportIssue.repo", "string", "`null` (reports go to `oxstack/oxa`)", "repository for `oxa report-issue submit`, as `OWNER/NAME`; a value that is not `OWNER/NAME` (for example `off`) turns reporting off"),
     row("oxa.reportIssue.dailyNew", "number", "`null`", "owner cap on new issues per worker per UTC day for semantic dedupe. Unset means no check. Over the cap the post preview warns and records it; the owner's yes still posts"),
     row("oxa.reportIssue.semanticDedupe", "bool", "`false`", "verify dogfood reports against current main and search open and recently closed issues before posting. Matching reports become comments, and the one preview question covers the post. New issues are limited to one per task; the per-worker daily count is `oxa.reportIssue.dailyNew`"),
     row("oxa.builtinSkills", "bool", "`true`", "include the skills built into oxa"),

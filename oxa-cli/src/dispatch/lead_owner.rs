@@ -319,18 +319,8 @@ pub fn with_lead_owner<T>(
     workers: bool,
     run: impl FnOnce(&mut Session) -> Result<T, OxaError>,
 ) -> Result<T, OxaError> {
-    let home_workspace = crate::home_cwd::check(
-        RunMode::Print,
-        &binding.project,
-        env,
-        &binding.dirs,
-        None,
-        &mut std::io::empty(),
-        &mut std::io::sink(),
-    )?
-    .workspace;
     let mut args = Args::default();
-    let prep = binding.prepare_inner(&mut args, env, RunMode::Print, home_workspace, workers)?;
+    let prep = binding.prepare_inner(&mut args, env, RunMode::Print, workers)?;
     let mut session = binding.open(&prep, workers)?;
     let result = run(&mut session);
     if workers {
@@ -344,14 +334,8 @@ pub fn with_lead_owner<T>(
 }
 
 impl LeadOwnerBinding {
-    pub(super) fn prepare(
-        &self,
-        args: &mut Args,
-        env: &Env,
-        mode: RunMode,
-        home_workspace: bool,
-    ) -> Result<Prep, OxaError> {
-        self.prepare_inner(args, env, mode, home_workspace, true)
+    pub(super) fn prepare(&self, args: &mut Args, env: &Env, mode: RunMode) -> Result<Prep, OxaError> {
+        self.prepare_inner(args, env, mode, true)
     }
 
     fn prepare_inner(
@@ -359,7 +343,6 @@ impl LeadOwnerBinding {
         args: &mut Args,
         env: &Env,
         mode: RunMode,
-        home_workspace: bool,
         workers: bool,
     ) -> Result<Prep, OxaError> {
         let binding = self;
@@ -369,7 +352,8 @@ impl LeadOwnerBinding {
         let store = self.lock_store()?;
         // The serving process owns the normal startup policy. Refuse a mismatch
         // before provider preparation, without changing policy for other requests.
-        let (offline, remote) = crate::netguard::policy_from(false, env, &Settings::load(dirs, cwd, false));
+        let user_settings = Settings::load(dirs, cwd, false);
+        let (offline, remote) = crate::netguard::policy_from(false, env, &user_settings);
         if offline && !oxa_proto::offline() {
             return Err(oxa_proto::offline_error("Lead chat"));
         }
@@ -396,8 +380,8 @@ impl LeadOwnerBinding {
             env,
             dirs,
             cwd,
+            &user_settings,
             mode,
-            home_workspace,
             interactive,
             interactive,
             &mut |_, _| false,

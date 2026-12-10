@@ -488,7 +488,7 @@ impl<'a> Loop<'a> {
         lp.picker_pending = open_picker;
         lp.cool_theme = lp.theme.clone();
         lp.theme_label = lp.label_of_theme();
-        // `--yolo`: the session starts hot, with the banner.
+        // Initialize the status without a mode-switch banner.
         lp.sync_yolo();
         lp
     }
@@ -558,11 +558,6 @@ impl<'a> Loop<'a> {
         }
     }
 
-    /// Whether the session effectively has full access, not just the process's switch.
-    fn yolo_on(&self) -> bool {
-        self.permission_mode() == PermissionMode::Yolo
-    }
-
     /// #202: the permission mode now: the session mode with the process's autonomy level.
     fn permission_mode(&self) -> PermissionMode {
         let level = self.opts.yolo.as_ref().map_or(Autonomy::Standard, |y| y.level());
@@ -572,7 +567,7 @@ impl<'a> Loop<'a> {
     /// Install a freshly loaded theme: it is the cool one; the shown one is hot under YOLO.
     fn install_theme(&mut self, theme: Theme) {
         self.cool_theme = theme;
-        self.theme = if self.yolo_on() && self.view.skin.is_oxa() {
+        self.theme = if self.vm.status.yolo && self.yolo_noticed && self.view.skin.is_oxa() {
             hot_theme(&self.cool_theme)
         } else {
             self.cool_theme.clone()
@@ -644,11 +639,6 @@ impl<'a> Loop<'a> {
             return;
         };
         let level = switch.level();
-        let approved = switch.approved();
-        if self.vm.status.yolo_approved != approved {
-            self.vm.status.yolo_approved = approved;
-            self.dirty = true;
-        }
         if self.vm.status.autonomy != level {
             self.vm.status.autonomy = level;
             self.dirty = true;
@@ -658,46 +648,28 @@ impl<'a> Loop<'a> {
         if self.yolo_shown == Some(mode) {
             return;
         }
-        let was_full = self.yolo_shown == Some(PermissionMode::Yolo);
+        let initialized = self.yolo_shown.is_some();
         self.yolo_shown = Some(mode);
-        let full = mode == PermissionMode::Yolo;
+        let full = mode == PermissionMode::Standard;
         self.dirty = true;
-        if full == was_full && self.vm.status.yolo == full {
-            return;
-        }
-        self.vm.status.yolo = full;
-        let cool = self.cool_theme.clone();
-        self.install_theme(cool);
-        if full {
+        self.vm.status.yolo = full && initialized;
+        if self.vm.status.yolo {
             self.yolo_banner_since = now_ms();
             self.yolo_banner_until = now_ms() + 2500;
             if !self.yolo_noticed {
                 self.yolo_noticed = true;
                 self.push_notice(
-                    Level::Warning,
-                    "YOLO full access: no prompts, bash runs without the sandbox, the file tools \
-                     ignore the deny-list. /mode auto or Ctrl+Alt+O turns it off."
-                        .to_string(),
+                    Level::Info,
+                    "Standard mode: no routine approvals. /mode auto or Ctrl+Alt+O changes it.".to_string(),
                 );
             }
         } else {
             self.yolo_banner_until = 0;
         }
-        // pi's look has no HUD: the state is an extension-style status entry in its footer.
-        if !self.view.skin.is_oxa() {
-            if full {
-                self.vm
-                    .status
-                    .ext_status
-                    .insert("yolo".to_string(), "YOLO full access".to_string());
-            } else {
-                self.vm.status.ext_status.remove("yolo");
-            }
-        }
+        self.install_theme(self.cool_theme.clone());
     }
 
-    /// #1512 S3: the pi skin shows the guard as an extension status entry, like the yolo one.
-    /// The oxa skin draws it in the HUD instead.
+    /// Show the Bash sandbox state in the plain footer. The Oxa skin displays it in its HUD.
     fn sync_guard(&mut self) {
         if self.view.skin.is_oxa() {
             return;
@@ -722,7 +694,7 @@ impl<'a> Loop<'a> {
     fn set_yolo(&mut self, want: Option<bool>) {
         let on = self.opts.yolo.as_ref().is_some_and(|y| y.full());
         let target = if want.unwrap_or(!on) {
-            PermissionMode::Yolo
+            PermissionMode::Standard
         } else if on {
             PermissionMode::of(Mode::Workspace, self.yolo_prev)
         } else {
@@ -741,31 +713,32 @@ impl<'a> Loop<'a> {
             );
         };
         let current = self.vm.status.mode.unwrap_or(Mode::Workspace);
-        if mode == PermissionMode::Plan {
-            if current != Mode::Plan {
-                self.send(SessionCmd::SetMode(Mode::Plan));
-            }
-        } else {
+        let table = match mode {
+            PermissionMode::Plan => Mode::Plan,
+            PermissionMode::Ask => Mode::Ask,
+            PermissionMode::Standard | PermissionMode::Auto => Mode::Workspace,
+        };
+        if mode != PermissionMode::Plan {
             let before = switch.level();
             if before != Autonomy::Yolo {
                 self.yolo_prev = before;
             }
             switch.set_level(mode.autonomy());
-            if current != Mode::Workspace {
-                self.send(SessionCmd::SetMode(Mode::Workspace));
-            }
+        }
+        if current != table {
+            self.send(SessionCmd::SetMode(table));
         }
         // The status shows the new mode at once; the session confirms it with its next state.
-        self.vm.status.mode = Some(if mode == PermissionMode::Plan {
-            Mode::Plan
-        } else {
-            Mode::Workspace
-        });
+        self.vm.status.mode = Some(table);
         self.sync_yolo();
-        if !(mode == PermissionMode::Yolo && self.yolo_noticed && self.yolo_banner_until > now_ms()) {
+        if !(mode == PermissionMode::Standard && self.yolo_noticed && self.yolo_banner_until > now_ms()) {
             self.push_notice(
                 Level::Info,
-                format!("Mode: {} ({})", mode.as_str(), mode.describe()),
+                format!(
+                    "Mode: {} ({})",
+                    mode.as_str(),
+                    mode.describe_with(self.vm.status.os_sandbox)
+                ),
             );
         }
         if save {
@@ -1270,7 +1243,6 @@ impl<'a> Loop<'a> {
             self.dirty = true;
         }
         self.follow_desktop_theme();
-        // O-182: the count of auto-approved questions moves while a run is active.
         self.sync_yolo();
     }
 
@@ -2213,7 +2185,7 @@ impl<'a> Loop<'a> {
                 self.overlay = Some(Overlay::Thinking(sel));
             }
             SelectorKind::Mode => {
-                let sel = crate::ModeSelector::new(self.permission_mode());
+                let sel = crate::ModeSelector::new(self.permission_mode(), self.vm.status.os_sandbox);
                 self.overlay = Some(Overlay::Mode(sel));
             }
             SelectorKind::Theme => {

@@ -56,18 +56,13 @@
 //!   including startup before the child's timer exists. Everything else (its `--max-tokens` run
 //!   budget, `OXA_CHILD_SOFT_TOKENS`, permission mode, tools, cancellation) is unchanged, and
 //!   without the flag nothing is added to its argv.
-//! * **Small models.** Not declared in an epoch whose model's context window is below
-//!   [`MIN_CONTEXT`] unless `oxa.subagent.smallContext` is true. `tools()` runs on the session
-//!   thread while it builds an epoch, where a `Host::call` cannot be answered; the window is
-//!   therefore learned through the host in `attach` and again when `SessionStart` or
-//!   `ModelSelect` fire (both run on a helper thread while the session serves the host).
 //!
 //! Model-facing texts (description, schema, errors, truncation note, the child's task line)
 //! live in `oxa_tools::descriptions::subagent` (README rule 4).
 use oxa_config::{Dirs, Settings};
 use oxa_proto::{
-    Access, CancelToken, CommandSpec, Exposure, HookPoint, HookReply, Hooks, Host, HostAction, Level,
-    OxaError, Source, Tool, ToolClass, ToolCtx, ToolOutput, ToolSpec, Ui, Value, YoloSwitch,
+    Access, CancelToken, CommandSpec, Exposure, HookPoint, Hooks, Host, HostAction, Level, OxaError, Source,
+    Tool, ToolClass, ToolCtx, ToolOutput, ToolSpec, Ui, Value, YoloSwitch,
 };
 use oxa_tools::descriptions::subagent as T;
 use serde_json::json;
@@ -124,7 +119,6 @@ mod depth_tests {
 pub const SETTING_ENABLED: &str = "oxa.subagent.enabled";
 pub const SETTING_SOFT_TOKENS: &str = "oxa.subagent.softTokens";
 pub const SETTING_RESULT_CAP: &str = "oxa.subagent.resultCap";
-pub const SETTING_SMALL_CONTEXT: &str = "oxa.subagent.smallContext";
 pub const DEFAULT_SOFT_TOKENS: u32 = 24_000;
 pub const DEFAULT_RESULT_CAP: usize = 6144;
 pub const SETTING_REMOTE_CONCURRENCY: &str = "oxa.subagent.remoteConcurrency";
@@ -139,9 +133,6 @@ pub const SETTING_ISOLATED: &str = "oxa.subagent.isolated";
 pub const MAX_PARALLEL_TASKS: usize = 8;
 /// The setting that replaces [`MAX_PARALLEL_TASKS`] (at least 1).
 pub const SETTING_MAX_CHILDREN: &str = "oxa.subagent.maxChildren";
-/// Below this context window (the served model's `model_limits` cap; Flash: 16K) the tool is
-/// not declared by default (O-146).
-pub const MIN_CONTEXT: u32 = 32_000;
 /// SIGTERM to the child's group, then SIGKILL after this long.
 pub const KILL_GRACE: Duration = Duration::from_secs(2);
 /// After the child exited, how long its stdout may stay open (a background grandchild).
@@ -289,10 +280,7 @@ fn one_line(s: &str) -> String {
 struct Config {
     soft_tokens: u32,
     result_cap: usize,
-    /// `oxa.subagent.enabled` when the user set it (`None` = the O-146 default).
-    enabled: Option<bool>,
-    /// `oxa.subagent.smallContext: true` (older setting): declare on a small model too.
-    small_context: bool,
+    enabled: bool,
     /// `oxa.subagent.remoteConcurrency`: children of one `tasks` call on a remote model that
     /// run at once (#458; local children always run one at a time).
     remote_concurrency: usize,
@@ -309,8 +297,7 @@ impl Default for Config {
         Config {
             soft_tokens: DEFAULT_SOFT_TOKENS,
             result_cap: DEFAULT_RESULT_CAP,
-            enabled: None,
-            small_context: false,
+            enabled: true,
             remote_concurrency: DEFAULT_REMOTE_CONCURRENCY,
             max_children: MAX_PARALLEL_TASKS,
             enforce_children: false,
@@ -329,10 +316,6 @@ struct Inner {
     /// child compaction point unless the owner set them ([`Settings::cloud_caps`]).
     settings: Mutex<Settings>,
     host: Mutex<Option<Arc<dyn Host>>>,
-    /// The context window of the session's model, as last learned through the host.
-    context_window: Mutex<Option<u32>>,
-    /// The session's model runs on the Rust Flash engine (`park: "disk"`), as last learned.
-    flash: Mutex<bool>,
     /// Next child number per parent session id.
     counters: Mutex<HashMap<String, u32>>,
     /// Children of each parent session that run or wait, over every call in flight (O-146:
@@ -349,18 +332,18 @@ struct Inner {
     /// gets `--standard`, `--auto` or `--yolo` for its level then. Not a global: the process
     /// hands its own switch in (`with_yolo`); `None` = no level flag.
     yolo: Mutex<Option<YoloSwitch>>,
+    explicit_sandbox: AtomicBool,
     /// The parent's `--max-time` deadline (#508): a child gets the time left as its own
     /// `--max-time`, and none starts after it. `None` = no limit.
     deadline: Mutex<Option<Instant>>,
 }
 
-/// The built-in subagent hook set. O-146: on by default for every model but the Rust Flash
-/// engine and models below [`MIN_CONTEXT`]; `oxa.subagent.enabled` decides when set.
+/// The built-in subagent hook set. Available when an agent is configured and subagents are enabled.
 ///
 /// Provides one `Direct` tool `subagent` with pi's three shapes: single `{agent, task}`,
 /// `{tasks: [..]}` (parallel = queued on the one engine) and `{chain: [..]}` (`{previous}`
 /// substitution). Each child is the process `<oxa_bin> --mode json -p --no-session --model
-/// <session model> --permission-mode <mode> [--standard|--auto|--yolo] [--tools ..] [--append-system-prompt <agent
+/// <session model> --permission-mode <mode> [--ask|--auto|--standard] [--tools ..] [--append-system-prompt <agent
 /// prompt>] "Task: <task>"` (the parent's autonomy level, when it handed its switch in) in its own
 /// process group, with the environment of the module docs.
 /// A local child forks the session's prefix and wire by default (`HostAction::ForkSeed`); an
@@ -383,14 +366,13 @@ impl SubagentHooks {
             config: Mutex::new(Config::default()),
             settings: Mutex::new(Settings::default()),
             host: Mutex::new(None),
-            context_window: Mutex::new(None),
-            flash: Mutex::new(false),
             counters: Mutex::new(HashMap::new()),
             pending: Mutex::new(HashMap::new()),
             running: Mutex::new(()),
             child_pgid: Mutex::new(Vec::new()),
             abort: AtomicBool::new(false),
             yolo: Mutex::new(None),
+            explicit_sandbox: AtomicBool::new(false),
             deadline: Mutex::new(None),
         });
         let tool: Arc<dyn Tool> = Arc::new(SubagentTool {
@@ -402,7 +384,7 @@ impl SubagentHooks {
                 exposure: Exposure::Direct,
                 // Not `builtin:*`: `resolve_toolset` makes those opt-in through `defaultTools`,
                 // and not `Source::Builtin`: an epoch keeps built-ins from the previous one, so a
-                // model switch to Flash could not drop the tool. It is selected like a built-in
+                // change in available agents could not drop the tool. It is selected like a built-in
                 // through `Tool::default_selected` (a member of the default selection).
                 source: Source::Extension(SOURCE.to_string()),
             },
@@ -418,12 +400,17 @@ impl SubagentHooks {
     pub const SETTING_ENABLED: &'static str = SETTING_ENABLED;
     pub const TOOL_NAME: &'static str = TOOL_NAME;
     pub const MAX_PARALLEL_TASKS: usize = MAX_PARALLEL_TASKS;
-    pub const MIN_CONTEXT: u32 = MIN_CONTEXT;
 
     /// O-182, #202: the parent's autonomy switch. Each child inherits the level the parent has
-    /// when the child starts (`--standard`, `--auto` or `--yolo`).
+    /// when the child starts (`--ask`, `--auto` or `--standard`).
     pub fn with_yolo(self, switch: YoloSwitch) -> SubagentHooks {
         *lock(&self.inner.yolo) = Some(switch);
+        self
+    }
+
+    /// Children inherit the workspace isolation explicitly selected by their parent.
+    pub fn with_explicit_sandbox(self, enabled: bool) -> Self {
+        self.inner.explicit_sandbox.store(enabled, Ordering::Relaxed);
         self
     }
 
@@ -448,16 +435,14 @@ impl SubagentHooks {
         *lock(&self.inner.deadline) = deadline;
     }
 
-    /// Read `oxa.subagent.enabled`, `oxa.subagent.softTokens`, `oxa.subagent.resultCap` and
-    /// `oxa.subagent.smallContext`.
+    /// Load the session settings for delegation.
     pub fn with_settings(self, settings: &Settings) -> SubagentHooks {
         let max_children =
             (settings.user_u32(SETTING_MAX_CHILDREN, MAX_PARALLEL_TASKS as u32) as usize).max(1);
         *lock(&self.inner.config) = Config {
             soft_tokens: settings.u32(SETTING_SOFT_TOKENS, DEFAULT_SOFT_TOKENS).max(1),
             result_cap: settings.u32(SETTING_RESULT_CAP, DEFAULT_RESULT_CAP as u32) as usize,
-            enabled: enabled_setting(settings),
-            small_context: settings.bool(SETTING_SMALL_CONTEXT, false),
+            enabled: settings.bool(SETTING_ENABLED, true),
             remote_concurrency: (settings.u32(SETTING_REMOTE_CONCURRENCY, DEFAULT_REMOTE_CONCURRENCY as u32)
                 as usize)
                 .clamp(1, max_children),
@@ -471,49 +456,10 @@ impl SubagentHooks {
         self
     }
 
-    /// Whether the tool is declared: at least one agent must be available (#696).
-    /// O-146: for a model with this context window (`None` = unknown) on this engine,
-    /// explicit `oxa.subagent.enabled` wins (`true` declares it on any
-    /// model, `false` never); otherwise it is on, except on the Rust Flash engine and below
-    /// [`MIN_CONTEXT`] (the served model's `model_limits` cap), where `smallContext: true` still
-    /// declares it. An unknown window counts as large.
-    pub fn declared_for(&self, window: Option<u32>, flash: bool) -> bool {
-        if self.inner.agents.is_empty() {
-            return false;
-        }
-        let c = *lock(&self.inner.config);
-        match c.enabled {
-            Some(on) => on,
-            None if c.small_context => true,
-            None => !flash && window.is_none_or(|w| w >= MIN_CONTEXT),
-        }
-    }
-
     /// The agents this hook set offers (sorted by name).
     pub fn agents(&self) -> &[AgentDef] {
         &self.inner.agents
     }
-
-    /// Learn the context window of the session's model through the host. Only from a context
-    /// where the session serves host calls (attach, fired hook points).
-    fn learn_limits(&self) {
-        let host = lock(&self.inner.host).clone();
-        if let Some(host) = host {
-            if let Ok(v) = host.call(HostAction::EngineLimits) {
-                let window = v
-                    .get("contextWindow")
-                    .and_then(Value::as_u64)
-                    .map(|n| u32::try_from(n).unwrap_or(u32::MAX));
-                *lock(&self.inner.context_window) = window;
-                *lock(&self.inner.flash) = v.get("parkDiskOnly").and_then(Value::as_bool).unwrap_or(false);
-            }
-        }
-    }
-}
-
-/// `oxa.subagent.enabled` as the user set it; `None` when unset or `null`.
-pub fn enabled_setting(settings: &Settings) -> Option<bool> {
-    settings.get(SETTING_ENABLED).and_then(Value::as_bool)
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -521,19 +467,11 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 impl Hooks for SubagentHooks {
-    fn fire(&self, p: HookPoint, _payload: &Value, _ui: &mut dyn Ui) -> HookReply {
-        // A model switch opens a new epoch: the declaration is evaluated again for its model.
-        if matches!(p, HookPoint::SessionStart | HookPoint::ModelSelect) {
-            self.learn_limits();
-        }
-        HookReply::Continue
+    fn fire(&self, _point: HookPoint, _payload: &Value, _ui: &mut dyn Ui) -> oxa_proto::HookReply {
+        oxa_proto::HookReply::Continue
     }
-    /// The tool list is part of the frozen prefix (W3): it changes only with what was learned at
-    /// `SessionStart` / `ModelSelect` (a new epoch).
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        let window = *lock(&self.inner.context_window);
-        let flash = *lock(&self.inner.flash);
-        if self.declared_for(window, flash) {
+        if !self.inner.agents.is_empty() && lock(&self.inner.config).enabled {
             vec![self.tool.clone()]
         } else {
             Vec::new()
@@ -551,17 +489,14 @@ impl Hooks for SubagentHooks {
     fn prompt_sections(&self) -> Vec<(String, String)> {
         Vec::new()
     }
-    /// Only the points `fire` acts on.
-    fn wants(&self, p: HookPoint) -> bool {
-        matches!(p, HookPoint::SessionStart | HookPoint::ModelSelect)
+    fn wants(&self, _point: HookPoint) -> bool {
+        false
     }
     fn name(&self) -> &str {
         "builtin:subagent"
     }
     fn attach(&self, host: Arc<dyn Host>) {
         *lock(&self.inner.host) = Some(host);
-        // `attach` runs on a helper thread while the session serves the host (E-INT 2).
-        self.learn_limits();
     }
     /// Kill the live child's process group (SIGTERM, SIGKILL after the grace); the call in
     /// progress returns aborted and its queued tasks do not start. Idempotent.
@@ -1572,6 +1507,9 @@ impl Run<'_, '_> {
         // state), always explicit so a child never takes a higher `permissions.defaultMode`.
         if let Some(level) = lock(&self.inner.yolo).as_ref().map(YoloSwitch::level) {
             argv.push(format!("--{}", level.as_str()));
+        }
+        if self.inner.explicit_sandbox.load(Ordering::Relaxed) {
+            argv.push("--sandbox".into());
         }
         if let Some(tools) = agent.tools.as_ref().filter(|t| !t.is_empty()) {
             argv.push("--tools".into());

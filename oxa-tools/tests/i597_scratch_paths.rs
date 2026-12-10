@@ -177,13 +177,12 @@ fn spill_and_scratch_host_paths_are_not_remapped_again() {
 
 #[test]
 fn write_edit_and_read_use_the_same_scratch_file() {
-    let env = TestEnv::new();
+    let env = TestEnv::new_in("/tmp");
     let sb = Scratchy {
         scratch: Some(env.tmp()),
     };
     // A unique path under the test root also gives us a host namesake. It must stay untouched.
     let host = env.write("namesake.txt", "host\n");
-    assert!(host.starts_with("/tmp"));
     let scratch_file = env.tmp().join(host.strip_prefix("/tmp").unwrap());
     let args = json!({"path": host, "content": "before\n"});
     let (access, out) = run(&WriteTool::new(), &sb, &env, &args);

@@ -179,15 +179,9 @@ fn raw_since(rig: &Rig, mark: usize) -> String {
     String::from_utf8_lossy(&rig.pty.raw_since(mark)).into_owned()
 }
 
-/// The footer: the last two rows.
-/// #1512 S3: the pi footer's extension status row (`no sandbox · …`, `sandbox`, `YOLO full
-/// access`) is drawn below the footer. Such a row is skipped to find the footer rows.
+/// The Bash sandbox status can appear below the main footer rows.
 fn is_status_row(text: &str) -> bool {
-    let t = text.trim();
-    t == "sandbox"
-        || t.starts_with("no sandbox")
-        || t.starts_with("YOLO full access")
-        || t.ends_with("YOLO full access")
+    matches!(text.trim(), "sandbox" | "no sandbox")
 }
 
 /// The last row that is not an extension status row.
@@ -1520,14 +1514,17 @@ fn tui_026() {
     let (_, l2) = footer(&rig.screen());
     let last = rig.generating().pop().unwrap();
     assert!(l2.contains("cache "), "cache hit: {l2:?}");
-    assert!(l2.contains("auto"), "mode: {l2:?}");
+    assert!(
+        l2.split_whitespace().any(|word| word == "standard"),
+        "mode: {l2:?}"
+    );
     // Alt+M cycles the mode; the footer follows.
     rig.pty.send_key("alt+m");
     rig.pty
         // The mode word itself (the context line also shows `(auto)` compaction).
         .wait_for_named(
             "mode changed",
-            |s| !footer(s).1.split_whitespace().any(|w| w == "auto"),
+            |s| footer(s).1.split_whitespace().any(|word| word == "ask"),
             WAIT,
         )
         .unwrap();
@@ -1544,6 +1541,7 @@ fn tui_026() {
     };
     vm.status.tok_per_s = Some(42.5);
     vm.status.mode = Some(oxa_proto::Mode::Workspace);
+    vm.status.autonomy = oxa_proto::Autonomy::Yolo;
     let text = render_footer(&vm, 120, &oxa_tui::Theme::plain()).join("\n");
     assert!(
         text.contains("prefill 1200/8000") && text.contains("42.5 tok/s") && text.contains("standard"),
@@ -1566,13 +1564,17 @@ fn tui_026() {
 #[test]
 fn dangerous_command_asks_in_the_real_tui() {
     let env = TestEnv::new();
+    env.write(
+        "home/.oxa/agent/settings.json",
+        r#"{"permissions":{"defaultMode":"auto"},"oxa":{"approval":{"dangerous":["cmd:printf"]}}}"#,
+    );
     let script = vec![
-        ScriptTurn::tool("c1", "bash", r#"{"command":"git push --force origin main"}"#),
+        ScriptTurn::tool("c1", "bash", r#"{"command":"printf opt-in-fixture"}"#),
         ScriptTurn::text("refused as expected"),
     ];
     let rig = Rig::start_in(env, script, RigOpts::default());
     rig.pty.wait_for_text("ctrl+d exit").unwrap();
-    rig.type_text("push the branch");
+    rig.type_text("print the fixture");
     rig.pty.send_key("enter");
     let s = rig.pty.wait_for_text("Dangerous command").unwrap();
     for label in [
@@ -1586,6 +1588,32 @@ fn dangerous_command_asks_in_the_real_tui() {
     rig.pty.send_key("enter");
     rig.pty.wait_for_text("the user declined this action").unwrap();
     rig.pty.wait_for_text("refused as expected").unwrap();
+}
+
+#[test]
+fn shell_command_runs_in_the_default_tui_without_extra_approval() {
+    let script = vec![
+        ScriptTurn::tool(
+            "c1",
+            "bash",
+            r#"{"command":"eval \"printf 'fixture-%s' output\""}"#,
+        ),
+        ScriptTurn::text("fixture complete"),
+    ];
+    let rig = Rig::start(script, RigOpts::default());
+    rig.pty.wait_for_text("ctrl+d exit").unwrap();
+    rig.type_text("run the fixture");
+    rig.pty.send_key("enter");
+    rig.pty.wait_for_text("fixture complete").unwrap();
+    let reqs = rig.generating();
+    assert!(reqs.iter().any(|req| req
+        .messages
+        .iter()
+        .any(|message| message.role == oxa_proto::Role::Tool
+            && message
+                .content
+                .as_deref()
+                .is_some_and(|text| text.contains("fixture-output")))));
 }
 
 /// Permission prompt Once / Session / Deny; mode cycle; timed dialogs
@@ -1606,7 +1634,7 @@ fn tui_027() {
 }
 
 /// #1512 S3: the real TUI over a PTY tells the truth about the OS sandbox. A default
-/// (attended) start shows "no sandbox · dangerous commands ask"; `--sandbox` shows "sandbox"
+/// (attended) start shows "no sandbox"; `--sandbox` shows "sandbox"
 /// and never the "no sandbox" text.
 #[test]
 fn sandbox_guard_is_shown_in_the_real_tui() {
@@ -1614,11 +1642,7 @@ fn sandbox_guard_is_shown_in_the_real_tui() {
     rig.pty
         .wait_for_named(
             "no-sandbox guard",
-            |s| {
-                s.rows()
-                    .iter()
-                    .any(|r| r.contains("no sandbox · dangerous commands ask"))
-            },
+            |s| s.rows().iter().any(|r| r.contains("no sandbox")),
             WAIT,
         )
         .unwrap();

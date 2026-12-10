@@ -74,7 +74,7 @@ fn state(env: &TestEnv, turns: Vec<ScriptTurn>, settings: Settings) -> (SessionS
         sref,
         tree: Tree::new(Vec::new()),
         transcript: Transcript::default(),
-        prefix,
+        prefix: prefix.into(),
         info,
         model: "fake-model".to_string(),
         thinking: ThinkingLevel::Off,
@@ -366,6 +366,21 @@ fn length_cut_recovers_without_tool_repair_and_setting_off_still_stops() {
     assert_eq!(end, RunEnd::Stopped);
     assert_eq!(eng.requests().len(), 1);
     assert!(repairs(&events).is_empty());
+}
+
+#[test]
+fn a_session_without_tools_preserves_literal_tool_markup() {
+    let env = TestEnv::new();
+    let (mut st, eng) = state(&env, vec![ScriptTurn::text(UNCLOSED)], Settings::default());
+    st.active.direct.clear();
+    let (end, events) = run(&mut st, "Show this as plain text");
+    assert_eq!(end, RunEnd::Stopped);
+    assert_eq!(eng.requests().len(), 1);
+    assert!(repairs(&events).is_empty());
+    assert_eq!(
+        st.transcript.wire().last().unwrap().content.as_deref(),
+        Some(UNCLOSED)
+    );
 }
 
 #[test]

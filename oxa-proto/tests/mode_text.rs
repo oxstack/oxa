@@ -5,8 +5,8 @@ use oxa_proto::PermissionMode;
 fn auto_mode_text_never_claims_a_sandbox_when_none_is_available() {
     for m in PermissionMode::ALL {
         let t = m.describe_with(false);
-        if m != PermissionMode::Yolo && m != PermissionMode::Plan {
-            assert!(t.contains("no OS sandbox"), "{m:?}: {t}");
+        if m != PermissionMode::Standard && m != PermissionMode::Plan {
+            assert!(t.contains("host Bash"), "{m:?}: {t}");
         }
         // An operative claim, not the negation: "no OS sandbox on this platform" says the
         // opposite and must not be read as one.
@@ -19,11 +19,11 @@ fn auto_mode_text_never_claims_a_sandbox_when_none_is_available() {
 fn mode_text_is_unchanged_when_the_sandbox_is_available() {
     assert_eq!(
         PermissionMode::Auto.describe_with(true),
-        "no prompts; the bash sandbox, the deny-list and the protected paths stay on"
+        "allow routine operations and keep protected paths"
     );
     assert_eq!(
-        PermissionMode::Standard.describe_with(true),
-        "prompts before actions outside the workspace; sandbox and deny-list on"
+        PermissionMode::Ask.describe_with(true),
+        "prompts for commands and writes; sandbox and protected paths apply"
     );
     #[cfg(target_os = "linux")]
     for m in PermissionMode::ALL {

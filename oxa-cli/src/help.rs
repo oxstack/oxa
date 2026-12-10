@@ -66,8 +66,8 @@ const BASE: &[Entry] = &[
     },
     Entry {
         path: &["update"],
-        summary: "Update packages from their git or local sources",
-        usage: &["oxa update [source] [--extensions]"],
+        summary: "Update Oxa or installed packages",
+        usage: &["oxa update [--check|--self|--all|--extensions|source]"],
         example: "oxa update",
     },
     Entry {
@@ -200,7 +200,7 @@ const BASE: &[Entry] = &[
     },
     Entry {
         path: &["report-issue"],
-        summary: "Draft a scrubbed ox-llm issue; submit posts it only after you type yes",
+        summary: "Draft a scrubbed Oxa issue; submit posts it only after you type yes",
         usage: &["oxa report-issue <draft|submit>"],
         example: "oxa report-issue draft --title \"Crash on start\" --notes \"steps to reproduce\"",
     },

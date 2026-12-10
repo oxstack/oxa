@@ -241,18 +241,21 @@ impl Settings {
     pub fn string(&self, key: &str) -> Option<String> {
         self.get(key).and_then(Value::as_str).map(str::to_string)
     }
-    /// #202: the permission mode at start (`permissions.defaultMode`): the user's value, else
-    /// `auto`. A project's value counts only when it does not allow more than that (it may
-    /// lower the mode towards `standard` or `plan`, never raise it).
+    /// The owner's default permission mode, with project settings allowed to lower it.
     pub fn default_permission_mode(&self) -> PermissionMode {
+        self.permission_mode_or(PermissionMode::DEFAULT)
+    }
+
+    /// Callers with a narrower default, such as an unattended launcher, supply that default here.
+    pub fn permission_mode_or(&self, fallback: PermissionMode) -> PermissionMode {
         let read = |layer: &Value| {
             layer
                 .get("permissions")
                 .and_then(|p| p.get("defaultMode"))
                 .and_then(Value::as_str)
-                .and_then(PermissionMode::parse)
+                .and_then(|name| PermissionMode::ALL.into_iter().find(|m| m.as_str() == name))
         };
-        let user = read(&self.user).unwrap_or(PermissionMode::DEFAULT);
+        let user = read(&self.user).unwrap_or(fallback);
         match read(&self.project) {
             Some(p) if p.rank() <= user.rank() => p,
             _ => user,

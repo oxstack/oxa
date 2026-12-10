@@ -234,7 +234,7 @@ pub struct Args {
     /// oxa: `--permission-mode plan|workspace|ask` (the table mode; `standard`, `auto` and
     /// `yolo` set [`Args::level`]).
     pub permission_mode: Option<oxa_proto::Mode>,
-    /// #202: `--standard`, `--auto`, `--yolo` (or `--permission-mode <that>`): the permission
+    /// #202: `--standard`, `--auto`, `--ask` (or `--permission-mode <that>`): the permission
     /// mode for this run, over `permissions.defaultMode`. The last one given wins.
     pub level: Option<oxa_proto::PermissionMode>,
     /// `--verbose`.
@@ -245,8 +245,8 @@ pub struct Args {
     pub version: bool,
     /// The hard offline switch (see the help text).
     pub offline: bool,
-    /// #1512 S3: the OS sandbox (bwrap) for this attended run, as `oxa.sandbox.interactive`.
-    pub sandbox: bool,
+    /// Explicit OS sandbox choice for model Bash.
+    pub sandbox: Option<bool>,
     /// Explicitly expose only these native local aliases for the current owner session.
     #[cfg(feature = "share")]
     pub share_models: Vec<String>,
@@ -295,8 +295,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "Remove a package source from settings (alias: uninstall)",
     ),
     (
-        "oxa update [source]",
-        "Update packages from their git or local sources (not oxa itself or model catalogs)",
+        "oxa update [--check|--self|--all|--extensions|source]",
+        "Update the standalone Oxa executable or installed packages",
     ),
     ("oxa list", "List installed packages"),
     (
@@ -336,7 +336,7 @@ const COMMANDS: &[(&str, &str)] = &[
     ),
     (
         "oxa report-issue <draft|submit>",
-        "Draft a scrubbed ox-llm issue; submit posts it only after you type yes",
+        "Draft a scrubbed Oxa issue; submit posts it only after you type yes",
     ),
     (
         "oxa work <taskfile> [--rerun] [--publish] [--report-problems] | --issue N --model MODEL | --pr N --model MODEL | --status | board --shadow --repo OWNER/REPO --once",
@@ -501,19 +501,20 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--standard",
-        "Permission mode standard: prompts before actions outside the workspace",
+        "Permission mode standard: full access by default",
     ),
     (
         "--auto",
-        "Permission mode auto: no prompts; the bash sandbox and the deny-list stay on",
+        "Permission mode auto: allow routine operations and keep protected paths",
     ),
+    ("--ask", "Ask before commands and writes"),
     (
         "--yolo",
-        "Permission mode yolo, full access: no prompts, bash runs without the sandbox",
+        "Alias for --standard (full access)",
     ),
     (
         "--permission-mode <mode>",
-        "Permission mode: standard, auto, yolo, plan (or workspace, ask); default: permissions.defaultMode, else auto",
+        "Permission mode: standard, auto, ask, or plan; direct sessions default to standard",
     ),
     ("--verbose", "Show verbose startup information"),
     #[cfg(feature = "share")]
@@ -526,7 +527,11 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--sandbox",
-        "Run bash in the OS sandbox (bwrap) for this interactive run; hooks are always sandboxed; default: no OS sandbox, dangerous commands ask",
+        "Run bash in the OS sandbox (bwrap) for this session",
+    ),
+    (
+        "--no-sandbox",
+        "Run model bash with host filesystem access for this session",
     ),
     (
         "--                ",
@@ -974,9 +979,10 @@ fn parse_flag(
                 // earlier `--yolo` / `--auto`.
                 a.level = Some(match m {
                     Mode::Plan => PermissionMode::Plan,
-                    _ => PermissionMode::Standard,
+                    _ => PermissionMode::Ask,
                 });
             } else if let Some(level) = PermissionMode::parse(&v) {
+                a.permission_mode = None;
                 a.level = Some(level);
             } else {
                 return Err(usage(format!(
@@ -1019,21 +1025,20 @@ fn parse_flag(
             no_value(inline, flag)?;
             a.offline = true;
         }
-        "--sandbox" => {
+        "--sandbox" | "--no-sandbox" => {
             no_value(inline, flag)?;
-            a.sandbox = true;
+            a.sandbox = Some(flag == "--sandbox");
         }
-        "--yolo" => {
+        "--standard" | "--yolo" | "--auto" | "--ask" => {
             no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Yolo);
-        }
-        "--auto" => {
-            no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Auto);
-        }
-        "--standard" => {
-            no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Standard);
+            if a.permission_mode != Some(Mode::Plan) {
+                a.permission_mode = None;
+            }
+            a.level = Some(match flag {
+                "--auto" => PermissionMode::Auto,
+                "--ask" => PermissionMode::Ask,
+                _ => PermissionMode::Standard,
+            });
         }
         _ => return parse_extension_or_unknown(a, argv, i, flag, inline, ext),
     }

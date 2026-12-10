@@ -1,6 +1,4 @@
-# oxa: a Rust reimplementation of the pi 1.5.2 coding agent for the oxe engine.
-# W0-FROZEN: this file, every crate's Cargo.toml and Cargo.lock are architect-owned.
-# A task that needs a new dependency sends a note to the architect; it does not edit manifests.
+# Standalone Oxa coding-agent workspace.
 [workspace]
 resolver = "2"
 members = [
@@ -18,7 +16,6 @@ members = [
     "oxa-fake", "oxa-parity",
     "oxc-gateway",
     "oxc-local",
-    "oxc-memlat",
 ]
 
 [workspace.package]
