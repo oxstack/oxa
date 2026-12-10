@@ -227,7 +227,7 @@ mod tests {
             .expect("start the packaged Workspace shell");
         let spec = ExecSpec {
             command: format!(
-                "set -e; printf checked > result; ! cat '{}' ",
+                "set -e; printf checked > result; ! cat '{}'",
                 state.join("private").display()
             ),
             cwd: project.clone(),

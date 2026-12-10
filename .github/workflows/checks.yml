@@ -58,8 +58,3 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked -p oxa-sandbox --lib workspace_shell_starts_and_keeps_state_private
-      - name: Read native sandbox denials
-        if: failure()
-        run: |
-          sudo log show --last 2m --style compact --predicate 'eventMessage CONTAINS[c] "deny" AND (eventMessage CONTAINS "bash(" OR eventMessage CONTAINS "sandbox-exec(" OR eventMessage CONTAINS "touch(")'
-          ls -lt "$HOME/Library/Logs/DiagnosticReports" || true
