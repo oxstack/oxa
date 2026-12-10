@@ -373,10 +373,11 @@ fn user_docs_distinguish_interactive_and_unattended_sandboxing() {
         let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
 
         for required in [
-            "Interactive CLI sessions do not use an OS sandbox by default",
-            "Set `oxa.approval.dangerous` in your user settings to enable extra command approvals.",
-            "Unattended runs without yolo keep the Bubblewrap sandbox by default",
-            "secret masking, private-path denials, user-only settings, and offline mode",
+            "Interactive sessions and direct CLI prompts use host Bash by default.",
+            "Unattended workers use Bubblewrap by default on Linux.",
+            "`--sandbox` or `--no-sandbox`",
+            "`oxa.approval.dangerous`",
+            "`--offline` still applies",
         ] {
             assert!(
                 text.contains(required),

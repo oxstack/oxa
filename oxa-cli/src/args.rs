@@ -245,8 +245,8 @@ pub struct Args {
     pub version: bool,
     /// The hard offline switch (see the help text).
     pub offline: bool,
-    /// #1512 S3: the OS sandbox (bwrap) for this attended run, as `oxa.sandbox.interactive`.
-    pub sandbox: bool,
+    /// Explicit OS sandbox choice for model Bash.
+    pub sandbox: Option<bool>,
     /// Explicitly expose only these native local aliases for the current owner session.
     #[cfg(feature = "share")]
     pub share_models: Vec<String>,
@@ -527,6 +527,10 @@ const OPTIONS: &[(&str, &str)] = &[
     (
         "--sandbox",
         "Run bash in the OS sandbox (bwrap) for this session",
+    ),
+    (
+        "--no-sandbox",
+        "Run model bash with host filesystem access for this session",
     ),
     (
         "--                ",
@@ -1019,9 +1023,9 @@ fn parse_flag(
             no_value(inline, flag)?;
             a.offline = true;
         }
-        "--sandbox" => {
+        "--sandbox" | "--no-sandbox" => {
             no_value(inline, flag)?;
-            a.sandbox = true;
+            a.sandbox = Some(flag == "--sandbox");
         }
         "--yolo" => {
             no_value(inline, flag)?;

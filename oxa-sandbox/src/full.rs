@@ -23,6 +23,7 @@ pub struct FullAccess {
     home: PathBuf,
     policy: ExecPolicy,
     host_layout: Layout,
+    yolo_env: Arc<Vec<(String, String)>>,
     host_net: Option<Arc<NetSandbox>>,
 }
 
@@ -56,6 +57,7 @@ impl FullAccess {
             home,
             policy,
             host_layout: Layout::default(),
+            yolo_env: Arc::default(),
             host_net: None,
         }
     }
@@ -73,6 +75,21 @@ impl FullAccess {
         self
     }
 
+    /// Preserve the operator's shell environment for unrestricted host execution.
+    /// Session controls and credential variables come through dedicated paths.
+    pub fn with_yolo_env(mut self, env: &[(String, String)]) -> Self {
+        self.yolo_env = Arc::new(
+            env.iter()
+                // SSH tooling needs the socket address for the owner's normal Git workflow.
+                .filter(|(key, _)| {
+                    !key.starts_with("OXA_") && (key == "SSH_AUTH_SOCK" || !crate::is_secret_name(key))
+                })
+                .cloned()
+                .collect(),
+        );
+        self
+    }
+
     /// Where a command of `role` runs now.
     pub fn decide(&self, role: ExecRole) -> ExecDecision {
         self.policy
@@ -87,7 +104,7 @@ impl FullAccess {
         }
     }
 
-    fn host_spec(&self, s: &ExecSpec) -> ExecSpec {
+    fn host_spec(&self, s: &ExecSpec, inherit_host_env: bool) -> ExecSpec {
         let mut spec = s.clone();
         let mut env = crate::bwrap::base_env(&self.home.to_string_lossy(), &self.host_layout);
         // The bind layouts keep cache and temp data inside the sandbox. Host execution
@@ -98,6 +115,9 @@ impl FullAccess {
                 "TMPDIR" | "XDG_CACHE_HOME" | "SCCACHE_DIR" | "SCCACHE_SERVER_UDS"
             ) || key == "MISE_STATE_DIR" && value == "/tmp/mise-state")
         });
+        if inherit_host_env {
+            env.extend(self.yolo_env.iter().cloned());
+        }
         env.extend(
             s.env
                 .iter()
@@ -120,6 +140,7 @@ impl FullAccess {
             home: self.home.clone(),
             policy: self.policy.clone(),
             host_layout: self.host_layout.clone(),
+            yolo_env: self.yolo_env.clone(),
             host_net: self.host_net.clone(),
         }
     }
@@ -191,7 +212,7 @@ impl FullAccess {
         live: &mut dyn FnMut(&[u8]),
         capture: bool,
     ) -> ExecResult {
-        let spec = self.host_spec(s);
+        let spec = self.host_spec(s, self.switch.full() && *decision == ExecDecision::Host);
         match decision {
             ExecDecision::Host => {
                 let run = |live: &mut dyn FnMut(&[u8])| match stdin {

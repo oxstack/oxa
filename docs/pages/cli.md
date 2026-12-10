@@ -319,6 +319,7 @@ See [tools.md](tools.md) for the tool names.
 | `--share-bind <address>` | set an explicit bind address for `--share-model`. Sharing uses the Tailscale interface by default |
 | `--offline` | offline mode: oxa's own non-local connections are refused, bash has no network, `web_search` is off, and `!cmd` and stdio MCP servers run without network. What it does not cover is in [security.md](security.md#offline-mode) |
 | `--sandbox` | run bash in the OS sandbox for this session, including when the user setting for unattended runs is off. See [modes.md](modes.md) for the relationship between yolo and sandboxing |
+| `--no-sandbox` | run model Bash with host filesystem access for this session. The last sandbox flag wins. Plan and owner-selected network restrictions still apply |
 
 See [security.md](security.md).
 

@@ -231,23 +231,80 @@ fn bash_and_file_tools_share_tmp_paths_in_auto_and_yolo() {
 }
 
 #[test]
-fn help_lists_the_modes_and_there_is_no_separate_sandbox_off_switch() {
+fn help_lists_the_modes_and_sandbox_overrides() {
     let env = TestEnv::new();
     let out = run_oxa(&env, "http://127.0.0.1:9", &["--help"], "");
-    let help = String::from_utf8_lossy(&out.stdout).into_owned();
-    for flag in ["--standard", "--auto", "--yolo"] {
+    let help = String::from_utf8_lossy(&out.stdout);
+    for flag in ["--standard", "--auto", "--yolo", "--sandbox", "--no-sandbox"] {
         assert!(help.contains(flag), "{flag}");
     }
-    assert!(help.contains("allow routine operations and keep protected paths"));
-    assert!(help.contains("bash runs without the sandbox"));
-    assert!(!help.contains("--no-sandbox"));
-    let out = run_oxa(
-        &env,
-        "http://127.0.0.1:9",
-        &["--yolo", "--no-sandbox", "-p", "x"],
-        "",
+}
+
+#[test]
+fn yolo_shell_inherits_the_ordinary_host_environment() {
+    let env = TestEnv::new();
+    let body =
+        json!({"command": r#"printf '%s:%s:%s' "$BUILD_PROFILE" "$FIXTURE_API_TOKEN" "$SSH_AUTH_SOCK""#});
+    let server = FakeServer::start(
+        vec![
+            ScriptTurn::tool("c1", "bash", &body.to_string()),
+            ScriptTurn::text("ok"),
+        ],
+        FakeOpts::default(),
+    )
+    .unwrap();
+    let out = std::process::Command::new(oxa_parity::oxa_bin())
+        .args(["-p", "--yolo", "--tools", "bash", "Run the build"])
+        .current_dir(env.work())
+        .env_clear()
+        .envs(env.envs(&server.url()))
+        .env("BUILD_PROFILE", "fixture-debug")
+        .env("SSH_AUTH_SOCK", "/fixture/ssh-agent.sock")
+        .env("FIXTURE_API_TOKEN", "synthetic-credential")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        tool_result(&server.requests()),
+        "fixture-debug::/fixture/ssh-agent.sock"
     );
-    assert!(!out.status.success(), "--no-sandbox is not an option");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_last_sandbox_flag_controls_an_unattended_bash_run() {
+    for (flags, expected) in [
+        (["--sandbox", "--no-sandbox"], true),
+        (["--no-sandbox", "--sandbox"], false),
+    ] {
+        let env = TestEnv::new();
+        let body = json!({"command": "printf 'host-shell-ran'"});
+        let server = FakeServer::start(
+            vec![
+                ScriptTurn::tool("c1", "bash", &body.to_string()),
+                ScriptTurn::text("ok"),
+            ],
+            FakeOpts::default(),
+        )
+        .unwrap();
+        let out = std::process::Command::new(oxa_parity::oxa_bin())
+            .args(["-p", "--auto", "--tools", "bash"])
+            .args(flags)
+            .arg("Run the command")
+            .current_dir(env.work())
+            .env_clear()
+            .envs(env.envs(&server.url()))
+            .env("OXA_UNATTENDED", "1")
+            .env("PATH", env.work())
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(
+            tool_result(&server.requests()).contains("host-shell-ran"),
+            expected,
+            "{flags:?}"
+        );
+    }
 }
 
 /// The agent a child runs: `write` only (`bash` for the sandbox case).

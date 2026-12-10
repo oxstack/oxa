@@ -1252,8 +1252,10 @@ fn prepare(
         // isolation; unattended runs on Linux disable bash.
         Err(e) => {
             let (sb, notice) = no_bwrap_sandbox(interactive, os_sandbox, &e.message, env, dirs);
-            if let Some(notice) = notice {
-                notices.push(notice);
+            if !yolo_level {
+                if let Some(notice) = notice {
+                    notices.push(notice);
+                }
             }
             sb
         }
@@ -1342,7 +1344,8 @@ fn prepare(
     }
     let bash_sandbox = Arc::new(
         oxa_sandbox::FullAccess::with_policy(sandbox.clone(), yolo.clone(), dirs.home.clone(), policy)
-            .with_host_controls(layout, host_net),
+            .with_host_controls(layout, host_net)
+            .with_yolo_env(env.pairs()),
     );
     // Exec hooks keep their dedicated sandbox independently of interactive bash.
     let hook_sandbox = oxa_sandbox::FullAccess::hook_sandbox(&bash_sandbox);

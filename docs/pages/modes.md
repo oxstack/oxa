@@ -2,7 +2,7 @@
 
 The permission mode decides how much the agent may do without asking you. This page says what each mode does and what it does not do. The rules behind the modes (the permission table, the sandbox, the deny-list, project trust) are in [security.md](security.md).
 
-Execution context matters independently of the permission mode. Interactive CLI sessions do not use an OS sandbox by default. Set `oxa.approval.dangerous` in your user settings to enable extra command approvals. Unattended runs without yolo keep the Bubblewrap sandbox by default. Yolo never uses an OS sandbox, including for unattended work it starts. In every context, the in-process guards remain: secret masking, private-path denials, user-only settings, and offline mode.
+Interactive sessions and direct CLI prompts use host Bash by default. Unattended workers use Bubblewrap by default on Linux. Use `--sandbox` or `--no-sandbox` to choose the model Bash workspace sandbox for one run. Set `oxa.approval.dangerous` in your user settings to opt into extra command approvals.
 
 ## The four modes
 
@@ -10,7 +10,7 @@ Execution context matters independently of the permission mode. Interactive CLI 
 |---|---|---|---|
 | `standard` | before a write outside the project, a read outside it, and other steps that reach beyond the project | no OS sandbox interactively; sandboxed when unattended | refuse credentials and protected paths |
 | `auto` (default) | no routine questions; protected configuration still asks | no OS sandbox interactively; sandboxed when unattended | refuse credentials and protected paths |
-| `yolo` | never for routine or dangerous commands | **no sandbox**: runs as you | in-process security guards remain |
+| `yolo` | none | host filesystem access | host file access |
 | `plan` | as `standard` | read-only commands only | no writes |
 
 The status bar always shows the mode. In print, JSON and RPC mode it is written to stderr at start.
@@ -36,17 +36,12 @@ Bash has network access by default, in `auto` as in `standard`. A command can se
 
 ## yolo
 
-`yolo` is full power for command execution. It removes the permission prompts and OS sandbox:
+`yolo` gives Bash and the file tools your filesystem permissions. Commands use your ordinary
+shell environment, including your `PATH` and SSH agent socket address. Credential variables and Oxa's internal controls
+use their dedicated paths. Oxa still masks known credential values in shell output.
 
-- no questions;
-- no bash sandbox: a command runs as you, in your own environment, with your files, your credentials and your network;
-- the in-process guards listed above remain, including secret masking and private-path denials.
-
-A yolo command runs with your user rights and can reach files and credentials available to that process, push to any remote you can push to, and delete anything you can delete. Oxa still masks secrets and hard-refuses publishing them or an OS-breaking wipe, but it does not ask before other commands. The model can also be steered by text it reads: a file in the project, a web page, or the output of an MCP server.
-
-The in-process guards still hold in yolo. Plan mode stays read-only, and with `--offline`, bash still has no network.
-
-Use yolo only on a machine and in a project you can restore. When an unattended run needs OS isolation, use a non-yolo mode.
+Plan mode keeps its read-only policy. `--offline` still applies to commands with host filesystem
+access. See [network settings](security.md#network) for the behavior of `oxa.sandbox.net`.
 
 The status bar shows a flame and `YOLO full access`, and the first switch to yolo in a session prints a one-line notice.
 
@@ -65,7 +60,7 @@ On macOS there is no OS sandbox, in any mode. This is the honest picture:
 
 So on macOS a bash command can read any file you can read, in `standard` and `auto` too. The file tools protect your credentials; bash does not. To approve each command yourself, start with `--permission-mode ask`.
 
-On Linux, unattended non-yolo runs require a usable `bwrap`; without it, the bash tool is turned off and oxa says so at start. Interactive non-yolo sessions deliberately run without that OS sandbox.
+On Linux, the workspace sandbox requires a usable `bwrap`. If it is unavailable, Oxa disables Bash for runs using that sandbox. Interactive sessions use host Bash by default.
 
 ## Choosing and switching
 

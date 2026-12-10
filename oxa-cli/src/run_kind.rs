@@ -63,11 +63,10 @@ pub(crate) fn run_kind(env: &Env, child: &ChildIdentity, mode: RunMode) -> RunKi
 /// sets either key. Plan mode is not a parameter: plan always delegates to the wrapped sandbox
 /// and therefore fails closed when bwrap is missing.
 pub(crate) fn os_sandbox_wanted(kind: RunKind, a: &Args, user: &Settings) -> bool {
-    a.sandbox
-        || match kind {
-            RunKind::Attended => user.bool(SETTING_INTERACTIVE, false),
-            RunKind::Unattended => unattended_os_sandbox(user),
-        }
+    a.sandbox.unwrap_or_else(|| match kind {
+        RunKind::Attended => user.bool(SETTING_INTERACTIVE, false),
+        RunKind::Unattended => unattended_os_sandbox(user),
+    })
 }
 
 /// Whether the configured policy can result in an OS sandbox on this platform.
@@ -243,7 +242,7 @@ mod tests {
     #[test]
     fn os_sandbox_wanted_attended_flag_is_on() {
         let a = Args {
-            sandbox: true,
+            sandbox: Some(true),
             ..Args::default()
         };
         assert!(os_sandbox_wanted(RunKind::Attended, &a, &user(json!({}))));
@@ -265,7 +264,7 @@ mod tests {
     #[test]
     fn explicit_sandbox_wins_over_an_unattended_default_of_off() {
         let a = Args {
-            sandbox: true,
+            sandbox: Some(true),
             ..Args::default()
         };
         let off = user(json!({"oxa":{"sandbox":{"unattended":false}}}));
@@ -273,9 +272,20 @@ mod tests {
     }
 
     #[test]
+    fn explicit_no_sandbox_wins_over_the_run_default() {
+        let args = Args {
+            sandbox: Some(false),
+            ..Args::default()
+        };
+        let settings = user(json!({"oxa": {"sandbox": {"interactive": true, "unattended": true}}}));
+        assert!(!os_sandbox_wanted(RunKind::Attended, &args, &settings));
+        assert!(!os_sandbox_wanted(RunKind::Unattended, &args, &settings));
+    }
+
+    #[test]
     fn configured_os_sandbox_is_preserved_for_startup_yolo() {
         let a = Args {
-            sandbox: true,
+            sandbox: Some(true),
             ..Args::default()
         };
         assert!(os_sandbox_wanted(RunKind::Attended, &a, &user(json!({}))));
