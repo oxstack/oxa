@@ -22,6 +22,7 @@ mod bash;
 mod checked;
 mod ci_poll;
 pub mod descriptions;
+mod diagnostics;
 mod diff;
 mod edit;
 mod find;
@@ -42,7 +43,7 @@ pub use grep::GrepTool;
 pub use jobs::{JobDone, JobInfo, JobRead, JobRegistry, JobStatus, TakenJob, BUFFER_CAP, MAX_JOBS, READ_CAP};
 pub use ls::LsTool;
 pub use read::ReadTool;
-pub use shape::{save_spill, shape, strip_ansi};
+pub use shape::{save_spill, shape, shape_tool, strip_ansi};
 pub use write::WriteTool;
 
 use descriptions::ToolText;

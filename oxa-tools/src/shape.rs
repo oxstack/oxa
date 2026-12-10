@@ -71,6 +71,47 @@ pub fn shape(raw: &[u8], cap: usize, keep_tail: bool, spill_dir: &Path) -> Strin
     out
 }
 
+/// Shape tool output with compiler/test failure condensation for verbose failing shell runs.
+/// Non-exec tools, short outputs, and unrecognized logs use [`shape`] verbatim.
+pub fn shape_tool(raw: &[u8], cap: usize, keep_tail: bool, is_error: bool, spill_dir: &Path) -> String {
+    const MIN_CONDENSE_BYTES: usize = 4096;
+    if !keep_tail {
+        return shape(raw, cap, false, spill_dir);
+    }
+    let cap = cap.max(MIN_CAP);
+    let text = strip_ansi(&String::from_utf8_lossy(raw)).replace("\r\n", "\n");
+    if text.len() <= cap && (!is_error || text.len() <= MIN_CONDENSE_BYTES) {
+        return text;
+    }
+    let Some(condensed) = crate::diagnostics::extract(&text) else {
+        return shape(raw, cap, true, spill_dir);
+    };
+    let mut mark = if let Some(spill_path) = save_spill(raw, spill_dir) {
+        format!(
+            "[diagnostics condensed from {} bytes, full output in {}]",
+            raw.len(),
+            spill_path.display()
+        )
+    } else {
+        format!(
+            "[diagnostics condensed from {} bytes, full output not saved]",
+            raw.len()
+        )
+    };
+    if mark.len() + 1 > cap {
+        mark = format!("[diagnostics condensed from {} bytes]", raw.len());
+    }
+    if condensed.len() + mark.len() + 1 <= cap {
+        return format!("{mark}\n{condensed}");
+    }
+    let budget = cap.saturating_sub(mark.len() + NEWLINES);
+    let head_max = budget * 3 / 4;
+    let tail_max = budget - head_max;
+    let head = head_part(&condensed, head_max);
+    let tail = tail_part(&condensed, tail_max);
+    format!("{mark}\n{head}\n{tail}")
+}
+
 /// Remove CSI, OSC and other escape sequences and lone control characters except `\n` and `\t`.
 pub fn strip_ansi(s: &str) -> String {
     let mut out = String::with_capacity(s.len());

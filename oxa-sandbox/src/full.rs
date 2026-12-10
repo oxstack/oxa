@@ -297,6 +297,9 @@ impl Sandbox for FullAccess {
             _ => None,
         }
     }
+    fn set_spill_dirs(&self, dirs: &[PathBuf]) {
+        self.inner.set_spill_dirs(dirs);
+    }
     fn bwrap_args(&self, s: &ExecSpec) -> Vec<String> {
         match self.decide(Self::role_of(s)) {
             ExecDecision::Sandbox => self.inner.bwrap_args(s),

@@ -356,6 +356,9 @@ impl Sandbox for NetSandbox {
             host_source: self.host_source.clone(),
         }))
     }
+    fn set_spill_dirs(&self, dirs: &[std::path::PathBuf]) {
+        self.inner.set_spill_dirs(dirs);
+    }
     fn check(&self) -> Result<(), OxaError> {
         self.inner.check()
     }

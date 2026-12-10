@@ -32,8 +32,8 @@ pub use full::FullAccess;
 pub use gitdirs::{resolve as resolve_git_binds, GitBinds, MAX_ALTERNATES_DEPTH};
 pub use layout::{
     expand_home, home_protected_paths, is_home_itself, is_home_or_above, is_host_secret_name, is_secret_name,
-    protected_paths, sensitive_paths, toolchain_env, Layout, LayoutInputs, SETTING_ALLOW_HOME_WRITE,
-    SETTING_READ_PATHS, SETTING_SOCKETS, SETTING_WRITE_PATHS,
+    protected_paths, sensitive_paths, toolchain_env, Layout, LayoutInputs, SpillDirs,
+    SETTING_ALLOW_HOME_WRITE, SETTING_READ_PATHS, SETTING_SOCKETS, SETTING_WRITE_PATHS,
 };
 pub use net::{sandbox_net_setting, NetSandbox, SETTING_SANDBOX_NET};
 pub use offline::{no_network_argv, offline_argv};
@@ -99,6 +99,7 @@ impl Bwrap {
     pub fn session(&self) -> Bwrap {
         let mut b = self.clone();
         b.layout.scratch = None;
+        b.layout.spill_dirs = SpillDirs::default();
         if let Some(Ok(s)) = self.layout.scratch_root.as_deref().map(Scratch::create) {
             b.layout = b.layout.with_scratch(s);
         }
@@ -157,6 +158,9 @@ impl Sandbox for Bwrap {
     fn for_session(&self) -> Option<Arc<dyn Sandbox>> {
         self.layout.scratch_root.as_ref()?;
         Some(Arc::new(self.session()))
+    }
+    fn set_spill_dirs(&self, dirs: &[PathBuf]) {
+        self.layout.spill_dirs.set(dirs);
     }
     fn check(&self) -> Result<(), OxaError> {
         bwrap::check_bwrap(self)

@@ -758,6 +758,7 @@ fn run_inner(
             let mut results = if turn.finish == Finish::Length {
                 fail_truncated_calls(st, &calls, sink, ui)
             } else {
+                done.before_batch(st, &calls);
                 run_calls(st, &calls, sink, ui)
             };
             done.note_results(&calls, &mut results);
@@ -794,7 +795,7 @@ fn run_inner(
             }
             idle_streak = 0;
             st.stats.ci_polls += results.iter().filter(|r| r.ui["ciPoll"] == true).count() as u32;
-            done.note_bash(st, &results);
+            done.note_bash(st, &calls, &results);
             crate::exec::note_stored_images(st, &results, sink)?;
             // Adaptive thinking (`think.rs`): the batch decides the next follow-up.
             crate::think::observe(st, &calls, &results, sink, ui);

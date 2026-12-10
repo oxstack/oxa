@@ -1934,6 +1934,10 @@ pub(crate) fn attach_ids(st: &mut SessionState) {
     // deleted. Follow trusted live/retained headers, never paths suggested by tool/model text.
     let inherited = oxa_session::inherited_spill_dirs(st.store.as_ref(), &st.dirs.tmp_dir, &st.sref);
     st.policy.set_inherited_spill_dirs(&inherited);
+    let mut sandbox_spills = Vec::with_capacity(1 + inherited.len());
+    sandbox_spills.push(st.spill_dir.clone());
+    sandbox_spills.extend(inherited.iter().cloned());
+    st.sandbox.set_spill_dirs(&sandbox_spills);
     refresh_tool_env(st);
 }
 

@@ -146,6 +146,15 @@ pub fn request(
     st.stats.cost_unknown |= st.info.caps.remote;
     let mut stream = StreamState::default();
     let mut hooks = crate::fire::StreamHooks::new(st, opts.events);
+    st.shared
+        .gate
+        .speculative_reads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
+    let mut speculative =
+        (opts.kind == TurnKind::Chat && opts.events && st.hooks.is_empty() && st.host_rx.is_none())
+            .then(SpeculativePool::default);
     let progress = crate::progress::observer(st);
     if let Some(progress) = &progress {
         progress.notify(&session, crate::progress::prefix_progress(&prefix));
@@ -191,7 +200,11 @@ pub fn request(
             }
         }
         hooks.raw(st, &ev, sink, ui);
-        stream.handle(ev, &mut hooks.sink(st, sink, ui), opts.events)
+        if let Some((call_index, completed)) = stream.handle(ev, &mut hooks.sink(st, sink, ui), opts.events) {
+            if let Some(pool) = speculative.as_mut() {
+                pool.maybe_spawn(st, call_index, completed);
+            }
+        }
     };
     let pre_cancelled = cancel.is_cancelled();
     let turn = engine.chat(&req, &cancel, &mut on);
@@ -241,6 +254,15 @@ pub fn request(
     hooks.done(st, sink, ui);
     if opts.snapshot_keep {
         note_snapshot(st, &turn, opts.kind, sink);
+    }
+    if turn.finish != oxa_proto::Finish::Length && !turn.msg.tool_calls.is_empty() {
+        if let Some(pool) = speculative.filter(|p| !p.entries.is_empty()) {
+            *st.shared
+                .gate
+                .speculative_reads
+                .lock()
+                .unwrap_or_else(|e| e.into_inner()) = Some(pool);
+        }
     }
     Ok(turn)
 }
@@ -494,14 +516,23 @@ pub(crate) fn run_calls(
 
     // Phase 2: bound scoped threads for parallel-safe reads.
     const MAX_PARALLEL_READS: usize = 8;
+    let mut speculative = st
+        .shared
+        .gate
+        .speculative_reads
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .take();
     let n = prepared.len();
     let mut outputs: Vec<Option<(ToolOutput, Duration)>> = (0..n).map(|_| None).collect();
     // F1: results shaped ahead for the tool-result prefill (reused in phase 3 when unchanged).
     let mut early: Vec<Option<Early>> = (0..n).map(|_| None).collect();
     let mut prefilled = false;
+    let mut before_mutation = true;
     let mut i = 0;
     while i < n {
         if crate::goal::terminal(st) {
+            speculative = None;
             if matches!(prepared[i].plan, Plan::Run { .. }) {
                 let p = &prepared[i];
                 crate::fire::tool_start(st, &p.id, &p.name, &p.args, sink, ui);
@@ -514,7 +545,22 @@ pub(crate) fn run_calls(
         while j < n && j - i < MAX_PARALLEL_READS && prepared[j].parallel_read() {
             j += 1;
         }
-        if j - i > 1 {
+        if j > i && before_mutation && speculative.is_some() {
+            let batch = run_reads_with_speculative(
+                st,
+                &prepared[i..j],
+                &calls[i..j],
+                i,
+                speculative.as_mut(),
+                sink,
+                ui,
+            );
+            for (k, (mut output, duration)) in batch.into_iter().enumerate() {
+                admit_batch_images(&mut output, st.tune.max_image_bytes);
+                outputs[i + k] = Some((output, duration));
+            }
+            i = j;
+        } else if j - i > 1 {
             let batch = run_parallel(st, &prepared[i..j], sink, ui);
             for (k, (mut output, duration)) in batch.into_iter().enumerate() {
                 admit_batch_images(&mut output, st.tune.max_image_bytes);
@@ -522,6 +568,10 @@ pub(crate) fn run_calls(
             }
             i = j;
         } else {
+            if !prepared[i].parallel_read() {
+                before_mutation = false;
+                speculative = None;
+            }
             let warming = !(prefilled
                 || prepared[i].name == "wait"
                 || st.goal.is_some() && prepared[i].name == "goal_done")
@@ -553,8 +603,14 @@ pub(crate) fn run_calls(
         let cap = crate::tune::output_cap(st);
         output.text = match ahead {
             // F1: the same pure function of the same inputs, computed before (byte-identical).
-            Some(e) if e.raw == output.text && e.cap == cap => e.shaped,
-            _ => oxa_tools::shape(output.text.as_bytes(), cap, p.exec, &st.spill_dir),
+            Some(e) if e.raw == output.text && e.cap == cap && e.is_error == output.is_error => e.shaped,
+            _ => oxa_tools::shape_tool(
+                output.text.as_bytes(),
+                cap,
+                p.exec,
+                output.is_error,
+                &st.spill_dir,
+            ),
         };
         // The repeat guard: a call that ran and returned the same result LIMIT times in a row is
         // answered with a notice (the call ran; only its result text changes). Past the notice
@@ -749,6 +805,7 @@ pub fn set_tool_prefill_after_for_tests(after: Duration) {
 struct Early {
     raw: String,
     cap: usize,
+    is_error: bool,
     shaped: String,
 }
 
@@ -931,12 +988,19 @@ fn start_tool_prefill(
         };
         if early[k]
             .as_ref()
-            .is_none_or(|e| e.raw != out.text || e.cap != cap)
+            .is_none_or(|e| e.raw != out.text || e.cap != cap || e.is_error != out.is_error)
         {
-            let shaped = oxa_tools::shape(out.text.as_bytes(), cap, prepared[k].exec, &st.spill_dir);
+            let shaped = oxa_tools::shape_tool(
+                out.text.as_bytes(),
+                cap,
+                prepared[k].exec,
+                out.is_error,
+                &st.spill_dir,
+            );
             early[k] = Some(Early {
                 raw: out.text.clone(),
                 cap,
+                is_error: out.is_error,
                 shaped,
             });
         }
@@ -1586,14 +1650,21 @@ impl StreamState {
         }
     }
 
-    /// End the open tool-call block, if any, with the call as streamed.
-    fn end_tool(&mut self, sink: &mut dyn EventSink, events: bool) {
-        if let Some((_, index, id, name, args_raw)) = self.open_tool.take() {
-            if events {
-                let call = ToolCall { id, name, args_raw };
-                update(sink, MessageDelta::ToolcallEnd { index, call });
-            }
+    /// End the open tool-call block, if any, returning the completed call so mid-stream
+    /// speculative execution can start read-only calls while later calls are still streaming.
+    fn end_tool(&mut self, sink: &mut dyn EventSink, events: bool) -> Option<(usize, ToolCall)> {
+        let (call_index, index, id, name, args_raw) = self.open_tool.take()?;
+        let call = ToolCall { id, name, args_raw };
+        if events {
+            update(
+                sink,
+                MessageDelta::ToolcallEnd {
+                    index,
+                    call: call.clone(),
+                },
+            );
         }
+        Some((call_index, call))
     }
 
     /// The reply is complete: end the blocks still open with its authoritative content.
@@ -1620,7 +1691,12 @@ impl StreamState {
         self.end_tool(sink, true);
     }
 
-    fn handle(&mut self, ev: StreamEvent, sink: &mut dyn EventSink, events: bool) {
+    fn handle(
+        &mut self,
+        ev: StreamEvent,
+        sink: &mut dyn EventSink,
+        events: bool,
+    ) -> Option<(usize, ToolCall)> {
         match ev {
             StreamEvent::Warning(text) => sink.emit(&AgentEvent::Notice {
                 level: Level::Warning,
@@ -1670,6 +1746,7 @@ impl StreamState {
                 name,
                 delta,
             } => {
+                let mut completed = None;
                 if self.tools.len() <= index {
                     self.tools.resize(index + 1, false);
                 }
@@ -1677,7 +1754,7 @@ impl StreamState {
                 if !self.tools[index] {
                     self.end_thinking(sink, events);
                     self.end_text(sink, events);
-                    self.end_tool(sink, events);
+                    completed = self.end_tool(sink, events);
                     self.tools[index] = true;
                     let (id, name) = (id.unwrap_or_default(), name.unwrap_or_default());
                     self.open_tool = Some((index, at, id.clone(), name.clone(), String::new()));
@@ -1693,8 +1770,10 @@ impl StreamState {
                 if events {
                     update(sink, MessageDelta::ToolcallDelta { index: at, delta });
                 }
+                return completed;
             }
         }
+        None
     }
 }
 
@@ -1703,6 +1782,200 @@ fn update(sink: &mut dyn EventSink, delta: MessageDelta) {
         usage: Usage::default(),
         delta,
     });
+}
+
+// ---------------------------------------------------------------------------------------------
+// Mid-stream speculative read-only tool execution
+//
+// While a model streams multiple tool calls in one assistant turn, completed read-only tool
+// calls (`read`, `read_many`, `grep`, `find`, `ls`) that pass policy with `Decision::Allow`
+// can start executing immediately on background threads before later calls finish streaming.
+// Spawning stops as soon as any mutating/exec call appears, and results are only reused when
+// `prepare()` produces identical name, raw arguments, and pinned real paths.
+
+const MAX_SPECULATIVE_READS: usize = 4;
+
+struct SpeculativeEntry {
+    index: usize,
+    name: String,
+    args_raw: String,
+    checked: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    handle: std::thread::JoinHandle<(ToolOutput, Duration)>,
+}
+
+#[derive(Default)]
+pub(crate) struct SpeculativePool {
+    seen_mutating: bool,
+    entries: Vec<SpeculativeEntry>,
+}
+
+impl std::fmt::Debug for SpeculativePool {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SpeculativePool")
+            .field("seen_mutating", &self.seen_mutating)
+            .field("count", &self.entries.len())
+            .finish()
+    }
+}
+
+impl SpeculativePool {
+    fn maybe_spawn(&mut self, st: &SessionState, index: usize, call: ToolCall) {
+        if self.seen_mutating
+            || self.entries.len() >= MAX_SPECULATIVE_READS
+            || st.shared.cancel.is_cancelled()
+        {
+            return;
+        }
+        const SPECULATIVE_TOOLS: [&str; 5] = ["read", "read_many", "grep", "find", "ls"];
+        if !SPECULATIVE_TOOLS.contains(&call.name.as_str()) {
+            self.seen_mutating = true;
+            return;
+        }
+        let Some(tool) = st.active.get(&call.name).cloned() else {
+            return;
+        };
+        if tool.spec().class != ToolClass::Read || tool.needs_ui() {
+            self.seen_mutating = true;
+            return;
+        }
+        let Some(args) = parse_args(&call.args_raw) else {
+            return;
+        };
+        let Ok(accesses) = tool.access(&args, &tool_ctx(st)) else {
+            return;
+        };
+        let mut checked = Vec::new();
+        for a in &accesses {
+            let (decision, pin) = st.policy.decide_pinned(st.mode, a, &st.cwd);
+            if decision != Decision::Allow {
+                return;
+            }
+            if let (Access::Read(p) | Access::Write(p), Some(real)) = (a, pin) {
+                checked.push((p.clone(), real));
+            }
+        }
+        let owned = OwnedCtx::of(st, &call.id, &checked);
+        let name = call.name;
+        let args_raw = call.args_raw;
+        let handle = std::thread::spawn(move || {
+            let started = Instant::now();
+            let out = contained_tool(&tool, || tool.run(&args, &owned.cx(), &mut |_| {}));
+            (out, started.elapsed())
+        });
+        self.entries.push(SpeculativeEntry {
+            index,
+            name,
+            args_raw,
+            checked,
+            handle,
+        });
+    }
+
+    fn take_matching(
+        &mut self,
+        index: usize,
+        p: &Prepared,
+        call: &ToolCall,
+    ) -> Option<std::thread::JoinHandle<(ToolOutput, Duration)>> {
+        let pos = self.entries.iter().position(|e| {
+            e.index == index && e.name == p.name && e.args_raw == call.args_raw && e.checked == p.checked
+        })?;
+        Some(self.entries.swap_remove(pos).handle)
+    }
+}
+
+/// Execute a leading batch of parallel-safe reads while reusing any mid-stream speculative runs.
+/// Emits `tool_start` in exact call order, runs non-speculative calls in parallel while joining
+/// speculative handles, and returns outputs in exact batch order.
+fn run_reads_with_speculative(
+    st: &mut SessionState,
+    batch: &[Prepared],
+    calls: &[ToolCall],
+    offset: usize,
+    speculative: Option<&mut SpeculativePool>,
+    sink: &mut dyn EventSink,
+    ui: &mut dyn Ui,
+) -> Vec<(ToolOutput, Duration)> {
+    let n = batch.len();
+    for p in batch {
+        crate::fire::tool_start(st, &p.id, &p.name, &p.args, sink, ui);
+    }
+    let mut pre: Vec<Option<std::thread::JoinHandle<(ToolOutput, Duration)>>> =
+        (0..n).map(|_| None).collect();
+    if let Some(pool) = speculative {
+        for k in 0..n {
+            pre[k] = pool.take_matching(offset + k, &batch[k], &calls[k]);
+        }
+    }
+    let cancelled = st.shared.cancel.is_cancelled();
+    let progress = crate::progress::observer(st);
+    let session = st.sref.clone();
+    let owned: Vec<Option<OwnedCtx>> = batch
+        .iter()
+        .enumerate()
+        .map(|(k, p)| pre[k].is_none().then(|| OwnedCtx::of(st, &p.id, &p.checked)))
+        .collect();
+    let mut results: Vec<Option<(ToolOutput, Duration)>> = (0..n).map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let mut live_handles: Vec<(usize, std::thread::ScopedJoinHandle<'_, (ToolOutput, Duration)>)> =
+            Vec::new();
+        for k in 0..n {
+            let Some(owned) = &owned[k] else {
+                continue;
+            };
+            let p = &batch[k];
+            let Plan::Run { tool } = &p.plan else {
+                unreachable!("a parallel batch holds runnable calls only")
+            };
+            let tool = Arc::clone(tool);
+            let progress = progress.clone();
+            let session = &session;
+            let handle = scope.spawn(move || {
+                if cancelled {
+                    return (ToolOutput::error(tool_errors::ABORTED), Duration::ZERO);
+                }
+                let started = Instant::now();
+                let mut none = |partial: &str| {
+                    if !partial.is_empty() {
+                        if let Some(progress) = &progress {
+                            progress.notify(session, crate::Progress::Advanced);
+                        }
+                    }
+                };
+                let out = contained_tool(&tool, || tool.run(&p.args, &owned.cx(), &mut none));
+                (out, started.elapsed())
+            });
+            live_handles.push((k, handle));
+        }
+        for (k, handle) in pre.into_iter().enumerate() {
+            if let Some(handle) = handle {
+                if cancelled {
+                    results[k] = Some((ToolOutput::error(tool_errors::ABORTED), Duration::ZERO));
+                } else {
+                    match handle.join() {
+                        Ok(res) => results[k] = Some(res),
+                        Err(_) => {
+                            let owned = OwnedCtx::of(st, &batch[k].id, &batch[k].checked);
+                            let Plan::Run { tool } = &batch[k].plan else {
+                                unreachable!()
+                            };
+                            let started = Instant::now();
+                            let out =
+                                contained_tool(tool, || tool.run(&batch[k].args, &owned.cx(), &mut |_| {}));
+                            results[k] = Some((out, started.elapsed()));
+                        }
+                    }
+                }
+            }
+        }
+        for (k, handle) in live_handles {
+            results[k] = Some(handle.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
+        }
+    });
+    results
+        .into_iter()
+        .map(|r| r.unwrap_or_else(|| (ToolOutput::error(tool_errors::ABORTED), Duration::ZERO)))
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -2088,5 +2361,239 @@ mod bad_args_tests {
             assert!(t.contains("empty arguments") && t.contains("`read`"), "{t}");
         }
         assert_eq!(bad_args_text(&call("[1]")), tool_errors::BAD_JSON);
+    }
+}
+
+#[cfg(test)]
+mod speculative_reads_tests {
+    use super::*;
+    use oxa_proto::{Engine, EngineInfo, Finish, Policy, Sandbox, ToolSpec, VecSink};
+    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+    struct CountingReadTool {
+        spec: ToolSpec,
+        runs: Arc<AtomicUsize>,
+    }
+
+    impl Tool for CountingReadTool {
+        fn spec(&self) -> &ToolSpec {
+            &self.spec
+        }
+        fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
+            let path = args["path"].as_str().ok_or("path required")?;
+            Ok(vec![Access::Read(cx.cwd.join(path))])
+        }
+        fn run(&self, args: &Value, _cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
+            self.runs.fetch_add(1, AtomicOrdering::SeqCst);
+            let path = args["path"].as_str().unwrap_or("");
+            ToolOutput::ok(format!("contents of {path}"))
+        }
+    }
+
+    struct SlowTwoToolEngine {
+        tool_runs_seen_mid_stream: Arc<AtomicUsize>,
+        tool_runs: Arc<AtomicUsize>,
+        turn_count: AtomicUsize,
+    }
+
+    impl Engine for SlowTwoToolEngine {
+        fn info(&self, _: Option<&str>) -> Result<EngineInfo, OxaError> {
+            Ok(EngineInfo {
+                base_url: "http://127.0.0.1:1".into(),
+                models: vec!["test-model".into()],
+                model: "test-model".into(),
+                limits_for: "test-model".into(),
+                n_ctx: 32_768,
+                max_output: 2048,
+                queue: 0,
+                compact_at: None,
+                prefill_only: false,
+                caps: oxa_proto::EngineCaps::default(),
+                thinking: Some(false),
+                images: Some(false),
+            })
+        }
+        fn count_tokens(&self, text: &str) -> Result<u32, OxaError> {
+            Ok(text.len().div_ceil(4) as u32)
+        }
+        fn chat(
+            &self,
+            _req: &ChatRequest,
+            _cancel: &oxa_proto::CancelToken,
+            on: &mut dyn FnMut(StreamEvent),
+        ) -> Result<AssistantTurn, OxaError> {
+            let n = self.turn_count.fetch_add(1, AtomicOrdering::SeqCst);
+            if n > 0 {
+                on(StreamEvent::Text("done".into()));
+                return Ok(AssistantTurn {
+                    msg: WireMsg {
+                        role: oxa_proto::Role::Assistant,
+                        content: Some("done".into()),
+                        reasoning: None,
+                        tool_calls: Vec::new(),
+                        tool_call_id: None,
+                        images: Vec::new(),
+                        provider_history: None,
+                    },
+                    usage: Usage::default(),
+                    timings: None,
+                    finish: Finish::Stop,
+                    model: "test-model".into(),
+                    level: oxa_proto::ThinkingLevel::Off,
+                });
+            }
+            let args0 = r#"{"path":"a.txt"}"#;
+            let args1 = r#"{"path":"b.txt"}"#;
+            on(StreamEvent::ToolArgs {
+                index: 0,
+                id: Some("call-0".into()),
+                name: Some("read".into()),
+                delta: args0.into(),
+            });
+            // Starting call 1 closes call 0 and triggers mid-stream speculative read.
+            on(StreamEvent::ToolArgs {
+                index: 1,
+                id: Some("call-1".into()),
+                name: Some("read".into()),
+                delta: args1.into(),
+            });
+            // Give the speculative background read time to execute while stream is still open.
+            for _ in 0..50 {
+                if self.tool_runs.load(AtomicOrdering::SeqCst) >= 1 {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            self.tool_runs_seen_mid_stream.store(
+                self.tool_runs.load(AtomicOrdering::SeqCst),
+                AtomicOrdering::SeqCst,
+            );
+            Ok(AssistantTurn {
+                msg: WireMsg {
+                    role: oxa_proto::Role::Assistant,
+                    content: None,
+                    reasoning: None,
+                    tool_calls: vec![
+                        ToolCall {
+                            id: "call-0".into(),
+                            name: "read".into(),
+                            args_raw: args0.into(),
+                        },
+                        ToolCall {
+                            id: "call-1".into(),
+                            name: "read".into(),
+                            args_raw: args1.into(),
+                        },
+                    ],
+                    tool_call_id: None,
+                    images: Vec::new(),
+                    provider_history: None,
+                },
+                usage: Usage::default(),
+                timings: None,
+                finish: Finish::ToolCalls,
+                model: "test-model".into(),
+                level: oxa_proto::ThinkingLevel::Off,
+            })
+        }
+    }
+
+    struct AllowAllPolicy;
+    impl Policy for AllowAllPolicy {
+        fn decide(&self, _: oxa_proto::Mode, _: &Access, _: &std::path::Path) -> Decision {
+            Decision::Allow
+        }
+        fn remember(&mut self, _: &Access) {}
+    }
+
+    struct NullSandbox;
+    impl Sandbox for NullSandbox {
+        fn check(&self) -> Result<(), OxaError> {
+            Ok(())
+        }
+        fn bwrap_args(&self, _: &oxa_proto::ExecSpec) -> Vec<String> {
+            Vec::new()
+        }
+        fn run(
+            &self,
+            _: &oxa_proto::ExecSpec,
+            _: &oxa_proto::CancelToken,
+            _: &mut dyn FnMut(&[u8]),
+        ) -> oxa_proto::ExecResult {
+            oxa_proto::ExecResult::default()
+        }
+    }
+
+    #[test]
+    fn read_tool_runs_mid_stream_and_is_reused_without_rerunning() {
+        let env = oxa_fake::TestEnv::new();
+        env.write("work/a.txt", "alpha");
+        env.write("work/b.txt", "beta");
+
+        let runs = Arc::new(AtomicUsize::new(0));
+        let seen_mid = Arc::new(AtomicUsize::new(0));
+        let engine = Arc::new(SlowTwoToolEngine {
+            tool_runs_seen_mid_stream: seen_mid.clone(),
+            tool_runs: runs.clone(),
+            turn_count: AtomicUsize::new(0),
+        });
+        let read_tool: Arc<dyn Tool> = Arc::new(CountingReadTool {
+            spec: ToolSpec {
+                name: "read".into(),
+                description: "read".into(),
+                schema_json: "{}".into(),
+                class: ToolClass::Read,
+                exposure: oxa_proto::Exposure::Direct,
+                source: oxa_proto::Source::Builtin,
+            },
+            runs: runs.clone(),
+        });
+        let dirs = oxa_config::Dirs::under(env.root());
+        let mut session = crate::Session::open(
+            crate::Deps {
+                engine,
+                store: Arc::new(oxa_session::MemStore::new()),
+                tools: vec![read_tool],
+                hooks: Vec::new(),
+                policy: Box::new(AllowAllPolicy),
+                sandbox: Arc::new(NullSandbox),
+                settings: oxa_config::Settings::default(),
+                dirs,
+                cwd: env.work(),
+                selection: crate::ToolSelection::default(),
+                resources: oxa_resources::Resources::default(),
+                model: Some("test-model".into()),
+                thinking: Some(oxa_proto::ThinkingLevel::Off),
+                mode: Some(oxa_proto::Mode::Workspace),
+                session_id: None,
+                jobs: crate::fresh_jobs(),
+            },
+            crate::Open::New,
+        )
+        .unwrap();
+        let mut sink = VecSink::default();
+        let mut ui = oxa_proto::HeadlessUi::default();
+        session
+            .prompt("read both files".into(), Vec::new(), &mut sink, &mut ui)
+            .unwrap();
+        assert_eq!(
+            seen_mid.load(AtomicOrdering::SeqCst),
+            1,
+            "call-0 should have executed before stream finished"
+        );
+        assert_eq!(
+            runs.load(AtomicOrdering::SeqCst),
+            2,
+            "call-0 must be reused from speculative pool without executing twice"
+        );
+        let tool_texts: Vec<String> = sink
+            .0
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolExecutionEnd { result, .. } => Some(result.text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(tool_texts, vec!["contents of a.txt", "contents of b.txt"]);
     }
 }

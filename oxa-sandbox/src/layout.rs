@@ -35,6 +35,33 @@ pub use oxa_proto::guard::{
     home_protected_paths, is_home_itself, is_home_or_above, protected_paths, sensitive_paths,
 };
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+
+/// Interior-mutable list of per-session read-only spill directories exposed inside the sandbox.
+#[derive(Debug, Clone, Default)]
+pub struct SpillDirs(Arc<RwLock<Vec<PathBuf>>>);
+
+impl SpillDirs {
+    pub fn from_vec(dirs: Vec<PathBuf>) -> Self {
+        Self(Arc::new(RwLock::new(dirs)))
+    }
+
+    pub fn get(&self) -> Vec<PathBuf> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set(&self, dirs: &[PathBuf]) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = dirs.to_vec();
+    }
+}
+
+impl PartialEq for SpillDirs {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
+}
+
+impl Eq for SpillDirs {}
 
 /// Setting: extra read-only binds (user settings only; `~/` expands to `$HOME`).
 pub const SETTING_READ_PATHS: &str = "oxa.sandbox.readPaths";
@@ -202,6 +229,9 @@ pub struct Layout {
     /// #457: the user's cache home ([`crate::user_cache_home`]), whose read-write bound caches
     /// are linked from `/tmp/.cache`. Empty = none.
     pub cache_home: PathBuf,
+    /// Per-session read-only spill directories (own + inherited fork spills) exposed inside the
+    /// sandbox so `bash` can inspect spilled or compacted outputs without revealing `agent_dir`.
+    pub spill_dirs: SpillDirs,
 }
 
 /// The inputs of [`Layout::build`].
@@ -410,6 +440,7 @@ impl Layout {
             scratch: None,
             scratch_root: None,
             cache_home: crate::scratch::user_cache_home(&i.home, &i.env),
+            spill_dirs: SpillDirs::default(),
         }
     }
 
