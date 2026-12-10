@@ -1,7 +1,9 @@
 //! A8: the `find` tool.
 // ported from pi packages/coding-agent/src/core/tools/find.ts
 use crate::descriptions::{self, errors, limits};
-use crate::grep::{build_glob, cap_output, opt_count, opt_str, rel_path, req_str, strip_dot_slash, walk};
+use crate::grep::{
+    build_glob, cap_output, opt_count, opt_str, req_str, strip_dot_slash, walk_entries_parallel,
+};
 use crate::resolve_tool_path;
 use oxa_proto::{Access, Tool, ToolCtx, ToolOutput, ToolSpec, Value};
 
@@ -76,32 +78,25 @@ impl Tool for FindTool {
             return ToolOutput::error(errors::path_not_found(&q.path));
         }
 
+        let Ok(entries) = walk_entries_parallel(&root, cx.hidden.as_ref(), cx.cancel, false) else {
+            return ToolOutput::error(errors::ABORTED);
+        };
         let mut hits: Vec<String> = Vec::new();
-        for entry in walk(&root, cx.hidden.as_ref()) {
-            if cx.cancel.is_cancelled() {
-                return ToolOutput::error(errors::ABORTED);
-            }
-            let Ok(entry) = entry else { continue };
-            // The search root itself is never a result.
-            if entry.depth() == 0 {
-                continue;
-            }
-            let Some(file_type) = entry.file_type() else {
-                continue;
-            };
-            let rel = rel_path(&root, entry.path());
+        for (rel, path, is_dir) in entries {
             let candidate = if q.absolute {
-                entry.path().to_string_lossy().into_owned()
+                path.to_string_lossy().into_owned()
             } else if q.has_slash {
                 rel.clone()
             } else {
-                entry.file_name().to_string_lossy().into_owned()
+                path.file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
             };
             if !q.matcher.is_match(&candidate) {
                 continue;
             }
             // Directories are listed with a trailing `/`, as fd does.
-            if file_type.is_dir() {
+            if is_dir {
                 hits.push(format!("{rel}/"));
             } else {
                 hits.push(rel);
