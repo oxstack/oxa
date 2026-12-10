@@ -188,6 +188,7 @@ fn streaming_quota_refusal_blocks_without_exposing_provider_text() {
     let result = terminal(&output);
     assert_eq!(result["outcome"], "blocked");
     assert_eq!(result["error_class"], "cloud_out_of_credit");
+    assert_eq!(output.status.code(), Some(oxa_proto::EXIT_BUDGET));
     assert!(!String::from_utf8_lossy(&output.stdout).contains(KEY));
     assert!(!String::from_utf8_lossy(&output.stderr).contains(KEY));
     assert_eq!(peer.requests().len(), 1);
