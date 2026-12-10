@@ -423,7 +423,7 @@ impl LspClient {
             .current_dir(root)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null());
+            .stderr(Stdio::piped());
         for (k, v) in env {
             cmd.env(k, v);
         }
@@ -438,6 +438,30 @@ impl LspClient {
             .stdout
             .take()
             .ok_or_else(|| "language server stdout unavailable".to_string())?;
+        let stderr_tail = Arc::new(Mutex::new(String::new()));
+        if let Some(mut stderr) = child.stderr.take() {
+            let tail = stderr_tail.clone();
+            let _ = std::thread::Builder::new()
+                .name(format!("oxa-lsp-err-{}", spec.language_id))
+                .spawn(move || {
+                    let mut buf = [0u8; 512];
+                    let mut collected = Vec::new();
+                    while let Ok(n) = stderr.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        if collected.len() < 512 {
+                            let take = (512 - collected.len()).min(n);
+                            collected.extend_from_slice(&buf[..take]);
+                        }
+                    }
+                    if !collected.is_empty() {
+                        if let Ok(mut s) = tail.lock() {
+                            *s = String::from_utf8_lossy(&collected).trim().to_string();
+                        }
+                    }
+                });
+        }
 
         let stdin = Arc::new(Mutex::new(stdin));
         let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>> = Arc::new(Mutex::new(HashMap::new()));
@@ -531,7 +555,24 @@ impl LspClient {
                 }
             }
         });
-        let _ = client.request("initialize", init_params, REQUEST_TIMEOUT, cancel)?;
+        if let Err(err) = client.request("initialize", init_params, REQUEST_TIMEOUT, cancel) {
+            std::thread::sleep(Duration::from_millis(20));
+            let detail = stderr_tail.lock().ok().and_then(|s| {
+                s.lines()
+                    .next()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(ToOwned::to_owned)
+            });
+            return match detail {
+                Some(d) => Err(format!(
+                    "{err} ({d}). Use `outline` (with query and include_body: true) or `grep`."
+                )),
+                None => Err(format!(
+                    "{err}. Use `outline` (with query and include_body: true) or `grep`."
+                )),
+            };
+        }
         client.notify("initialized", json!({}))?;
         Ok(client)
     }

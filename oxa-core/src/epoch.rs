@@ -33,7 +33,10 @@ fn gather(st: &SessionState) -> Inputs {
         .all_tools
         .iter()
         .filter(|t| {
-            t.spec().source == Source::Builtin && !matches!(t.spec().name.as_str(), "goal_done" | "wait")
+            let spec = t.spec();
+            let keep_builtin = spec.source == Source::Builtin
+                || matches!(&spec.source, Source::Extension(s) if s == "builtin:lsp");
+            keep_builtin && !matches!(spec.name.as_str(), "goal_done" | "wait")
         })
         .cloned()
         .collect();
