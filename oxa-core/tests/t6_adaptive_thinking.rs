@@ -815,10 +815,36 @@ fn cloud_routine_tool_followups_step_down_effort_instead_of_toggling_off() {
         vec![
             // Turn 1 (user prompt): full session effort (High)
             (true, Some(ThinkingLevel::High)),
-            // Turn 2 (routine read follow-up): thinking stays ON for Anthropic cache safety,
-            // effort steps down to Low.
+            // Turn 2 (routine read follow-up): thinking stays ON, effort steps down to Low.
             (true, Some(ThinkingLevel::Low)),
             // Turn 3 (after failing test): escalates back to full session effort (High).
+            (true, Some(ThinkingLevel::High)),
+        ]
+    );
+
+    // Anthropic Claude models hash output_config.effort into the conversation cache,
+    // so changing effort mid-session busts cached turns; verify Claude keeps constant effort.
+    let env2 = TestEnv::new();
+    let inner2 = Arc::new(ScriptedEngine::new(vec![
+        read_range("r1", 1),
+        failing_test("t1"),
+        ScriptTurn::text("done"),
+    ]));
+    let seen2 = Arc::new(Mutex::new(Vec::new()));
+    let (mut st2, _eng2) = state(&env2, Vec::new(), settings(json!({})), ThinkingLevel::High);
+    st2.engine = Arc::new(RecordEffort {
+        inner: inner2,
+        seen: seen2.clone(),
+    });
+    st2.info.caps.remote = true;
+    st2.model = "anthropic/claude-sonnet-5-5".into();
+
+    run(&mut st2, "fix the test");
+    assert_eq!(
+        seen2.lock().unwrap().clone(),
+        vec![
+            (true, Some(ThinkingLevel::High)),
+            (true, Some(ThinkingLevel::High)),
             (true, Some(ThinkingLevel::High)),
         ]
     );

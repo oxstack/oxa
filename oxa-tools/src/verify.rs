@@ -57,6 +57,18 @@ impl VerifyTool {
     fn parse_and_resolve(&self, args: &Value, cx: &ToolCtx) -> Result<(Scope, String, Option<f64>), String> {
         let scope = Scope::parse(args.get("scope").and_then(Value::as_str))?;
         let timeout = args.get("timeout").and_then(Value::as_f64);
+        let filter = match args.get("filter") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) => {
+                let t = s.trim();
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+            _ => return Err("filter must be a string".to_string()),
+        };
         let explicit: Option<Vec<String>> = match args.get("paths") {
             None | Some(Value::Null) => None,
             Some(Value::Array(arr)) => {
@@ -79,10 +91,12 @@ impl VerifyTool {
             Some(p) => p,
             None => git_dirty_files(cx.cwd),
         };
-        let command = resolve_verify_command(cx.cwd, scope, &paths).ok_or_else(|| {
-            "No supported project manifest (Cargo.toml, go.mod, pyproject.toml, package.json, Makefile, justfile) found; run a specific command with bash."
-                .to_string()
-        })?;
+        let command = resolve_verify_command_filtered(cx.cwd, scope, &paths, filter.as_deref()).ok_or_else(
+            || {
+                "No supported project manifest (Cargo.toml, go.mod, pyproject.toml, package.json, Makefile, justfile) found; run a specific command with bash."
+                    .to_string()
+            },
+        )?;
         Ok((scope, command, timeout))
     }
 
@@ -192,20 +206,30 @@ pub(crate) fn expand_inline_check(cwd: &Path, raw: &str, paths: &[String]) -> Re
 
 /// Resolve the best verification command for `cwd`, `scope`, and `paths`.
 pub(crate) fn resolve_verify_command(cwd: &Path, scope: Scope, paths: &[String]) -> Option<String> {
+    resolve_verify_command_filtered(cwd, scope, paths, None)
+}
+
+/// Resolve the best verification command for `cwd`, `scope`, `paths`, and optional test name `filter`.
+pub(crate) fn resolve_verify_command_filtered(
+    cwd: &Path,
+    scope: Scope,
+    paths: &[String],
+    filter: Option<&str>,
+) -> Option<String> {
     if let Some(cargo) = read_small(&cwd.join("Cargo.toml")) {
-        return Some(resolve_cargo(cwd, &cargo, scope, paths));
+        return Some(resolve_cargo(cwd, &cargo, scope, paths, filter));
     }
     if cwd.join("go.mod").is_file() {
-        return Some(resolve_go(scope, paths));
+        return Some(resolve_go(scope, paths, filter));
     }
     if cwd.join("pyproject.toml").is_file()
         || cwd.join("pytest.ini").is_file()
         || cwd.join("setup.py").is_file()
     {
-        return Some(resolve_python(cwd, scope, paths));
+        return Some(resolve_python(cwd, scope, paths, filter));
     }
     if let Some(pkg) = read_small(&cwd.join("package.json")) {
-        if let Some(cmd) = resolve_node(cwd, &pkg, scope) {
+        if let Some(cmd) = resolve_node(cwd, &pkg, scope, paths, filter) {
             return Some(cmd);
         }
     }
@@ -238,7 +262,13 @@ fn shell_quote(s: &str) -> String {
     out
 }
 
-fn resolve_cargo(cwd: &Path, root_toml: &str, scope: Scope, paths: &[String]) -> String {
+fn resolve_cargo(
+    cwd: &Path,
+    root_toml: &str,
+    scope: Scope,
+    paths: &[String],
+    filter: Option<&str>,
+) -> String {
     let is_workspace = root_toml.lines().any(|l| l.trim() == "[workspace]");
     let mut crates = Vec::new();
     for rel in paths {
@@ -261,16 +291,17 @@ fn resolve_cargo(cwd: &Path, root_toml: &str, scope: Scope, paths: &[String]) ->
         None
     };
     let ws = if is_workspace { " --workspace" } else { "" };
+    let filter_arg = filter.map(|f| format!(" {}", shell_quote(f))).unwrap_or_default();
     match scope {
         Scope::Fast => match targeted_flags {
             Some(flags) => format!("cargo check {flags} --all-targets"),
             None => format!("cargo check{ws} --all-targets"),
         },
         Scope::Targeted => match targeted_flags {
-            Some(flags) => format!("cargo test {flags}"),
-            None => format!("cargo test{ws}"),
+            Some(flags) => format!("cargo test {flags}{filter_arg}"),
+            None => format!("cargo test{ws}{filter_arg}"),
         },
-        Scope::Full => format!("cargo fmt --all -- --check && cargo test{ws}"),
+        Scope::Full => format!("cargo fmt --all -- --check && cargo test{ws}{filter_arg}"),
     }
 }
 
@@ -318,7 +349,7 @@ fn parse_cargo_package_name(toml: &str) -> Option<String> {
     None
 }
 
-fn resolve_go(scope: Scope, paths: &[String]) -> String {
+fn resolve_go(scope: Scope, paths: &[String], filter: Option<&str>) -> String {
     let mut pkgs = Vec::new();
     for rel in paths {
         if !rel.ends_with(".go") {
@@ -340,14 +371,39 @@ fn resolve_go(scope: Scope, paths: &[String]) -> String {
     } else {
         "./...".to_string()
     };
+    let run_arg = filter
+        .map(|f| format!(" -run {}", shell_quote(f)))
+        .unwrap_or_default();
     match scope {
         Scope::Fast => format!("go vet {target}"),
-        Scope::Targeted => format!("go test {target}"),
-        Scope::Full => "go vet ./... && go test ./...".to_string(),
+        Scope::Targeted => format!("go test {target}{run_arg}"),
+        Scope::Full => format!("go vet ./... && go test ./...{run_arg}"),
     }
 }
 
-fn resolve_python(cwd: &Path, scope: Scope, paths: &[String]) -> String {
+fn find_python_companion_tests(cwd: &Path, rel: &str) -> Vec<String> {
+    let p = Path::new(rel);
+    let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    if stem.is_empty() || stem == "__init__" {
+        return Vec::new();
+    }
+    let parent = p.parent().and_then(Path::to_str).unwrap_or("");
+    let mut candidates = vec![
+        format!("tests/test_{stem}.py"),
+        format!("tests/{stem}_test.py"),
+        format!("test/test_{stem}.py"),
+        format!("test_{stem}.py"),
+    ];
+    if !parent.is_empty() && parent != "." {
+        candidates.push(format!("{parent}/test_{stem}.py"));
+        candidates.push(format!("{parent}/{stem}_test.py"));
+    }
+    candidates.into_iter().filter(|c| cwd.join(c).is_file()).collect()
+}
+
+fn resolve_python(cwd: &Path, scope: Scope, paths: &[String], filter: Option<&str>) -> String {
     let runner = if cwd.join("uv.lock").is_file() {
         "uv run pytest"
     } else if cwd.join("poetry.lock").is_file() {
@@ -356,6 +412,9 @@ fn resolve_python(cwd: &Path, scope: Scope, paths: &[String]) -> String {
         "pytest"
     };
     let py_files: Vec<&String> = paths.iter().filter(|p| p.ends_with(".py")).collect();
+    let filter_arg = filter
+        .map(|f| format!(" -k {}", shell_quote(f)))
+        .unwrap_or_default();
     match scope {
         Scope::Fast => {
             if !py_files.is_empty() && py_files.len() <= 8 {
@@ -377,20 +436,71 @@ fn resolve_python(cwd: &Path, scope: Scope, paths: &[String]) -> String {
                     .and_then(|n| n.to_str())
                     .unwrap_or("");
                 if name.starts_with("test_") || name.ends_with("_test.py") {
-                    tests.push(shell_quote(p));
+                    let q = shell_quote(p);
+                    if !tests.contains(&q) {
+                        tests.push(q);
+                    }
+                } else {
+                    for comp in find_python_companion_tests(cwd, p) {
+                        let q = shell_quote(&comp);
+                        if !tests.contains(&q) {
+                            tests.push(q);
+                        }
+                    }
                 }
             }
             if !tests.is_empty() && tests.len() <= 4 {
-                format!("{runner} {}", tests.join(" "))
+                format!("{runner} {}{filter_arg}", tests.join(" "))
             } else {
-                runner.to_string()
+                format!("{runner}{filter_arg}")
             }
         }
-        Scope::Full => runner.to_string(),
+        Scope::Full => format!("{runner}{filter_arg}"),
     }
 }
 
-fn resolve_node(cwd: &Path, json_str: &str, scope: Scope) -> Option<String> {
+fn find_node_companion_tests(cwd: &Path, rel: &str) -> Vec<String> {
+    let p = Path::new(rel);
+    let Some(ext) = p.extension().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    if !matches!(ext, "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs") {
+        return Vec::new();
+    }
+    let Some(stem) = p.file_stem().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    if stem.ends_with(".test") || stem.ends_with(".spec") {
+        return vec![rel.to_string()];
+    }
+    let parent = p.parent().and_then(Path::to_str).unwrap_or("");
+    let mut candidates = Vec::new();
+    for suffix in ["test", "spec"] {
+        for cand_ext in [ext, "ts", "tsx", "js"] {
+            if !parent.is_empty() && parent != "." {
+                candidates.push(format!("{parent}/{stem}.{suffix}.{cand_ext}"));
+                candidates.push(format!("{parent}/__tests__/{stem}.{suffix}.{cand_ext}"));
+            }
+            candidates.push(format!("tests/{stem}.{suffix}.{cand_ext}"));
+            candidates.push(format!("test/{stem}.{suffix}.{cand_ext}"));
+        }
+    }
+    let mut found = Vec::new();
+    for c in candidates {
+        if cwd.join(&c).is_file() && !found.contains(&c) {
+            found.push(c);
+        }
+    }
+    found
+}
+
+fn resolve_node(
+    cwd: &Path,
+    json_str: &str,
+    scope: Scope,
+    paths: &[String],
+    filter: Option<&str>,
+) -> Option<String> {
     let v: Value = serde_json::from_str(json_str).ok()?;
     let scripts = v.get("scripts").and_then(Value::as_object)?;
     let runner = if cwd.join("pnpm-lock.yaml").is_file() {
@@ -402,6 +512,10 @@ fn resolve_node(cwd: &Path, json_str: &str, scope: Scope) -> Option<String> {
     } else {
         "npm run"
     };
+    let test_script = scripts.get("test").and_then(Value::as_str).unwrap_or("");
+    let is_vitest = test_script.contains("vitest");
+    let is_jest = test_script.contains("jest");
+
     let fmt = |name: &str| {
         if runner == "npm run" && name == "test" {
             "npm test".to_string()
@@ -425,7 +539,44 @@ fn resolve_node(cwd: &Path, json_str: &str, scope: Scope) -> Option<String> {
                 fast
             }
         }
-        Scope::Targeted => pick(&["typecheck", "check", "test"]),
+        Scope::Targeted => {
+            let mut out = pick(&["typecheck", "check"]);
+            if scripts.contains_key("test") {
+                let mut test_files = Vec::new();
+                for rel in paths {
+                    for comp in find_node_companion_tests(cwd, rel) {
+                        let q = shell_quote(&comp);
+                        if !test_files.contains(&q) {
+                            test_files.push(q);
+                        }
+                    }
+                }
+                if (is_vitest || is_jest) && (!test_files.is_empty() || filter.is_some()) {
+                    let exec_prefix = match runner {
+                        "pnpm" => "pnpm exec",
+                        "bun" => "bunx",
+                        "yarn" => "yarn",
+                        _ => "npx",
+                    };
+                    let mut cmd = if is_vitest {
+                        format!("{exec_prefix} vitest run")
+                    } else {
+                        format!("{exec_prefix} jest")
+                    };
+                    if !test_files.is_empty() && test_files.len() <= 4 {
+                        cmd.push(' ');
+                        cmd.push_str(&test_files.join(" "));
+                    }
+                    if let Some(f) = filter {
+                        cmd.push_str(&format!(" -t {}", shell_quote(f)));
+                    }
+                    out.push(cmd);
+                } else {
+                    out.push(fmt("test"));
+                }
+            }
+            out
+        }
         Scope::Full => pick(&["typecheck", "check", "lint", "test", "build"]),
     };
     (!cmds.is_empty()).then(|| cmds.join(" && "))
@@ -574,6 +725,66 @@ mod tests {
         assert_eq!(
             expand_inline_check(&cwd, "pytest -k smoke", &["ok.py".into()]).unwrap(),
             "pytest -k smoke"
+        );
+    }
+
+    #[test]
+    fn discovers_companion_test_files_and_applies_filter_across_languages() {
+        // Python companion test discovery + -k filter
+        let env = oxa_fake::TestEnv::new();
+        let cwd = env.work();
+        fs::write(cwd.join("pyproject.toml"), "[project]\nname = \"demo\"\n").unwrap();
+        fs::create_dir_all(cwd.join("src")).unwrap();
+        fs::create_dir_all(cwd.join("tests")).unwrap();
+        fs::write(cwd.join("src/billing.py"), "def calc(): pass\n").unwrap();
+        fs::write(cwd.join("tests/test_billing.py"), "def test_calc(): pass\n").unwrap();
+        assert_eq!(
+            resolve_verify_command_filtered(
+                &cwd,
+                Scope::Targeted,
+                &["src/billing.py".into()],
+                Some("test_calc")
+            )
+            .as_deref(),
+            Some("pytest tests/test_billing.py -k test_calc")
+        );
+
+        // Node/TS vitest companion test discovery + -t filter
+        let env2 = oxa_fake::TestEnv::new();
+        let cwd2 = env2.work();
+        fs::write(
+            cwd2.join("package.json"),
+            r#"{"scripts":{"typecheck":"tsc --noEmit","test":"vitest run"}}"#,
+        )
+        .unwrap();
+        fs::write(cwd2.join("pnpm-lock.yaml"), "").unwrap();
+        fs::create_dir_all(cwd2.join("src")).unwrap();
+        fs::write(cwd2.join("src/parser.ts"), "export const x = 1;\n").unwrap();
+        fs::write(cwd2.join("src/parser.test.ts"), "test('x', () => {});\n").unwrap();
+        assert_eq!(
+            resolve_verify_command_filtered(
+                &cwd2,
+                Scope::Targeted,
+                &["src/parser.ts".into()],
+                Some("handles quotes")
+            )
+            .as_deref(),
+            Some("pnpm typecheck && pnpm exec vitest run src/parser.test.ts -t 'handles quotes'")
+        );
+
+        // Rust + Go filters
+        let env3 = oxa_fake::TestEnv::new();
+        let cwd3 = env3.work();
+        fs::write(cwd3.join("go.mod"), "module example.com/x\n").unwrap();
+        assert_eq!(
+            resolve_verify_command_filtered(
+                &cwd3,
+                Scope::Targeted,
+                &["pkg/api/handler.go".into()],
+                Some("TestHandler")
+            )
+            .as_deref(),
+            Some("go test ./pkg/api -run TestHandler")
         );
     }
 }

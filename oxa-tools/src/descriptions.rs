@@ -73,8 +73,8 @@ pub const READ_MANY: ToolText = ToolText {
 
 pub const OUTLINE: ToolText = ToolText {
     name: "outline",
-    description: "Outline symbols with 1-based line ranges for files or directories (.gitignore-aware). Pass query to filter matching definitions across up to 512 files.",
-    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"query":{"type":"string"}},"required":["paths"],"additionalProperties":false}"#,
+    description: "Outline symbols with 1-based line ranges for files or directories (.gitignore-aware). Pass query to search definitions across up to 512 files (add include_body: true to return matching definitions' source lines in one call).",
+    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"query":{"type":"string"},"include_body":{"type":"boolean"}},"required":["paths"],"additionalProperties":false}"#,
     class: ToolClass::Read,
     prompt_snippet: "",
     guidelines: &[],
@@ -109,8 +109,8 @@ pub const CHECKPOINT: ToolText = ToolText {
 
 pub const VERIFY: ToolText = ToolText {
     name: "verify",
-    description: "Run the project's fast, targeted, or full check (build/typecheck/tests) for modified or listed paths.",
-    schema_json: r#"{"type":"object","properties":{"scope":{"type":"string","enum":["fast","targeted","full"]},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"timeout":{"type":"number"}},"additionalProperties":false}"#,
+    description: "Run the project's fast, targeted, or full check (build/typecheck/tests) for modified or listed paths. Optional filter narrows tests by name.",
+    schema_json: r#"{"type":"object","properties":{"scope":{"type":"string","enum":["fast","targeted","full"]},"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":32},"filter":{"type":"string"},"timeout":{"type":"number"}},"additionalProperties":false}"#,
     class: ToolClass::Exec,
     prompt_snippet: "",
     guidelines: &[],

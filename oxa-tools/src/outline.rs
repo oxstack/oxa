@@ -18,6 +18,10 @@ const MAX_QUERY_DIR_FILES: usize = 512;
 const MAX_FILE_BYTES: u64 = 1024 * 1024;
 /// Maximum characters kept per signature line.
 const MAX_SIG_CHARS: usize = 120;
+/// Maximum symbol bodies rendered per file when `include_body` is true.
+const MAX_BODIES_PER_FILE: usize = 4;
+/// Maximum lines rendered per symbol body when `include_body` is true.
+const MAX_BODY_LINES: usize = 120;
 
 pub(crate) struct OutlineTool(ToolSpec);
 
@@ -61,6 +65,14 @@ impl Tool for OutlineTool {
             }
             _ => return ToolOutput::error("query must be a string"),
         };
+        let include_body = match args.get("include_body") {
+            None | Some(Value::Null) => false,
+            Some(Value::Bool(b)) => *b,
+            _ => return ToolOutput::error("include_body must be a boolean"),
+        };
+        if include_body && query_lower.is_none() {
+            return ToolOutput::error("include_body requires query to select specific symbols");
+        }
         let file_cap = if query_lower.is_some() {
             MAX_QUERY_DIR_FILES
         } else {
@@ -129,7 +141,7 @@ impl Tool for OutlineTool {
             return ToolOutput::error(text);
         }
 
-        let outlined = outline_parallel(&items, cx, query_lower.as_deref());
+        let outlined = outline_parallel(&items, cx, query_lower.as_deref(), include_body);
         let mut out = String::new();
         for (path, err) in &errors_out {
             let _ = writeln!(out, "== {path} ==\n{err}");
@@ -253,12 +265,13 @@ fn outline_parallel(
     items: &[(String, PathBuf)],
     cx: &ToolCtx,
     query_lower: Option<&str>,
+    include_body: bool,
 ) -> Vec<Result<Option<String>, String>> {
     const MAX_THREADS: usize = 8;
     if items.len() <= 1 {
         return items
             .iter()
-            .map(|(disp, abs)| outline_one(disp, abs, cx, query_lower))
+            .map(|(disp, abs)| outline_one(disp, abs, cx, query_lower, include_body))
             .collect();
     }
     let mut results: Vec<Option<Result<Option<String>, String>>> = (0..items.len()).map(|_| None).collect();
@@ -275,7 +288,7 @@ fn outline_parallel(
                 let Some((disp, abs)) = items.get(idx) else {
                     break;
                 };
-                let res = outline_one(disp, abs, cx, query_lower);
+                let res = outline_one(disp, abs, cx, query_lower, include_body);
                 slots.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(res);
             });
         }
@@ -334,6 +347,7 @@ fn outline_one(
     abs: &Path,
     cx: &ToolCtx,
     query_lower: Option<&str>,
+    include_body: bool,
 ) -> Result<Option<String>, String> {
     let mut file = crate::checked::open(cx, abs).map_err(|e| format!("Cannot read {display}: {e}"))?;
     let meta = file
@@ -351,7 +365,8 @@ fn outline_one(
     let text = String::from_utf8_lossy(&bytes);
     let lang = detect_lang(abs).unwrap_or(Lang::Generic);
     let mut symbols = extract_symbols(&text, lang);
-    let total_lines = text.lines().count();
+    let source_lines: Vec<&str> = text.lines().collect();
+    let total_lines = source_lines.len();
     if let Some(q) = query_lower {
         symbols.retain(|s| s.sig.to_ascii_lowercase().contains(q));
         if symbols.is_empty() {
@@ -363,12 +378,30 @@ fn outline_one(
         )));
     }
     let mut out = String::new();
+    let mut rendered_bodies = 0usize;
     for sym in symbols {
         let indent = "  ".repeat(sym.depth.min(3));
         if sym.end_line > sym.start_line {
             let _ = writeln!(out, "{indent}{}-{}: {}", sym.start_line, sym.end_line, sym.sig);
         } else {
             let _ = writeln!(out, "{indent}{}: {}", sym.start_line, sym.sig);
+        }
+        if include_body && rendered_bodies < MAX_BODIES_PER_FILE {
+            rendered_bodies += 1;
+            let start = sym.start_line.saturating_sub(1);
+            let end = sym.end_line.min(total_lines);
+            let capped_end = end.min(start + MAX_BODY_LINES);
+            for (offset, line) in source_lines[start..capped_end].iter().enumerate() {
+                let _ = writeln!(out, "  {:>4} | {line}", start + offset + 1);
+            }
+            if end > capped_end {
+                let _ = writeln!(
+                    out,
+                    "  [... {} more line(s) in symbol; use read with offset={} ...]",
+                    end - capped_end,
+                    capped_end + 1
+                );
+            }
         }
     }
     if out.ends_with('\n') {
@@ -384,6 +417,9 @@ enum Lang {
     Python,
     Go,
     CFamily,
+    Shell,
+    RubyElixir,
+    Sql,
     Markdown,
     Toml,
     Generic,
@@ -392,13 +428,15 @@ enum Lang {
 fn detect_lang(path: &Path) -> Option<Lang> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        "rs" => Some(Lang::Rust),
+        "rs" | "zig" => Some(Lang::Rust),
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::JsTs),
         "py" | "pyi" => Some(Lang::Python),
         "go" => Some(Lang::Go),
-        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "java" | "kt" | "swift" | "cs" => {
-            Some(Lang::CFamily)
-        }
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "java" | "kt" | "swift" | "cs" | "scala"
+        | "php" => Some(Lang::CFamily),
+        "sh" | "bash" | "zsh" => Some(Lang::Shell),
+        "rb" | "ex" | "exs" => Some(Lang::RubyElixir),
+        "sql" => Some(Lang::Sql),
         "md" | "markdown" => Some(Lang::Markdown),
         "toml" => Some(Lang::Toml),
         _ => None,
@@ -416,6 +454,9 @@ struct Symbol {
 fn extract_symbols(text: &str, lang: Lang) -> Vec<Symbol> {
     match lang {
         Lang::Python => extract_python(text),
+        Lang::Shell => extract_shell(text),
+        Lang::RubyElixir => extract_ruby_elixir(text),
+        Lang::Sql => extract_sql(text),
         Lang::Markdown => extract_markdown(text),
         Lang::Toml => extract_toml(text),
         Lang::Rust | Lang::JsTs | Lang::Go | Lang::CFamily | Lang::Generic => extract_brace_lang(text, lang),
@@ -719,6 +760,110 @@ fn extract_toml(text: &str) -> Vec<Symbol> {
     out
 }
 
+fn extract_shell(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    let mut open_idx: Option<usize> = None;
+    let mut depth = 0usize;
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if depth == 0 && is_shell_func(t) {
+            let sym_idx = out.len();
+            out.push(Symbol {
+                start_line: line_no,
+                end_line: line_no,
+                depth: 0,
+                sig: clean_sig(line),
+            });
+            open_idx = Some(sym_idx);
+        }
+        for b in t.bytes() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if let Some(i) = open_idx.take() {
+                        out[i].end_line = line_no;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_shell_func(t: &str) -> bool {
+    if let Some(rest) = t.strip_prefix("function ") {
+        return rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    }
+    let Some((name, after)) = t.split_once("()") else {
+        return false;
+    };
+    let name = name.trim();
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && (after.trim().is_empty() || after.trim().starts_with('{'))
+}
+
+fn extract_ruby_elixir(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        let is_decl = trimmed.starts_with("def ")
+            || trimmed.starts_with("defp ")
+            || trimmed.starts_with("defmacro ")
+            || trimmed.starts_with("defmodule ")
+            || trimmed.starts_with("class ")
+            || trimmed.starts_with("module ");
+        if is_decl && indent <= 4 {
+            out.push(Symbol {
+                start_line: idx + 1,
+                end_line: idx + 1,
+                depth: usize::from(indent > 0),
+                sig: clean_sig(line),
+            });
+        }
+    }
+    out
+}
+
+fn extract_sql(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let t = line.trim();
+        let upper = t.to_ascii_uppercase();
+        if upper.starts_with("CREATE TABLE ")
+            || upper.starts_with("CREATE OR REPLACE FUNCTION ")
+            || upper.starts_with("CREATE FUNCTION ")
+            || upper.starts_with("CREATE OR REPLACE VIEW ")
+            || upper.starts_with("CREATE VIEW ")
+            || upper.starts_with("CREATE INDEX ")
+            || upper.starts_with("CREATE UNIQUE INDEX ")
+        {
+            out.push(Symbol {
+                start_line: idx + 1,
+                end_line: idx + 1,
+                depth: 0,
+                sig: clean_sig(line),
+            });
+        }
+    }
+    out
+}
+
 /// Strip line comments, block comments, and quoted string contents from one source line so
 /// braces inside comments or strings never corrupt nesting depth.
 fn strip_comments_and_strings(line: &str, mut in_block: bool) -> (String, bool) {
@@ -920,5 +1065,29 @@ def main():
         assert!(filtered.text.contains("lib.rs"), "{}", filtered.text);
         assert!(filtered.text.contains("pub fn visible()"), "{}", filtered.text);
         assert!(!filtered.text.contains("other.rs"), "{}", filtered.text);
+
+        // include_body returns the exact line-numbered source body in one call.
+        std::fs::write(
+            cwd.join("calc.rs"),
+            "pub fn compute(x: i32) -> i32 {\n    x * 2 + 1\n}\n",
+        )
+        .unwrap();
+        let with_body = tool.run(
+            &serde_json::json!({ "paths": ["."], "query": "compute", "include_body": true }),
+            &cx,
+            &mut |_| {},
+        );
+        assert!(!with_body.is_error, "{with_body:?}");
+        assert!(with_body.text.contains("calc.rs"), "{}", with_body.text);
+        assert!(with_body.text.contains("2 |     x * 2 + 1"), "{}", with_body.text);
+
+        // Shell, Ruby/Elixir, and SQL outlining work cleanly.
+        let sh_syms = extract_symbols("build_all() {\n  echo hi\n}\n", Lang::Shell);
+        assert_eq!(sh_syms.len(), 1);
+        assert_eq!((sh_syms[0].start_line, sh_syms[0].end_line), (1, 3));
+        let sql_syms = extract_symbols("CREATE TABLE users (\n  id INT\n);\n", Lang::Sql);
+        assert_eq!(sql_syms.len(), 1);
+        let rb_syms = extract_symbols("class Invoice\n  def total\n  end\nend\n", Lang::RubyElixir);
+        assert_eq!(rb_syms.len(), 2);
     }
 }

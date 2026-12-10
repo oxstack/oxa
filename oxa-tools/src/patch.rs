@@ -19,11 +19,10 @@ impl PatchTool {
         let mut spec = crate::spec_of(&crate::descriptions::PATCH);
         if verifier.is_some() {
             let mut schema: Value = serde_json::from_str(&spec.schema_json).expect("built-in patch schema");
-            schema["properties"]["check"] =
-                json!({"type":"string", "description":"Shell command to run after every change is saved."});
+            schema["properties"]["check"] = json!({"type":"string", "description":"Shell command or shorthand (\"fast\", \"targeted\", \"auto\") to verify right after saving."});
             spec.schema_json = schema.to_string();
             spec.description
-                .push_str(" Use check for a targeted test after saving the patch.");
+                .push_str(" Pass check (e.g. \"targeted\" or a command) to edit and verify in one call.");
         }
         Self { spec, verifier }
     }

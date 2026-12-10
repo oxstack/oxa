@@ -7,8 +7,9 @@ Measures against a local `oxa` / `oxa-host` / `oxa-fake` build with zero network
   3. Cold `oxa -p` single-turn latency over loopback `oxa-fake`
   4. `outline` vs full `read_many` byte/token reduction on a multi-file Rust crate
   5. Wire-live unchanged-read deduplication savings (1st read vs 2nd duplicate read)
-  6. Parallel `grep` & `find` turn speed across the full Oxa workspace
-  7. Cold `oxa-host` stdio runtime single-turn latency over loopback `oxa-fake`
+  6. Parallel `outline(query, include_body)` single-turn symbol lookup across `oxa-core/src`
+  7. Parallel `grep` & `find` turn speed across the full Oxa workspace
+  8. Cold `oxa-host` stdio runtime single-turn latency over loopback `oxa-fake`
 
 Usage:
   python3 tools/bench/fast_path_bench.py [--release] [--samples 10] [--json]
@@ -171,6 +172,32 @@ def bench_read_dedup(oxa_bin: Path, fake_bin: Path) -> dict[str, object]:
         "second_unchanged_read_bytes": second,
         "dedup_savings_pct": saved_pct,
         "turn_ms": round(ms, 2),
+    }
+
+
+def bench_symbol_lookup(oxa_bin: Path, fake_bin: Path) -> dict[str, object]:
+    script = [
+        {
+            "tool_calls": [
+                {
+                    "id": "s1",
+                    "name": "outline",
+                    "args": json.dumps(
+                        {
+                            "paths": ["oxa-core/src"],
+                            "query": "start_speculative_summary",
+                            "include_body": True,
+                        }
+                    ),
+                }
+            ]
+        },
+        {"text": "found"},
+    ]
+    ms, recs = run_oxa_json_turn(oxa_bin, fake_bin, REPO_ROOT, script, "find symbol")
+    return {
+        "turn_ms": round(ms, 2),
+        "bytes": tool_result_bytes(recs, "outline"),
     }
 
 
@@ -338,6 +365,7 @@ def main() -> int:
         "cold_single_turn_ms": bench_single_turn(oxa_bin, fake_bin, args.samples),
         "oxa_host_single_turn_ms": bench_oxa_host_turn(host_bin, fake_bin, args.samples),
         "outline_vs_read_many": bench_outline_vs_read(oxa_bin, fake_bin),
+        "symbol_lookup_body": bench_symbol_lookup(oxa_bin, fake_bin),
         "unchanged_read_dedup": bench_read_dedup(oxa_bin, fake_bin),
         "parallel_grep_find": bench_parallel_grep_find(oxa_bin, fake_bin),
     }
@@ -358,6 +386,8 @@ def main() -> int:
             f"({ov['outline_vs_raw_reduction_pct']}% reduction, turn {ov['outline_turn_ms']} ms)"
         )
         print(f"  read_many ({ov['files']} files): {ov['read_many_bytes']} B (turn {ov['read_many_turn_ms']} ms)")
+        sl = results["symbol_lookup_body"]
+        print(f"  outline symbol+body: {sl['bytes']} B across oxa-core/src (turn {sl['turn_ms']} ms)")
         dd = results["unchanged_read_dedup"]
         print(
             f"  read dedup:        1st {dd['first_read_bytes']} B -> 2nd {dd['second_unchanged_read_bytes']} B "
