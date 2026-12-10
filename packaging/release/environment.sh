@@ -8,14 +8,8 @@ cd "$root"
 : "${RUSTUP_HOME:=$HOME/.rustup}"
 export CARGO_HOME RUSTUP_HOME
 export TZ=UTC LC_ALL=C
-arch=$(uname -m)
-case "$arch" in
-  aarch64|arm64) cpu='-C target-cpu=generic';;
-  x86_64) cpu='-C target-cpu=x86-64';;
-  *) echo "unsupported architecture: $arch" >&2; exit 1;;
-esac
-# Use portable CPU defaults and remap build paths.
-export RUSTFLAGS="$cpu --remap-path-prefix=$root=/usr/src/oxa --remap-path-prefix=$CARGO_HOME=/usr/src/cargo --remap-path-prefix=$RUSTUP_HOME=/usr/src/rust"
+# Keep the Rust target's baseline CPU features, including the Apple ARM features ring requires.
+export RUSTFLAGS="--remap-path-prefix=$root=/usr/src/oxa --remap-path-prefix=$CARGO_HOME=/usr/src/cargo --remap-path-prefix=$RUSTUP_HOME=/usr/src/rust"
 export CFLAGS="-ffile-prefix-map=$root=/usr/src/oxa -ffile-prefix-map=$CARGO_HOME=/usr/src/cargo"
 export CXXFLAGS="$CFLAGS"
 export CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
