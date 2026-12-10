@@ -28,6 +28,7 @@ mod find;
 mod grep;
 mod jobs;
 mod ls;
+mod patch;
 mod read;
 mod shape;
 mod write;
@@ -98,7 +99,18 @@ pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available:
     tools[1] = bash.clone();
     tools.push(Arc::new(read::ReadManyTool::new()));
     tools.push(Arc::new(edit::EditManyTool::new(shell_available.then_some(bash))));
+    add_patch_tool(&mut tools, shell_available);
     tools
+}
+
+/// Add the same native patch tool to hosted and standalone sessions.
+pub fn add_patch_tool(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
+    let verifier = if shell_available {
+        tools.iter().find(|tool| tool.spec().name == "bash").cloned()
+    } else {
+        None
+    };
+    tools.push(Arc::new(patch::PatchTool::new(verifier)));
 }
 
 fn file_batch<'a>(args: &'a oxa_proto::Value, field: &str) -> Result<&'a [oxa_proto::Value], String> {

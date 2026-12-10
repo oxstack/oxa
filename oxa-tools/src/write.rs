@@ -128,6 +128,21 @@ pub(crate) fn replace_file(
     res
 }
 
+/// Publish a complete new file without replacing something created during preflight.
+pub(crate) fn create_file(dir: &File, name: &OsStr, content: &[u8]) -> io::Result<()> {
+    let (tmp, mut file) = create_temp(dir, None)?;
+    let result = (|| {
+        file.write_all(content)?;
+        file.sync_all()?;
+        checked::publish_new_in(dir, &tmp, name)
+    })();
+    checked::remove_in(dir, &tmp);
+    if result.is_ok() {
+        sync_dir(dir);
+    }
+    result
+}
+
 /// The one I/O failure text of `write`.
 fn write_io_error(shown: &str, e: &io::Error) -> String {
     format!("Could not write file: {shown}. {e}")

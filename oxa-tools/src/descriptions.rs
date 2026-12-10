@@ -80,6 +80,15 @@ pub const EDIT_MANY: ToolText = ToolText {
     guidelines: &[],
 };
 
+pub const PATCH: ToolText = ToolText {
+    name: "apply_patch",
+    description: "Apply a text patch across files. Begin with *** Begin Patch and end with *** End Patch. Use *** Add File: path (each line starts with +), *** Delete File: path, or *** Update File: path. Each update hunk starts with @@ or @@ followed by a unique anchor line. Start context lines with a space, removals with -, additions with +. Use *** End of File after a hunk to locate it at the end. Context must match exactly. The whole patch is validated before any file changes.",
+    schema_json: r#"{"type":"object","properties":{"patch":{"type":"string"}},"required":["patch"],"additionalProperties":false}"#,
+    class: ToolClass::Write,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
 /// #670: process lifetime is distinct from the persistence of the session's scratch files.
 pub const BASH_PROCESS_LIFETIME: &str = "Sandboxed Bash commands have separate PID namespaces: detached children (including tmux new-session -d and nohup) are stopped when the owning command exits. For a tmux live check, run the entire drive in one call, or use background: true and keep the command alive after starting the server (for example: while tmux -S /tmp/live.sock has-session -t live 2>/dev/null; do sleep 1; done). Later calls can drive that server through the same explicit socket path. background: true alone does not keep a daemon alive after its launching command exits. Stop the job when finished.";
 

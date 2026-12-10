@@ -538,6 +538,23 @@ pub fn net_for(mode: Mode, sandbox_net: bool) -> bool {
     sandbox_net && !matches!(mode, Mode::Plan)
 }
 
+pub(crate) fn apply_verification(result: &mut ToolOutput, check: ToolOutput, saved: &str) {
+    let passed = !check.is_error && check.ui["exit"].as_i64() == Some(0);
+    let message = if passed {
+        "Verification passed.".to_string()
+    } else if !check.is_error && check.ui["job"].is_string() {
+        format!("Verification is still running. {saved}")
+    } else {
+        format!("Verification failed. {saved}")
+    };
+    result.is_error = !passed;
+    result.text.push('\n');
+    result.text.push_str(&message);
+    result.text.push('\n');
+    result.text.push_str(&check.text);
+    result.ui["check"] = check.ui;
+}
+
 impl Tool for BashTool {
     fn spec(&self) -> &ToolSpec {
         &self.spec

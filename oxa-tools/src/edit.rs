@@ -113,7 +113,11 @@ fn io_cause(e: &std::io::Error) -> String {
 /// Save atomically (temp + fsync + rename, mode kept) when replacing the inode is safe.
 /// Symlinks are written through. Preserve the original inode for shared ownership, hard links or
 /// extended metadata, and when the directory disallows replacement; these edits remain in-place.
-fn save(target: &std::path::Path, file: &mut std::fs::File, content: &[u8]) -> std::io::Result<()> {
+pub(crate) fn save(
+    target: &std::path::Path,
+    file: &mut std::fs::File,
+    content: &[u8],
+) -> std::io::Result<()> {
     save_with(target, file, content, crate::write::replace_file)
 }
 
@@ -380,31 +384,25 @@ impl Tool for EditManyTool {
                 }
             }
         }
-        let mut text = saved.join("\n");
-        let mut is_error = failure.is_some();
-        let mut ui = json!({"files": details});
-        if let Some(error) = failure {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&error);
-        } else if let Some((verifier, check)) = check {
-            let verified = verifier.run(&check, cx, live);
-            is_error = verified.is_error;
-            text.push_str(if is_error {
-                "\nVerification failed. The edits were saved.\n"
-            } else {
-                "\nVerification passed.\n"
-            });
-            text.push_str(&verified.text);
-            ui["check"] = verified.ui;
-        }
-        ToolOutput {
-            text,
-            is_error,
-            ui,
+        let mut result = ToolOutput {
+            text: saved.join("\n"),
+            is_error: failure.is_some(),
+            ui: json!({"files": details}),
             images: Vec::new(),
+        };
+        if let Some(error) = failure {
+            if !result.text.is_empty() {
+                result.text.push('\n');
+            }
+            result.text.push_str(&error);
+        } else if let Some((verifier, check)) = check {
+            crate::bash::apply_verification(
+                &mut result,
+                verifier.run(&check, cx, live),
+                "The edits were saved.",
+            );
         }
+        result
     }
 }
 
