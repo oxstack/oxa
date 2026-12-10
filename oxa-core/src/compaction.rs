@@ -1176,12 +1176,19 @@ fn compact_inner(
                 }
             })
         };
-    // Expire transient harness nudges (time warnings, prove-it nudges, wrap-up notices) inside
-    // the kept tail via the standard `elided` record so reopening reproduces the exact wire.
+    // Expire transient harness nudges and superseded tool outputs (older check runs or pre-edit
+    // reads replaced by a newer edit/read in the kept tail) via the standard `elided` record so
+    // reopening reproduces the exact wire.
     let nudge_end = elide_end.saturating_sub(cut).min(tail.len().saturating_sub(1));
     for (idx, msg) in tail[..nudge_end].iter().enumerate() {
         if is_ephemeral_nudge(msg) && !elided.iter().any(|(at, _)| *at == idx) {
             elided.push((idx, "[expired harness notice]".to_string()));
+        }
+    }
+    let superseded_end = elide_end.saturating_sub(cut).min(tail.len());
+    for (idx, stub) in superseded_tail_elisions(&tail, superseded_end) {
+        if !elided.iter().any(|(at, _)| *at == idx) {
+            elided.push((idx, stub));
         }
     }
     elided.sort_by_key(|(at, _)| *at);
@@ -1375,6 +1382,135 @@ fn is_ephemeral_nudge(msg: &WireMsg) -> bool {
     text.starts_with(crate::prompt::PROVE_IT_NUDGE)
         || text == crate::prompt::WRAP_UP
         || (text.starts_with("[time: ") && text.contains("% of this run's time limit used"))
+}
+
+/// Collapse superseded large (`>= 1024 B`) tool results inside `tail[..eligible]`:
+/// - an older `bash`/`verify` check output when a newer check run exists later in `tail`
+/// - an older `read` of path `P` when a newer edit/write/patch or fresh `read` of `P` exists later in `tail`
+fn superseded_tail_elisions(tail: &[WireMsg], eligible: usize) -> Vec<(usize, String)> {
+    const MIN_BYTES: usize = 1024;
+    if eligible == 0 || tail.is_empty() {
+        return Vec::new();
+    }
+    let mut calls: std::collections::HashMap<&str, (&str, Value)> = std::collections::HashMap::new();
+    for msg in tail {
+        if msg.role == Role::Assistant {
+            for c in &msg.tool_calls {
+                let args = serde_json::from_str::<Value>(&c.args_raw).unwrap_or(Value::Null);
+                calls.insert(c.id.as_str(), (c.name.as_str(), args));
+            }
+        }
+    }
+    let norm = |p: &str| p.trim().trim_start_matches("./").to_string();
+    let mut latest_check: Option<usize> = None;
+    let mut latest_path_touch: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+
+    for (idx, msg) in tail.iter().enumerate() {
+        if msg.role != Role::Tool {
+            continue;
+        }
+        let Some(cid) = msg.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some((name, args)) = calls.get(cid) else {
+            continue;
+        };
+        if crate::think::executed_check(name, args).is_some() {
+            latest_check = Some(idx);
+        }
+        let text = msg.content.as_deref().unwrap_or("");
+        match *name {
+            "read" if !text.starts_with('[') => {
+                if let Some(p) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    latest_path_touch.insert(norm(p), idx);
+                }
+            }
+            "edit" | "write" => {
+                if let Some(p) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                    latest_path_touch.insert(norm(p), idx);
+                }
+            }
+            "edit_many" => {
+                for key in ["files", "edits"] {
+                    if let Some(arr) = args.get(key).and_then(Value::as_array) {
+                        for item in arr {
+                            if let Some(p) =
+                                item.get("path").and_then(Value::as_str).filter(|s| !s.is_empty())
+                            {
+                                latest_path_touch.insert(norm(p), idx);
+                            }
+                        }
+                    }
+                }
+            }
+            "apply_patch" => {
+                if let Some(patch) = args.get("patch").and_then(Value::as_str) {
+                    for line in patch.lines() {
+                        for prefix in [
+                            "*** Update File: ",
+                            "*** Add File: ",
+                            "*** Delete File: ",
+                            "*** Move to: ",
+                        ] {
+                            if let Some(rest) = line.strip_prefix(prefix) {
+                                let p = rest.trim();
+                                if !p.is_empty() {
+                                    latest_path_touch.insert(norm(p), idx);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut out = Vec::new();
+    for (idx, msg) in tail[..eligible].iter().enumerate() {
+        if msg.role != Role::Tool || !msg.images.is_empty() {
+            continue;
+        }
+        let Some(text) = msg.content.as_deref() else {
+            continue;
+        };
+        if text.len() < MIN_BYTES || text.starts_with('[') {
+            continue;
+        }
+        let Some(cid) = msg.tool_call_id.as_deref() else {
+            continue;
+        };
+        let Some((name, args)) = calls.get(cid) else {
+            continue;
+        };
+        if crate::think::executed_check(name, args).is_some()
+            && latest_check.is_some_and(|latest| latest > idx)
+        {
+            out.push((
+                idx,
+                format!(
+                    "[superseded check output ({} bytes) — see later check run below]",
+                    text.len()
+                ),
+            ));
+            continue;
+        }
+        if *name == "read" {
+            if let Some(raw_p) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+                let p = norm(raw_p);
+                if latest_path_touch.get(&p).is_some_and(|&latest| latest > idx) {
+                    out.push((
+                        idx,
+                        format!(
+                            "[superseded read of {p} ({} bytes) — see later edit/read below]",
+                            text.len()
+                        ),
+                    ));
+                }
+            }
+        }
+    }
+    out
 }
 
 fn summary_turn(
@@ -1860,5 +1996,47 @@ mod ephemeral_nudge_tests {
         assert!(!is_ephemeral_nudge(&WireMsg::assistant(
             crate::prompt::PROVE_IT_NUDGE
         )));
+    }
+
+    #[test]
+    fn elides_superseded_check_outputs_and_pre_edit_reads_while_keeping_latest() {
+        let mk_call = |id: &str, name: &str, args: serde_json::Value| {
+            let mut m = WireMsg::assistant("");
+            m.tool_calls = vec![oxa_proto::ToolCall {
+                id: id.into(),
+                name: name.into(),
+                args_raw: args.to_string(),
+            }];
+            m
+        };
+        let big_log = "test failure line\n".repeat(100);
+        let big_src = "pub fn alpha() -> i32 { 1 }\n".repeat(80);
+        let tail = vec![
+            mk_call("c1", "bash", serde_json::json!({"command": "cargo test"})),
+            WireMsg::tool_result("c1", big_log.clone()), // idx 1: superseded by c5
+            mk_call("c2", "read", serde_json::json!({"path": "src/lib.rs"})),
+            WireMsg::tool_result("c2", big_src.clone()), // idx 3: superseded by edit c3
+            mk_call(
+                "c3",
+                "edit",
+                serde_json::json!({"path": "./src/lib.rs", "oldText": "1", "newText": "2"}),
+            ),
+            WireMsg::tool_result("c3", "Edited src/lib.rs"),
+            mk_call("c4", "read", serde_json::json!({"path": "src/other.rs"})),
+            WireMsg::tool_result("c4", big_src.clone()), // idx 7: untouched, must stay
+            mk_call("c5", "verify", serde_json::json!({"scope": "targeted"})),
+            WireMsg::tool_result("c5", big_log.clone()), // idx 9: latest check, must stay
+        ];
+
+        let elided = superseded_tail_elisions(&tail, tail.len());
+        assert_eq!(elided.len(), 2, "{elided:?}");
+        assert_eq!(elided[0].0, 1);
+        assert!(elided[0].1.contains("superseded check output"), "{}", elided[0].1);
+        assert_eq!(elided[1].0, 3);
+        assert!(
+            elided[1].1.contains("superseded read of src/lib.rs"),
+            "{}",
+            elided[1].1
+        );
     }
 }

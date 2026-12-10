@@ -690,13 +690,16 @@ pub(crate) fn request_thinking_plan(
         && policy(st) == ThinkingPolicy::Auto
         && tool_followups(st) == ToolFollowups::Auto
         && st.thinking.enabled()
-        && st.stats.escalation.on.is_none()
         && !st.stats.escalation.overrun
     {
         if is_anthropic_model(&st.model) {
             return (true, Some(st.thinking));
         }
-        return (true, Some(cloud_routine_level(st.thinking)));
+        let routine_ok = st.stats.escalation.on.is_none()
+            || (is_slow_reasoning_model(&st.model) && st.stats.escalation.on == Some(Reason::Failure));
+        if routine_ok {
+            return (true, Some(cloud_routine_level(st.thinking)));
+        }
     }
     (thinking_for(st, reply), Some(st.thinking))
 }
@@ -704,6 +707,15 @@ pub(crate) fn request_thinking_plan(
 fn is_anthropic_model(model: &str) -> bool {
     let lower = model.to_ascii_lowercase();
     lower.contains("claude") || lower.starts_with("anthropic/")
+}
+
+/// Slow deep-thinking cloud models (e.g. Qwen Max family) can spend 100s+ generating
+/// thousands of hidden reasoning tokens on routine failing-test reproductions. Keep their
+/// tool follow-ups at `Low` on ordinary `Reason::Failure`, reserving full session effort
+/// for genuine stuck/loop escalations (`Reason::Repeat`, `Reason::Fruitless`) and initial prompts.
+fn is_slow_reasoning_model(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    lower.contains("qwen") && lower.contains("max")
 }
 
 fn cloud_routine_level(session: oxa_proto::ThinkingLevel) -> oxa_proto::ThinkingLevel {
@@ -869,5 +881,9 @@ mod tests {
         assert_eq!(cloud_routine_level(L::Medium), L::Low);
         assert_eq!(cloud_routine_level(L::Low), L::Low);
         assert_eq!(cloud_routine_level(L::Minimal), L::Minimal);
+        assert!(is_slow_reasoning_model("alibaba/qwen3.8-max"));
+        assert!(is_slow_reasoning_model("qwen4-max"));
+        assert!(!is_slow_reasoning_model("alibaba/deepseek-v4.1-flash-1017"));
+        assert!(!is_slow_reasoning_model("anthropic/claude-sonnet-5-5"));
     }
 }

@@ -73,7 +73,7 @@ pub const READ_MANY: ToolText = ToolText {
 
 pub const OUTLINE: ToolText = ToolText {
     name: "outline",
-    description: "Outline symbols with 1-based line ranges for files or directories (.gitignore-aware). Pass query to search definitions across up to 512 files (add include_body: true to return matching definitions' source lines in one call).",
+    description: "Outline symbols with 1-based line ranges for files or directories (.gitignore-aware). Pass query to search definitions across up to 8192 files (add include_body: true to return matching definitions' source lines in one call).",
     schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16},"query":{"type":"string"},"include_body":{"type":"boolean"}},"required":["paths"],"additionalProperties":false}"#,
     class: ToolClass::Read,
     prompt_snippet: "",

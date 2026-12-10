@@ -19,6 +19,7 @@ See [tools and context handling](tools-context.md) for the defaults and formats.
 | `write` | write | writes a file, creating it and its parent directories, and overwrites an existing file |
 | `checkpoint` | write | creates, lists, or restores lightweight session-scoped file snapshots before risky multi-file edits |
 | `lsp` *(opt-in: `--tools +lsp`)* | read | queries an installed language server (`rust-analyzer`, `gopls`, `typescript-language-server`, `pyright`, `clangd`) lazily on demand for compiler-verified `definition`, `references`, `hover`, or live `diagnostics` (auto-resolves `symbol` column) |
+| `explore` *(opt-in: `--tools +explore`)* | read | runs one or more parallel read-only codebase research subagents in-process (zero OS process boot, warm engine connection, shared prompt-cache affinity) |
 | `grep` | read | searches file contents for `pattern`. Optional `path`, `glob`, `ignoreCase`, `literal`, `context` and `limit` (default 100 matches). Respects `.gitignore`; lines are cut at 500 characters. When matches exceed `limit`, the answer is the total and one count per file instead of the lines; see [tools-context.md](tools-context.md) |
 | `find` | read | finds files by glob `pattern` under `path`, up to `limit` results (default 1000). Respects `.gitignore` |
 | `ls` | read | lists a directory, sorted, directories with a trailing `/`, dotfiles included. Up to `limit` entries (default 500) |

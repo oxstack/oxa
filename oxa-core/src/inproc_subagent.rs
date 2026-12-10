@@ -47,23 +47,50 @@ pub struct InprocSubagentTool {
     spec: ToolSpec,
     cfg: InprocSubagentConfig,
     counter: AtomicUsize,
+    detected_remote: std::sync::OnceLock<bool>,
 }
 
 impl InprocSubagentTool {
     pub fn new(cfg: InprocSubagentConfig) -> Self {
+        Self::with_name_and_source("subagent", Source::Builtin, cfg)
+    }
+
+    /// Opt-in variant (`--tools +explore` / `defaultTools: ["+explore"]`) for standalone `oxa`,
+    /// adding zero bytes to the default frozen prefix while providing zero-boot parallel read-only
+    /// research sharing the parent's warm engine connection and cache affinity.
+    pub fn new_opt_in(name: &str, cfg: InprocSubagentConfig) -> Self {
+        Self::with_name_and_source(name, Source::Extension(format!("builtin:{name}")), cfg)
+    }
+
+    fn with_name_and_source(name: &str, source: Source, cfg: InprocSubagentConfig) -> Self {
         let spec = ToolSpec {
-            name: "subagent".to_string(),
+            name: name.to_string(),
             description: "Run one or more read-only codebase research tasks in parallel in-process (reusing the warm model connection). Cite exact paths and line ranges in findings.".to_string(),
             schema_json: r#"{"type":"object","properties":{"task":{"type":"string"},"tasks":{"type":"array","items":{"type":"object","properties":{"task":{"type":"string"}},"required":["task"],"additionalProperties":false},"minItems":1,"maxItems":8},"max_turns":{"type":"integer","minimum":1,"maximum":20}},"additionalProperties":false}"#.to_string(),
             class: ToolClass::Read,
             exposure: Exposure::Direct,
-            source: Source::Builtin,
+            source,
         };
         Self {
             spec,
             cfg,
             counter: AtomicUsize::new(0),
+            detected_remote: std::sync::OnceLock::new(),
         }
+    }
+
+    fn is_remote(&self) -> bool {
+        if self.cfg.remote {
+            return true;
+        }
+        *self.detected_remote.get_or_init(|| {
+            let target = (!self.cfg.model.is_empty()).then_some(self.cfg.model.as_str());
+            self.cfg
+                .engine
+                .info(target)
+                .map(|i| i.caps.remote)
+                .unwrap_or(false)
+        })
     }
 
     fn parse_tasks(args: &Value) -> Result<(Vec<String>, u64), String> {
@@ -139,7 +166,7 @@ impl InprocSubagentTool {
                 cwd: self.cfg.cwd.clone(),
                 selection,
                 resources: self.cfg.resources.clone(),
-                model: Some(self.cfg.model.clone()),
+                model: (!self.cfg.model.is_empty()).then(|| self.cfg.model.clone()),
                 thinking: self.cfg.thinking,
                 mode: Some(Mode::Plan),
                 session_id: Some(child_id),
@@ -205,7 +232,7 @@ impl Tool for InprocSubagentTool {
     }
 
     fn default_selected(&self) -> bool {
-        true
+        self.spec.source == Source::Builtin
     }
 
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
@@ -225,7 +252,7 @@ impl Tool for InprocSubagentTool {
             };
         }
 
-        let concurrency = if self.cfg.remote {
+        let concurrency = if self.is_remote() {
             tasks.len().min(MAX_REMOTE_CONCURRENCY)
         } else {
             1
