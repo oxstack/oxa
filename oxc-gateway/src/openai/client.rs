@@ -528,6 +528,7 @@ impl Client {
         // Public text/reasoning streams through the existing field redactor.
         // Tools and replay authority still wait for whole-turn inspection.
         let mut pending_tools = Vec::new();
+        let mut output_started = false;
         loop {
             let bytes = tokio::select! {
                 biased;
@@ -544,11 +545,23 @@ impl Client {
                 };
                 let event: Value = serde_json::from_slice(&data).map_err(|_| Error::Protocol)?;
                 drop(data);
+                if !subscription && !output_started && stream::quota_exhausted(&event) {
+                    return Err(Error::Http {
+                        status: 429,
+                        refusal: Some(Refusal::Api(rate_limits::Refusal::OutOfCredit)),
+                    });
+                }
                 let terminal = matches!(
                     event["type"].as_str(),
                     Some("response.completed" | "response.incomplete" | "response.failed" | "error")
                 );
                 let chunks = translator.event(&event);
+                output_started |= chunks.iter().any(|chunk| {
+                    let delta = &chunk["choices"][0]["delta"];
+                    ["content", "reasoning_content", "refusal", "tool_calls"]
+                        .into_iter()
+                        .any(|field| !delta[field].is_null())
+                });
                 // A normalized error is the translator's rejection signal.
                 // Do not wait for a terminal event/EOF from a peer held open.
                 if chunks.iter().any(|chunk| chunk.get("error").is_some()) {
@@ -563,23 +576,12 @@ impl Client {
                     if native.failed {
                         return Err(Error::Protocol);
                     }
-                    let withheld = native.native_blocks.iter().any(|item| {
-                        item["type"] == "function_call"
-                            && !native.assistant["tool_calls"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|call| {
-                                    item["call_id"]
-                                        .as_str()
-                                        .is_some_and(|id| call["id"].as_str() == Some(id))
-                                })
-                    });
+                    let withheld = native.has_unemitted_calls();
                     let usage = native.usage.map(|u| Usage {
                         prompt: Some(u.prompt_tokens),
                         output: Some(u.output_tokens),
                         cache_read: Some(u.cached_tokens),
-                        cache_write: Some(0),
+                        cache_write: u.cache_write_tokens,
                         finish: Some(native.finish_reason.into()),
                         ..Usage::default()
                     });

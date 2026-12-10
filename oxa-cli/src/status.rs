@@ -35,6 +35,7 @@ struct Snapshot {
     completion: u64,
     cached: u64,
     cached_missing: bool,
+    cache_write: Option<u64>,
     unreported: u64,
     remote: bool,
     progress: u64,
@@ -58,6 +59,7 @@ impl Snapshot {
             "phase":self.phase, "step":self.step, "last_tool":self.last_tool,
             "tokens":{"prompt":self.prompt, "completion":self.completion,
                 "cached":(!self.cached_missing).then_some(self.cached),
+                "cache_write":self.cache_write,
                 "complete":self.unreported == 0 && self.requests == 0,
                 "unreported_requests":self.unreported},
             "cost_usd":(!self.remote).then_some(0),
@@ -255,6 +257,7 @@ impl ProgressObserver for StatusWriter {
                 completion: 0,
                 cached: 0,
                 cached_missing: false,
+                cache_write: Some(0),
                 unreported: 0,
                 remote: false,
                 progress: now,
@@ -298,7 +301,7 @@ impl ProgressObserver for StatusWriter {
                 }
                 true
             }
-            Progress::RequestEnd { usage, remote } => {
+            Progress::RequestEnd { usage, remote, .. } => {
                 snapshot.requests = snapshot.requests.saturating_sub(1);
                 snapshot.remote |= remote;
                 if let Some(usage) = usage.filter(|usage| !usage.unreported) {
@@ -306,8 +309,13 @@ impl ProgressObserver for StatusWriter {
                     snapshot.completion = snapshot.completion.saturating_add(usage.completion as u64);
                     snapshot.cached = snapshot.cached.saturating_add(usage.cached as u64);
                     snapshot.cached_missing |= usage.cached_missing;
+                    snapshot.cache_write = snapshot
+                        .cache_write
+                        .zip(usage.cache_write)
+                        .map(|(total, writes)| total.saturating_add(u64::from(writes)));
                 } else {
                     snapshot.unreported += 1;
+                    snapshot.cache_write = None;
                 }
                 snapshot.between();
                 true
@@ -599,6 +607,8 @@ mod tests {
             Progress::RequestEnd {
                 usage: Some(Usage::unreported()),
                 remote: true,
+                first_output: None,
+                first_text: None,
             },
         );
         writer.finish(Ok(RunOutcome::Done), &mut Vec::new()).unwrap();
@@ -645,9 +655,12 @@ mod tests {
                     completion: 8,
                     cached: 60,
                     cached_missing: false,
+                    cache_write: None,
                     unreported: false,
                 }),
                 remote: true,
+                first_output: None,
+                first_text: None,
             },
         );
         writer.finish(Ok(RunOutcome::Done), &mut Vec::new()).unwrap();
@@ -725,6 +738,8 @@ mod tests {
                     ..Usage::default()
                 }),
                 remote: false,
+                first_output: None,
+                first_text: None,
             },
         );
         assert_eq!(fs::read(two.path.with_extension("status.json")).unwrap(), before);
@@ -770,6 +785,8 @@ mod tests {
             Progress::RequestEnd {
                 usage: Some(Usage::default()),
                 remote: false,
+                first_output: None,
+                first_text: None,
             },
         );
         assert_eq!(fs::read(two.path.with_extension("status.json")).unwrap(), before);
@@ -880,6 +897,8 @@ mod tests {
             Progress::RequestEnd {
                 usage: Some(Usage::default()),
                 remote: false,
+                first_output: None,
+                first_text: None,
             },
         );
         writer.notify(&session, Progress::Advanced);

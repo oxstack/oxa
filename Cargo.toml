@@ -12,7 +12,7 @@ members = [
     "oxa-core",
     "oxa-tui",
     "oxa-interactive", "oxa-rpc", "oxa-export",
-    "oxa-cli", "oxa-work",
+    "oxa-cli", "oxa-host", "oxa-work",
     "oxa-fake", "oxa-parity",
     "oxc-gateway",
     "oxc-local",
@@ -29,7 +29,7 @@ publish = false
 # internal
 oxa-proto = { path = "oxa-proto" }
 oxa-http = { path = "oxa-http" }
-oxa-engine = { path = "oxa-engine" }
+oxa-engine = { path = "oxa-engine", default-features = false }
 oxc-gateway = { path = "oxc-gateway", default-features = false }
 oxc-local = { path = "oxc-local" }
 oxa-session = { path = "oxa-session" }

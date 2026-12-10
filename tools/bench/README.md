@@ -72,3 +72,18 @@ construction, the file layout, the exit policy and the collection, not the frame
 interfaces. Confirm those once against the pinned versions (`--help`, a one-task smoke) before a run.
 The secrets file uses the flat form `{"opencode": "<key>"}`; check it against the host file's
 structure (key names and types only, never values).
+
+## Resume latency
+
+Run the release `oxa-host` from each revision against the same synthetic journal.
+The script measures from process launch through `host_ready`, alternates binary
+order, and reports timeouts separately. It uses the real session loader and a
+loopback endpoint that never receives a model request.
+
+```sh
+python3 tools/bench/resume.py /path/to/old/oxa-host /path/to/new/oxa-host
+```
+
+Use `--sizes 40000 --samples 1 --deadline 20` for a larger session. The
+messages and compactions are fixture data. This measures resume, not provider
+latency or how much an agent remembers across compactions.

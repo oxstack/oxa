@@ -17,6 +17,13 @@ The Linux test job installs Bubblewrap and strace. Use a temporary directory out
 
 Each platform provides a tarball with `usr/bin/oxa` and its licence files, an executable named `oxa-PLATFORM`, and a matching `oxa-PLATFORM.json` update manifest. The manifest records the stable version and SHA-256 of that executable. The workflow compares the unpacked executable with the update asset.
 
+Ox builds the private `oxa-host` binary from a pinned Oxa revision in its own
+package pipeline. The standalone `oxa` release includes the terminal UI, direct
+provider connections and account configuration. The Ox worker shares Oxa's
+agent loop and native provider codecs, while the supervising Ox process owns
+settings, credentials and HTTPS. Both builds can reuse prompt caches on native
+Anthropic Messages and OpenAI Responses routes.
+
 ## Publishing
 
 Set the workspace version in `Cargo.toml`, update `Cargo.lock`, and merge the release commit to `main`. When ready to publish, tag that commit `vMAJOR.MINOR.PATCH` and push the tag. The workflow requires the tag to match the workspace version and be on `main`. It publishes the GitHub Release after the workspace checks and all native package jobs succeed.

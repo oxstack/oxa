@@ -509,27 +509,127 @@ fn closed_tools(wire: &[WireMsg]) -> Result<(), oxa_proto::OxaError> {
     }
 }
 
-/// Only compactions need ancestry projection; ordinary appends do no extra work.
-pub(crate) fn validate_append(entries: &[Entry], entry: &Entry) -> Result<(), oxa_proto::OxaError> {
-    if !matches!(entry.body, EntryBody::Compaction { .. }) {
-        return Ok(());
+/// A load reuses the ancestry index and the last validated compaction. Old journals with
+/// duplicate ids or forward parents still get exact ancestry and cycle validation, but their
+/// ancestry can change when more entries arrive, so those journals do not reuse a projection.
+#[derive(Default)]
+pub(crate) struct CompactionValidation {
+    indices: Option<std::collections::HashMap<String, usize>>,
+    checkpoint: Option<(usize, Transcript)>,
+    unstable_ancestry: bool,
+}
+
+impl CompactionValidation {
+    /// Keep the validated tip of an append path without retaining archived entry bodies.
+    pub(crate) fn into_append_projection(self, entries: &[Entry]) -> Option<CompactionProjection> {
+        let last = entries.last()?;
+        let (index, head) = self.checkpoint?;
+        (index + 1 == entries.len() && !self.unstable_ancestry).then(|| CompactionProjection {
+            ids: self
+                .indices
+                .expect("a compaction checkpoint has an ancestry index"),
+            tip: last.id.clone(),
+            head,
+        })
     }
-    let indices: std::collections::HashMap<_, _> = entries.iter().map(|e| (e.id.as_str(), e)).collect();
-    let mut branch = Vec::new();
-    let mut parent = entry.parent.as_deref();
-    while let Some(e) = parent.and_then(|id| indices.get(id)).copied() {
-        if branch.len() >= entries.len() {
-            return Err(oxa_proto::OxaError::new(
-                oxa_proto::codes::INVALID,
-                "Cyclic compaction ancestry.",
-            ));
+
+    pub(crate) fn next(&mut self, entries: &[Entry], entry: &Entry) -> Result<(), oxa_proto::OxaError> {
+        if matches!(entry.body, EntryBody::Compaction { .. }) {
+            if self.indices.is_none() {
+                self.indices = Some(std::collections::HashMap::with_capacity(entries.len()));
+                for (index, old) in entries.iter().enumerate() {
+                    self.record(index, old);
+                }
+            }
+            let indices = self.indices.as_ref().expect("initialized on first compaction");
+            let mut branch = Vec::new();
+            let mut parent = entry.parent.as_deref();
+            let mut transcript = loop {
+                let Some(&index) = parent.and_then(|id| indices.get(id)) else {
+                    break Transcript::default();
+                };
+                if let Some((tip, checkpoint)) = &self.checkpoint {
+                    if index == *tip {
+                        break checkpoint.clone();
+                    }
+                }
+                if branch.len() >= entries.len() {
+                    return Err(oxa_proto::OxaError::new(
+                        oxa_proto::codes::INVALID,
+                        "Cyclic compaction ancestry.",
+                    ));
+                }
+                let parent_entry = &entries[index];
+                branch.push(parent_entry);
+                parent = parent_entry.parent.as_deref();
+            };
+            for e in branch.into_iter().rev() {
+                transcript.apply(e);
+            }
+            transcript.validate_compaction(&entry.body)?;
+            if !self.unstable_ancestry {
+                transcript.apply(entry);
+                // The audit log remains in the session and is irrelevant to validating a cut.
+                transcript.rebases.clear();
+                self.checkpoint = Some((entries.len(), transcript));
+            }
         }
-        branch.push(e);
-        parent = e.parent.as_deref();
+        self.record(entries.len(), entry);
+        Ok(())
     }
-    let mut transcript = Transcript::default();
-    for e in branch.into_iter().rev() {
-        transcript.apply(e);
+
+    fn record(&mut self, index: usize, entry: &Entry) {
+        let Some(indices) = &mut self.indices else { return };
+        let forward = entry.parent.as_ref().is_some_and(|id| !indices.contains_key(id));
+        if indices.insert(entry.id.clone(), index).is_some() || forward {
+            self.unstable_ancestry = true;
+            self.checkpoint = None;
+        }
     }
-    transcript.validate_compaction(&entry.body)
+}
+
+#[derive(Debug)]
+pub(crate) struct CompactionProjection {
+    ids: std::collections::HashMap<String, usize>,
+    tip: String,
+    head: Transcript,
+}
+
+impl CompactionProjection {
+    /// Accept only a linear continuation with unique ids. Branches and legacy ancestry use
+    /// the full journal validator.
+    pub(crate) fn advance(
+        &mut self,
+        tail: &[Entry],
+        appended: &[Entry],
+    ) -> Result<bool, oxa_proto::OxaError> {
+        let mut tip = self.tip.as_str();
+        let mut ids = std::collections::HashSet::new();
+        for entry in tail.iter().chain(appended) {
+            if entry.parent.as_deref() != Some(tip)
+                || self.ids.contains_key(&entry.id)
+                || !ids.insert(entry.id.as_str())
+            {
+                return Ok(false);
+            }
+            tip = &entry.id;
+        }
+        for entry in tail.iter().chain(appended) {
+            if matches!(entry.body, EntryBody::Compaction { .. }) {
+                self.head.validate_compaction(&entry.body)?;
+            }
+            self.head.apply(entry);
+            self.ids.insert(entry.id.clone(), self.ids.len());
+        }
+        if let Some(last) = appended.last().or_else(|| tail.last()) {
+            self.tip.clone_from(&last.id);
+        }
+        self.head.rebases.clear();
+        Ok(true)
+    }
+}
+
+/// Validate a single new compaction in stores that already have its entries in memory.
+pub(crate) fn validate_append(entries: &[Entry], entry: &Entry) -> Result<(), oxa_proto::OxaError> {
+    CompactionValidation::default().next(entries, entry)
 }

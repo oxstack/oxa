@@ -538,8 +538,12 @@ fn tools_008() {
         &[],
     );
     assert_eq!(
-        f, "Successfully replaced 1 block(s) in fz.txt.",
-        "pi: fuzzy match fallback"
+        f,
+        concat!(
+            "Successfully replaced 1 block(s) in fz.txt.\n",
+            "Saved diff after fallback matching\n",
+            "-1 say \u{201c}hi\u{201d}   \n-2 end\n+1 ok"
+        )
     );
     assert_eq!(
         std::fs::read_to_string(env.work().join("fz.txt")).unwrap(),
@@ -845,7 +849,11 @@ fn tools_018() {
 fn tools_019() {
     let env = TestEnv::new();
     let mut lead: Vec<String> = ALL_SEVEN.iter().map(|s| s.to_string()).collect();
-    lead.push("ask".to_string());
+    lead.extend([
+        "apply_patch".to_string(),
+        "ask".to_string(),
+        "read_many".to_string(),
+    ]);
     // K5a: the worker tool is on by default (`oxa.workers.enabled` true) in a parent session.
     lead.push("worker".to_string());
     lead.sort();
@@ -891,7 +899,7 @@ fn tools_019() {
     );
     assert_eq!(
         offered(&env, &["-t", "re*"]),
-        vec!["read".to_string()],
+        vec!["read".to_string(), "read_many".to_string()],
         "glob allowlist"
     );
     let mut no_bash = all.clone();
@@ -1097,4 +1105,81 @@ fn tools_024() {
         "Web search results for: alpha\n\n[1] Alpha\nhttps://example.com/a\none"
     );
     assert!(!String::from_utf8_lossy(&out.stderr).contains(KEY));
+}
+
+#[test]
+fn batched_read_keeps_each_file_visible_under_the_output_cap() {
+    let env = TestEnv::new();
+    env.write(
+        "home/.oxa/agent/settings.json",
+        r#"{"oxa":{"toolOutputCap":4096}}"#,
+    );
+    for path in ["alpha", "beta", "gamma"] {
+        env.write(
+            &format!("work/{path}.txt"),
+            &format!("line in {path} with ordinary file content\n").repeat(400),
+        );
+    }
+    let result = run_one(
+        &env,
+        "read_many",
+        r#"{"paths":["alpha.txt","beta.txt","gamma.txt"]}"#,
+        &["--tools", "read,read_many"],
+    );
+    for path in ["alpha", "beta", "gamma"] {
+        assert!(result.contains(&format!("== {path}.txt ==")), "{result}");
+        assert!(result.contains(&format!("line in {path}")), "{result}");
+    }
+}
+
+#[test]
+fn native_multi_file_patch_preflights_and_verifies_on_standalone_cli() {
+    let env = TestEnv::new();
+    let work = env.work();
+    env.write("work/main.txt", "before\n");
+    env.write("work/stale.txt", "remove me\n");
+    let call = |patch: &str, check: &str, tools: &str| {
+        let args = serde_json::json!({"patch":patch,"check":check}).to_string();
+        run_one(&env, "apply_patch", &args, &["--standard", "--tools", tools])
+    };
+    let invalid = call(
+        concat!(
+            "*** Begin Patch\n*** Update File: main.txt\n@@\n-before\n+after\n",
+            "*** Update File: stale.txt\n@@\n-missing\n+unexpected\n*** End Patch"
+        ),
+        "touch unexpected",
+        "apply_patch,bash",
+    );
+    assert!(invalid.contains("No files changed."), "{invalid}");
+    assert_eq!(
+        std::fs::read_to_string(work.join("main.txt")).unwrap(),
+        "before\n"
+    );
+    assert!(!work.join("unexpected").exists());
+
+    let valid = concat!(
+        "*** Begin Patch\n*** Update File: main.txt\n@@\n-before\n+after\n",
+        "*** Add File: nested/new.txt\n+new file\n*** Delete File: stale.txt\n*** End Patch"
+    );
+    let no_shell = call(valid, "touch unexpected", "apply_patch");
+    assert!(no_shell.contains("shell tool must be available"), "{no_shell}");
+    assert!(!work.join("unexpected").exists());
+
+    let result = call(
+        valid,
+        "test \"$(cat main.txt)\" = after && test -f nested/new.txt && test ! -e stale.txt",
+        "apply_patch,bash",
+    );
+    assert!(result.contains("Verification passed."), "{result}");
+    assert!(result.contains("Check command: test"), "{result}");
+    assert!(result.contains("Exit status: 0"), "{result}");
+    assert!(
+        result.contains("Check completed after recorded edit 1"),
+        "{result}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(work.join("nested/new.txt")).unwrap(),
+        "new file\n"
+    );
+    assert!(!work.join("stale.txt").exists());
 }

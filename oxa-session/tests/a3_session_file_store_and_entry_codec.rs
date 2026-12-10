@@ -174,6 +174,7 @@ fn every_body() -> Vec<EntryBody> {
                 completion: 17,
                 cached: 4000,
                 cached_missing: false,
+                cache_write: None,
                 unreported: false,
             },
         },
@@ -739,6 +740,7 @@ fn usage_without_cached_tokens_round_trips_as_missing() {
                 completion: 12,
                 cached: 0,
                 cached_missing: true,
+                cache_write: None,
                 unreported: false,
             },
         },
@@ -746,6 +748,7 @@ fn usage_without_cached_tokens_round_trips_as_missing() {
     let line = line_of(&e);
     let v: serde_json::Value = serde_json::from_slice(&line).unwrap();
     assert!(v["usage"].get("cacheRead").is_none(), "{v}");
+    assert!(v["usage"].get("cacheWriteReported").is_none(), "{v}");
     assert_eq!(decode_entry(&line).unwrap().body, e.body);
 
     // A reported zero stays a reported zero.
@@ -757,6 +760,7 @@ fn usage_without_cached_tokens_round_trips_as_missing() {
                 completion: 12,
                 cached: 0,
                 cached_missing: false,
+                cache_write: Some(0),
                 unreported: false,
             },
         },
@@ -764,4 +768,6 @@ fn usage_without_cached_tokens_round_trips_as_missing() {
     };
     let line = line_of(&miss);
     assert_eq!(decode_entry(&line).unwrap().body, miss.body);
+    let v: serde_json::Value = serde_json::from_slice(&line).unwrap();
+    assert_eq!(v["usage"]["cacheWriteReported"], true);
 }

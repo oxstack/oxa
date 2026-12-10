@@ -83,7 +83,7 @@ pub(crate) fn create_parent(expected: &Path) -> io::Result<File> {
     })
 }
 
-fn open_dir_chain(expected: &Path, create: bool) -> io::Result<File> {
+pub(crate) fn open_dir_chain(expected: &Path, create: bool) -> io::Result<File> {
     use std::path::Component;
     if !expected.is_absolute() {
         return Err(io::Error::new(
@@ -174,10 +174,27 @@ pub(crate) fn rename_in(dir: &File, from: &str, to: &OsStr) -> io::Result<()> {
 
 /// Remove `name` from the directory `dir` (best effort, for a failed write's temp file).
 pub(crate) fn remove_in(dir: &File, name: &str) {
-    if let Ok(c) = c_name(name) {
-        // SAFETY: `dir` is an open directory and `c` a valid C string.
-        unsafe { libc::unlinkat(dir.as_raw_fd(), c.as_ptr(), 0) };
+    let _ = unlink_in(dir, OsStr::new(name));
+}
+
+pub(crate) fn unlink_in(dir: &File, name: &OsStr) -> io::Result<()> {
+    let name = c_name(name)?;
+    // SAFETY: dir is open and name is a valid C string.
+    if unsafe { libc::unlinkat(dir.as_raw_fd(), name.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
     }
+    Ok(())
+}
+
+/// Publish a staged file in the same directory without replacing an existing entry.
+pub(crate) fn publish_new_in(dir: &File, from: &str, to: &OsStr) -> io::Result<()> {
+    let (from, to) = (c_name(from)?, c_name(to)?);
+    let fd = dir.as_raw_fd();
+    // SAFETY: dir is open and both names are valid C strings.
+    if unsafe { libc::linkat(fd, from.as_ptr(), fd, to.as_ptr(), 0) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 #[cfg(test)]

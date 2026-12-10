@@ -318,11 +318,19 @@ pub struct Usage {
     /// B6: the server did not report `cached_tokens` (`cached` is then 0 and means nothing):
     /// no cache miss is derived from this reply. `false` for every oxe engine.
     pub cached_missing: bool,
+    /// Provider-reported cache writes; `None` means the provider did not report them.
+    pub cache_write: Option<u32>,
     /// The provider finished the reply without reporting token usage.
     pub unreported: bool,
 }
 
 impl Usage {
+    pub fn uncached_prompt(self) -> u32 {
+        self.prompt
+            .saturating_sub(self.cached)
+            .saturating_sub(self.cache_write.unwrap_or(0))
+    }
+
     pub fn unreported() -> Self {
         Self {
             cached_missing: true,

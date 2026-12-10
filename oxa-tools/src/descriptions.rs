@@ -62,6 +62,33 @@ pub const READ: ToolText = ToolText {
     guidelines: &["Use read to examine files instead of cat or sed."],
 };
 
+pub const READ_MANY: ToolText = ToolText {
+    name: "read_many",
+    description: "Read several known text files in one call. Prefer this for related source, documentation and tests. Results are labeled by path. Use read for images or line ranges.",
+    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16}},"required":["paths"],"additionalProperties":false}"#,
+    class: ToolClass::Read,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
+pub const EDIT_MANY: ToolText = ToolText {
+    name: "edit_many",
+    description: "Apply exact replacements to several existing files in one call. Provide each file once. All replacements are checked before any write. An I/O error reports which files were saved. Use write for new files.",
+    schema_json: r#"{"type":"object","properties":{"files":{"type":"array","minItems":1,"maxItems":16,"items":{"type":"object","properties":{"path":{"type":"string"},"edits":{"type":"array","minItems":1,"items":{"type":"object","properties":{"oldText":{"type":"string"},"newText":{"type":"string"}},"required":["oldText","newText"],"additionalProperties":false}}},"required":["path","edits"],"additionalProperties":false}}},"required":["files"],"additionalProperties":false}"#,
+    class: ToolClass::Write,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
+pub const PATCH: ToolText = ToolText {
+    name: "apply_patch",
+    description: "Apply a text patch across files. Begin with *** Begin Patch and end with *** End Patch. Use *** Add File: path (each line starts with +), *** Delete File: path, or *** Update File: path. Each update hunk starts with @@ or @@ followed by a unique anchor line. Start context lines with a space, removals with -, additions with +. Use *** End of File after a hunk to locate it at the end. Context must match exactly. The whole patch is validated before any file changes.",
+    schema_json: r#"{"type":"object","properties":{"patch":{"type":"string"}},"required":["patch"],"additionalProperties":false}"#,
+    class: ToolClass::Write,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
 /// #670: process lifetime is distinct from the persistence of the session's scratch files.
 pub const BASH_PROCESS_LIFETIME: &str = "Sandboxed Bash commands have separate PID namespaces: detached children (including tmux new-session -d and nohup) are stopped when the owning command exits. For a tmux live check, run the entire drive in one call, or use background: true and keep the command alive after starting the server (for example: while tmux -S /tmp/live.sock has-session -t live 2>/dev/null; do sleep 1; done). Later calls can drive that server through the same explicit socket path. background: true alone does not keep a daemon alive after its launching command exits. Stop the job when finished.";
 
@@ -225,6 +252,22 @@ pub mod errors {
         "Edit tool input is invalid. edits must contain at least one replacement.";
     pub fn edit_ok(count: usize, path: &str) -> String {
         format!("Successfully replaced {count} block(s) in {path}.")
+    }
+    pub fn append_adjusted_edit(text: &mut String, diff: &str, first: usize) {
+        const MAX_DIFF_BYTES: usize = 2048;
+        text.push_str("\nSaved diff after fallback matching\n");
+        if diff.len() <= MAX_DIFF_BYTES {
+            text.push_str(diff);
+        } else {
+            let mut end = MAX_DIFF_BYTES;
+            while !diff.is_char_boundary(end) {
+                end -= 1;
+            }
+            let end = diff[..end].rfind('\n').unwrap_or(end);
+            text.push_str(&diff[..end]);
+            use std::fmt::Write;
+            let _ = write!(text, "\n[Diff shortened. Changes start at line {first}.]");
+        }
     }
     /// Wrapper for an I/O failure; `cause` has no trailing period.
     pub fn edit_could_not(path: &str, cause: &str) -> String {

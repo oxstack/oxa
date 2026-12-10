@@ -742,6 +742,10 @@ impl Built {
             jobs.clone(),
             bash_sandbox,
         );
+        if !self.supervised_child {
+            let (selected, _) = oxa_core::resolve_toolset(&tools, &self.selection);
+            oxa_tools::add_workflow_tools(&mut tools, selected.get("bash").is_some());
+        }
         // Owner questions belong to lead sessions (including unattended leads). Keep worker
         // declarations and their small frozen prefixes unchanged.
         if !self.supervised_child {

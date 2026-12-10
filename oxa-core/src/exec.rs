@@ -159,6 +159,9 @@ pub fn request(
     }
     let mut prefilled = 0;
     let mut generated = false;
+    let started = progress.as_ref().map(|_| Instant::now());
+    let mut first_output = None;
+    let mut first_text = None;
     let mut on = |ev: StreamEvent| {
         generated |= match &ev {
             StreamEvent::Text(s) | StreamEvent::Reasoning(s) => !s.is_empty(),
@@ -168,6 +171,12 @@ pub fn request(
             _ => false,
         };
         if let Some(progress) = &progress {
+            if generated && first_output.is_none() {
+                first_output = started.map(|start| start.elapsed());
+            }
+            if first_text.is_none() && matches!(&ev, StreamEvent::Text(text) if !text.is_empty()) {
+                first_text = started.map(|start| start.elapsed());
+            }
             let advanced = match &ev {
                 StreamEvent::Text(s) | StreamEvent::Reasoning(s) => !s.is_empty(),
                 StreamEvent::ToolArgs { name, delta, .. } => name.is_some() || !delta.is_empty(),
@@ -192,6 +201,8 @@ pub fn request(
             crate::Progress::RequestEnd {
                 usage: turn.as_ref().ok().and_then(|turn| turn.usage.reported()),
                 remote: st.info.caps.remote,
+                first_output,
+                first_text,
             },
         );
     }
@@ -481,8 +492,8 @@ pub(crate) fn run_calls(
         prepared.push(p);
     }
 
-    // Phase 2: run. Consecutive parallel-safe reads share a thread scope; everything else runs
-    // alone, so writes and exec calls are serial.
+    // Phase 2: bound scoped threads for parallel-safe reads.
+    const MAX_PARALLEL_READS: usize = 8;
     let n = prepared.len();
     let mut outputs: Vec<Option<(ToolOutput, Duration)>> = (0..n).map(|_| None).collect();
     // F1: results shaped ahead for the tool-result prefill (reused in phase 3 when unchanged).
@@ -500,7 +511,7 @@ pub(crate) fn run_calls(
             ));
         }
         let mut j = i;
-        while j < n && prepared[j].parallel_read() {
+        while j < n && j - i < MAX_PARALLEL_READS && prepared[j].parallel_read() {
             j += 1;
         }
         if j - i > 1 {
@@ -1053,6 +1064,8 @@ fn start_tool_prefill(
                         crate::Progress::RequestEnd {
                             usage: res.as_ref().ok().and_then(|turn| turn.usage.reported()),
                             remote: false,
+                            first_output: None,
+                            first_text: None,
                         },
                     );
                 }

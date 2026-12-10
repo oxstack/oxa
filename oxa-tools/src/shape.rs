@@ -1,10 +1,11 @@
 //! A5: `shape`, the deterministic output cap (W4).
 use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
 use std::fmt::Write as _;
 use std::fs::{self, DirBuilder, OpenOptions};
 use std::io::{ErrorKind, Write as _};
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Smallest cap the shaper honours; smaller values are raised to this.
 const MIN_CAP: usize = 256;
@@ -35,9 +36,7 @@ pub fn shape(raw: &[u8], cap: usize, keep_tail: bool, spill_dir: &Path) -> Strin
         return text;
     }
 
-    let spill_path = spill_dir.join(spill_file_name(raw));
-    let saved = spill(raw, spill_dir, &spill_path);
-    let mut mark = if saved {
+    let mut mark = if let Some(spill_path) = save_spill(raw, spill_dir) {
         format!(
             "[output truncated: {} bytes, full output in {}]",
             raw.len(),
@@ -164,29 +163,30 @@ fn spill_file_name(raw: &[u8]) -> String {
     name
 }
 
-/// Write the raw bytes to `path` (0600, inside a 0700 directory). Returns whether the full
-/// output is on disk. An existing regular file with the content-addressed name is kept.
-fn spill(raw: &[u8], dir: &Path, path: &Path) -> bool {
-    if DirBuilder::new().recursive(true).mode(0o700).create(dir).is_err() {
-        return false;
+/// Save the exact bytes under their content hash in the session's private spill directory.
+/// Publish only a complete file, so a concurrent writer can safely reuse the same name.
+pub fn save_spill(raw: &[u8], dir: &Path) -> Option<PathBuf> {
+    let name = spill_file_name(raw);
+    let path = dir.join(&name);
+    let exists = || fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.len() == raw.len() as u64);
+    DirBuilder::new().recursive(true).mode(0o700).create(dir).ok()?;
+    let dir = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
+        .open(dir)
+        .ok()?;
+    if exists() {
+        return Some(path);
     }
-    match OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(path)
-    {
-        Ok(mut file) => match file.write_all(raw) {
-            Ok(()) => true,
-            Err(_) => {
-                let _ = fs::remove_file(path);
-                false
-            }
-        },
-        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-            fs::symlink_metadata(path).map(|m| m.is_file()).unwrap_or(false)
-        }
-        Err(_) => false,
+    let (temp, mut file) = crate::write::create_temp(&dir, 0o600).ok()?;
+    let result = file
+        .write_all(raw)
+        .and_then(|()| crate::checked::publish_new_in(&dir, &temp, OsStr::new(&name)));
+    crate::checked::remove_in(&dir, &temp);
+    match result {
+        Ok(()) => Some(path),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists && exists() => Some(path),
+        Err(_) => None,
     }
 }
 

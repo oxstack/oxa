@@ -263,7 +263,17 @@ fn names(list: &[&str]) -> Vec<String> {
 
 fn all_tools() -> Vec<String> {
     names(&[
-        "ask", "bash", "edit", "find", "grep", "ls", "read", "wait", "write",
+        "apply_patch",
+        "ask",
+        "bash",
+        "edit",
+        "find",
+        "grep",
+        "ls",
+        "read",
+        "read_many",
+        "wait",
+        "write",
     ])
 }
 
@@ -1051,12 +1061,22 @@ fn cli_027() {
         &["-p", "--no-session", "-t", "-ls", "x"],
     ));
     let reqs = server.requests();
-    assert_eq!(tool_names(&reqs[0]), names(&["read", "ls"]));
+    assert_eq!(tool_names(&reqs[0]), names(&["read", "read_many", "ls"]));
     let minus = tool_names(&reqs[1]);
     assert!(!minus.contains(&"ls".to_string()) && minus.contains(&"read".to_string()));
     // Lead defaults include ask plus subagent when an agent is configured.
     let default_minus_ls = names(&[
-        "ask", "bash", "edit", "find", "grep", "read", "subagent", "wait", "write",
+        "apply_patch",
+        "ask",
+        "bash",
+        "edit",
+        "find",
+        "grep",
+        "read",
+        "read_many",
+        "subagent",
+        "wait",
+        "write",
     ]);
     assert_eq!(minus, default_minus_ls, "the default selection minus ls");
     // A smaller model uses the same tool selection.
@@ -1183,7 +1203,7 @@ fn cli_031() {
 }
 
 // pi: cli.md default enabled tools are read, bash, edit, write (`defaultTools` changes them)
-// invariant: all eight lead built-ins on by default, plus `subagent` with an available agent
+// invariant: all lead built-ins on by default, plus `subagent` with an available agent
 // on every model; an explicit defaultTools replaces them
 #[test]
 fn cli_032() {
@@ -1194,7 +1214,7 @@ fn cli_032() {
         "---\nname: worker\ndescription: Test worker\n---\nDo the assigned task.\n",
     );
     ok(&run(&env, &server.url(), &["-p", "--no-session", "x"]));
-    // An available agent adds delegation to the eight default lead tools.
+    // An available agent adds delegation to the default lead tools.
     let mut defaults = all_tools();
     defaults.push("subagent".to_string());
     defaults.sort();

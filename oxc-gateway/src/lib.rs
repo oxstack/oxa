@@ -32,6 +32,21 @@ pub mod pricing;
 #[cfg(all(feature = "anthropic-client", feature = "ledger"))]
 pub mod rate_limits;
 
+#[cfg(any(
+    feature = "upstream-openai",
+    all(feature = "anthropic-client", feature = "ledger")
+))]
+fn openai_quota_code(code: &str) -> bool {
+    matches!(
+        code,
+        "credit_balance_exhausted"
+            | "organization_spend_limit_exceeded"
+            | "project_spend_limit_exceeded"
+            | "organization_usage_limit_exceeded"
+            | "insufficient_quota"
+    )
+}
+
 #[cfg(feature = "accounting")]
 pub mod accounting;
 #[cfg(feature = "accounting")]

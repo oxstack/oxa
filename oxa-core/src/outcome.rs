@@ -19,6 +19,7 @@ impl RunOutcome {
             codes::ABORTED => Self::Interrupted,
             codes::BUDGET_EXHAUSTED
             | codes::OFFLINE
+            | "cloud_out_of_credit"
             | "cloud_credentials_unavailable"
             | "cloud_ledger_unavailable"
             | "cloud_sdk_unavailable"
@@ -50,7 +51,7 @@ impl RunOutcome {
             Self::Interrupted => 130,
             Self::Stalled => 9,
             Self::Blocked(class) => match *class {
-                codes::BUDGET_EXHAUSTED => oxa_proto::EXIT_BUDGET,
+                codes::BUDGET_EXHAUSTED | "cloud_out_of_credit" => oxa_proto::EXIT_BUDGET,
                 "cloud_credentials_unavailable" => 5,
                 "cloud_ledger_unavailable" => 6,
                 codes::OFFLINE => 7,

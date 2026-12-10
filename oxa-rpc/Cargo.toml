@@ -8,12 +8,16 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["html-export"]
+html-export = ["dep:oxa-export"]
+
 [dependencies]
 oxa-proto.workspace = true
 oxa-core.workspace = true
 oxa-session.workspace = true
 oxa-config.workspace = true
-oxa-export.workspace = true
+oxa-export = { workspace = true, optional = true }
 serde_json.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]

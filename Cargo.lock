@@ -1268,11 +1268,13 @@ dependencies = [
 name = "oxa-engine"
 version = "0.2.1"
 dependencies = [
+ "hmac",
  "oxa-fake",
  "oxa-http",
  "oxa-proto",
  "oxc-gateway",
  "serde_json",
+ "sha2",
  "tokio",
 ]
 
@@ -1305,6 +1307,24 @@ dependencies = [
  "oxa-proto",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "oxa-host"
+version = "0.2.1"
+dependencies = [
+ "oxa-config",
+ "oxa-core",
+ "oxa-engine",
+ "oxa-perm",
+ "oxa-proto",
+ "oxa-resources",
+ "oxa-rpc",
+ "oxa-sandbox",
+ "oxa-session",
+ "oxa-tools",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

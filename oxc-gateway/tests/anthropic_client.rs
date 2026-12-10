@@ -74,7 +74,7 @@ async fn native_client_uses_the_shared_mock_and_redacts_decoded_output() {
             usage.cache_creation_input_tokens,
             usage.output_tokens
         ),
-        (11, 7, 3, 5)
+        (11, 7, Some(3), 5)
     );
     assert_eq!(chunks.last().unwrap()["usage"]["prompt_tokens"], 21);
     let requests = mock.wait_for_requests(1);
@@ -275,7 +275,7 @@ async fn usage_opt_out_preserves_trusted_private_metering() {
             usage.cache_creation_input_tokens,
             usage.output_tokens
         ),
-        (11, 7, 3, 5)
+        (11, 7, Some(3), 5)
     );
 }
 

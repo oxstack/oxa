@@ -755,11 +755,12 @@ fn run_inner(
                 goal.note_tools();
             }
             // A reply cut by the output limit may carry truncated arguments: fail, never run.
-            let results = if turn.finish == Finish::Length {
+            let mut results = if turn.finish == Finish::Length {
                 fail_truncated_calls(st, &calls, sink, ui)
             } else {
                 run_calls(st, &calls, sink, ui)
             };
+            done.note_results(&calls, &mut results);
             let mut tool_msgs = Vec::with_capacity(results.len());
             let mut tool_entries = Vec::with_capacity(results.len());
             for r in &results {
@@ -792,9 +793,7 @@ fn run_inner(
                 tool_msgs.push(msg);
             }
             idle_streak = 0;
-            done.note_edits(&results);
             st.stats.ci_polls += results.iter().filter(|r| r.ui["ciPoll"] == true).count() as u32;
-            done.note_proof(&calls, &results);
             done.note_bash(st, &results);
             crate::exec::note_stored_images(st, &results, sink)?;
             // Adaptive thinking (`think.rs`): the batch decides the next follow-up.
@@ -1390,18 +1389,23 @@ fn turn_end(
 /// A request whose reply is not kept (the overrun turn, a failed retry and a context-full cut): its tokens still
 /// count in the stats. No `Usage` entry, so the cache expectation is not moved by it.
 pub(crate) fn account_discarded(st: &mut SessionState, turn: &oxa_proto::AssistantTurn) {
-    st.stats.requests += 1;
-    st.stats.prompt_tokens += turn.usage.prompt as u64;
-    st.stats.completion_tokens += turn.usage.completion as u64;
-    st.stats.cached_tokens += turn.usage.cached as u64;
+    account_usage(st, turn.usage);
 }
 
-fn account_reply(st: &mut SessionState, timings: Option<oxa_proto::Timings>, usage: Usage) {
+fn account_usage(st: &mut SessionState, usage: Usage) {
     st.stats.requests += 1;
-    st.stats.assistant_messages += 1;
     st.stats.prompt_tokens += usage.prompt as u64;
     st.stats.completion_tokens += usage.completion as u64;
     st.stats.cached_tokens += usage.cached as u64;
+    if let Some(writes) = usage.cache_write {
+        st.stats.cache_write_tokens += u64::from(writes);
+        st.stats.cache_write_reports += 1;
+    }
+}
+
+fn account_reply(st: &mut SessionState, timings: Option<oxa_proto::Timings>, usage: Usage) {
+    account_usage(st, usage);
+    st.stats.assistant_messages += 1;
     st.stats.context_tokens = st.transcript.context();
     if let Some(t) = timings {
         if t.predicted_ms > 0.0 {

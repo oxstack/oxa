@@ -52,6 +52,83 @@ impl Tool for ReadTool {
     }
 }
 
+pub(crate) struct ReadManyTool(ToolSpec);
+
+impl ReadManyTool {
+    pub(crate) fn new() -> Self {
+        Self(crate::spec_of(&descriptions::READ_MANY))
+    }
+}
+
+impl Tool for ReadManyTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+
+    fn default_selected(&self) -> bool {
+        true
+    }
+
+    fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
+        crate::file_batch(args, "paths")?
+            .iter()
+            .map(|path| {
+                let path = batch_path(path)?;
+                Ok(Access::Read(crate::resolve_tool_path(cx, path)))
+            })
+            .collect()
+    }
+
+    fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
+        let paths = match crate::file_batch(args, "paths") {
+            Ok(paths) => paths,
+            Err(error) => return ToolOutput::error(error),
+        };
+        let mut result = ToolOutput::ok(String::new());
+        let mut failed = 0;
+        let file_budget = output_cap(&cx.tune).saturating_div(paths.len()).max(1);
+        let file_context = ToolCtx {
+            tune: ToolTune {
+                image_input: false,
+                output_cap_bytes: file_budget as u32,
+                // A standalone read's first-page shortcut can exceed this batch's per-file cap.
+                read_page_lines: 0,
+                ..cx.tune
+            },
+            hidden: cx.hidden.clone(),
+            ..*cx
+        };
+        for path in paths {
+            if cx.cancel.is_cancelled() {
+                return ToolOutput::error(errors::ABORTED);
+            }
+            let path = match batch_path(path) {
+                Ok(path) => path,
+                Err(error) => return ToolOutput::error(error),
+            };
+            use std::fmt::Write;
+            let _ = writeln!(result.text, "== {path} ==");
+            match read_file(&serde_json::json!({"path": path}), &file_context) {
+                Ok(file) => {
+                    let _ = writeln!(result.text, "{}", file.text);
+                }
+                Err(error) => {
+                    let _ = writeln!(result.text, "{error}");
+                    failed += 1;
+                }
+            }
+        }
+        result.is_error = failed == paths.len();
+        result
+    }
+}
+
+fn batch_path(path: &Value) -> Result<&str, String> {
+    path.as_str()
+        .filter(|path| !path.is_empty())
+        .ok_or_else(|| "paths must contain nonempty file names".to_string())
+}
+
 /// The `path` argument, exactly as the model wrote it. Shared with `write`.
 pub(crate) fn arg_path(args: &Value) -> Result<&str, String> {
     args.get("path")

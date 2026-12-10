@@ -4,6 +4,7 @@ use oxa_proto::{TurnKind, Usage};
 use oxa_session::SessionRef;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy)]
 pub enum Progress<'a> {
@@ -25,6 +26,10 @@ pub enum Progress<'a> {
     RequestEnd {
         usage: Option<Usage>,
         remote: bool,
+        /// First text, reasoning or tool output from this request.
+        first_output: Option<Duration>,
+        /// First visible answer text, when the request produced any.
+        first_text: Option<Duration>,
     },
     Advanced,
     ToolStart(&'a str),

@@ -45,7 +45,8 @@ pub use print::{
 #[cfg(target_os = "linux")]
 pub use server::serve_outcome_with_steering_authority;
 pub use server::{
-    parse_command, response_err, response_ok, serve, serve_outcome, serve_outcome_gated, RpcCommand,
+    parse_command, response_err, response_ok, serve, serve_hosted, serve_outcome, serve_outcome_gated,
+    RpcCommand,
 };
 
 use oxa_core::{Handle, Session};

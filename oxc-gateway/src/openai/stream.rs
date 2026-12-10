@@ -1,10 +1,24 @@
 //! Pure Responses event translation; no transport, credentials or continuation store.
 use serde_json::{json, Value};
 
+/// OpenAI can refuse requests inside an HTTP 200 SSE stream. Inspect only
+/// documented error fields and leave all provider-supplied prose private.
+pub fn quota_exhausted(event: &Value) -> bool {
+    let error = match event["type"].as_str() {
+        Some("error") => event.get("error").unwrap_or(event),
+        Some("response.failed") => &event["response"]["error"],
+        _ => return false,
+    };
+    ["code", "type"]
+        .into_iter()
+        .any(|field| error[field].as_str().is_some_and(crate::openai_quota_code))
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Usage {
     pub prompt_tokens: u64,
     pub cached_tokens: u64,
+    pub cache_write_tokens: Option<u64>,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
 }
@@ -15,6 +29,25 @@ pub struct Completed {
     pub usage: Option<Usage>,
     pub finish_reason: &'static str,
     pub failed: bool,
+}
+
+impl Completed {
+    /// An incomplete reply can retain a partial tool item for diagnostics,
+    /// even though the caller never received a corresponding tool call.
+    pub fn has_unemitted_calls(&self) -> bool {
+        self.native_blocks.iter().any(|item| {
+            item["type"] == "function_call"
+                && !self.assistant["tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|call| {
+                        item["call_id"]
+                            .as_str()
+                            .is_some_and(|id| call["id"].as_str() == Some(id))
+                    })
+        })
+    }
 }
 
 impl std::fmt::Debug for Completed {
@@ -62,6 +95,10 @@ impl Usage {
                 .get("input_tokens_details")
                 .and_then(|d| d.get("cached_tokens"))
                 .map_or(Some(0), Value::as_u64)?,
+            cache_write_tokens: match v.pointer("/input_tokens_details/cache_write_tokens") {
+                Some(count) => Some(count.as_u64()?),
+                None => None,
+            },
             output_tokens: v["output_tokens"].as_u64()?,
             reasoning_tokens: v
                 .get("output_tokens_details")
@@ -69,15 +106,23 @@ impl Usage {
                 .map_or(Some(0), Value::as_u64)?,
         };
         usage.prompt_tokens.checked_add(usage.output_tokens)?;
-        (usage.cached_tokens <= usage.prompt_tokens && usage.reasoning_tokens <= usage.output_tokens)
+        (usage
+            .cached_tokens
+            .checked_add(usage.cache_write_tokens.unwrap_or(0))?
+            <= usage.prompt_tokens
+            && usage.reasoning_tokens <= usage.output_tokens)
             .then_some(usage)
     }
 
     pub fn openai(&self) -> Value {
-        json!({"prompt_tokens":self.prompt_tokens, "completion_tokens":self.output_tokens,
+        let mut usage = json!({"prompt_tokens":self.prompt_tokens, "completion_tokens":self.output_tokens,
             "total_tokens":self.prompt_tokens + self.output_tokens,
             "prompt_tokens_details":{"cached_tokens":self.cached_tokens},
-            "completion_tokens_details":{"reasoning_tokens":self.reasoning_tokens}})
+            "completion_tokens_details":{"reasoning_tokens":self.reasoning_tokens}});
+        if let Some(writes) = self.cache_write_tokens {
+            usage["prompt_tokens_details"]["cache_write_tokens"] = json!(writes);
+        }
+        usage
     }
 }
 
@@ -576,6 +621,7 @@ mod tests {
             Some(Usage {
                 prompt_tokens: 10,
                 cached_tokens: 4,
+                cache_write_tokens: None,
                 output_tokens: 6,
                 reasoning_tokens: 2
             })
@@ -626,6 +672,7 @@ mod tests {
             assert_eq!(done.finish_reason, "length");
             assert_eq!(done.usage.as_ref().unwrap().output_tokens, 3);
             assert!(done.assistant.get("tool_calls").is_none());
+            assert!(done.has_unemitted_calls());
             assert!(chunks
                 .iter()
                 .all(|c| c.get("error").is_none() && c["choices"][0]["delta"].get("tool_calls").is_none()));

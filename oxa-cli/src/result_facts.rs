@@ -5,7 +5,7 @@ use oxa_proto::{TurnKind, Usage};
 use serde_json::{json, Value};
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// A model call that has started and not ended yet (`--usage-log` needs its start to time it).
 #[derive(Debug)]
@@ -33,6 +33,7 @@ struct State {
     prompt: Option<u64>,
     completion: Option<u64>,
     cached: Option<u64>,
+    cache_write: Option<u64>,
     unreported: Option<u64>,
     model: Option<String>,
     pending: VecDeque<Call>,
@@ -60,6 +61,7 @@ impl Default for State {
             prompt: Some(0),
             completion: Some(0),
             cached: Some(0),
+            cache_write: Some(0),
             unreported: Some(0),
             model: None,
             pending: VecDeque::new(),
@@ -151,7 +153,12 @@ impl ResultFacts {
             state.balanced = false;
         }
     }
-    pub(crate) fn request_end(&self, usage: Option<Usage>) {
+    fn request_end(
+        &self,
+        usage: Option<Usage>,
+        first_output: Option<Duration>,
+        first_text: Option<Duration>,
+    ) {
         let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.finished {
             return;
@@ -162,7 +169,7 @@ impl ResultFacts {
             state.active -= 1;
         }
         if let (Some(log), Some(call)) = (&self.usage_log, state.pending.pop_front()) {
-            let record = call_record(&call, state.model.as_deref(), usage);
+            let record = call_record(&call, state.model.as_deref(), usage, first_output, first_text);
             if log.write(&record).is_err() {
                 state.log_failed = true;
             }
@@ -176,8 +183,14 @@ impl ResultFacts {
             } else {
                 add(&mut state.cached, usage.cached.into());
             }
+            if let Some(writes) = usage.cache_write {
+                add(&mut state.cache_write, writes.into());
+            } else {
+                state.cache_write = None;
+            }
         } else {
             add(&mut state.unreported, 1);
+            state.cache_write = None;
         }
     }
 
@@ -200,6 +213,7 @@ impl ResultFacts {
         record["tokens"] = state.as_ref().map_or(Value::Null, |state| {
             json!({
                 "prompt":state.prompt, "completion":state.completion, "cached":state.cached,
+                "cache_write":state.cache_write,
                 "complete":state.balanced && state.active == 0 && state.unreported == Some(0)
                     && state.prompt.is_some() && state.completion.is_some() && state.cached.is_some(),
                 "unreported_requests":state.unreported,
@@ -235,7 +249,14 @@ impl ResultFacts {
 
 /// One `--usage-log` line: numbers, ids and timings. No message text, tool output or request body.
 /// `reasoning_tokens` is null: the engine's usage does not carry the reasoning part yet.
-fn call_record(call: &Call, model: Option<&str>, usage: Option<Usage>) -> Value {
+fn call_record(
+    call: &Call,
+    model: Option<&str>,
+    usage: Option<Usage>,
+    first_output: Option<Duration>,
+    first_text: Option<Duration>,
+) -> Value {
+    let milliseconds = |duration: Duration| u64::try_from(duration.as_millis()).unwrap_or(u64::MAX);
     json!({
         "request": call.request,
         "turn": call.turn,
@@ -244,9 +265,12 @@ fn call_record(call: &Call, model: Option<&str>, usage: Option<Usage>) -> Value 
         "usage_reported": usage.is_some(),
         "prompt": usage.as_ref().map(|u| u.prompt),
         "cached": usage.as_ref().filter(|u| !u.cached_missing).map(|u| u.cached),
+        "cache_write": usage.and_then(|u| u.cache_write),
         "output": usage.as_ref().map(|u| u.completion),
         "reasoning_tokens": Value::Null,
-        "duration_ms": u64::try_from(call.started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        "duration_ms": milliseconds(call.started.elapsed()),
+        "first_output_ms": first_output.map(milliseconds),
+        "first_text_ms": first_text.map(milliseconds),
         // Digest and byte count of the frozen prefix (system prompt + tool list) the call sent.
         "prefix_sha256": call.prefix.as_ref().map(|p| p.0.as_str()),
         "prefix_bytes": call.prefix.as_ref().map(|p| p.1),
@@ -268,7 +292,12 @@ impl ProgressObserver for ResultFacts {
                 }
             }
             Progress::RequestStart { kind, .. } => self.request_start(kind),
-            Progress::RequestEnd { usage, .. } => self.request_end(usage),
+            Progress::RequestEnd {
+                usage,
+                first_output,
+                first_text,
+                ..
+            } => self.request_end(usage, first_output, first_text),
             Progress::ToolStart("web_search") => {
                 let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
                 if !state.finished {
@@ -293,6 +322,7 @@ mod tests {
             completion,
             cached,
             cached_missing: false,
+            cache_write: None,
             unreported: false,
         }
     }
@@ -308,7 +338,14 @@ mod tests {
             TurnKind::Chat,
         ] {
             facts.request_start(kind);
-            facts.request_end(Some(usage(100, 4, 60)));
+            facts.request_end(
+                Some(Usage {
+                    cache_write: Some(20),
+                    ..usage(100, 4, 60)
+                }),
+                None,
+                None,
+            );
         }
         let record = ResultFacts::record(RunOutcome::Done, Some(&facts));
         assert_eq!(record["session_id"], "saved-session");
@@ -317,7 +354,7 @@ mod tests {
         assert_eq!(record["web_lookups"], 0);
         assert_eq!(
             record["tokens"],
-            json!({"prompt":400,"completion":16,"cached":240,"complete":true,"unreported_requests":0})
+            json!({"prompt":400,"completion":16,"cached":240,"cache_write":80,"complete":true,"unreported_requests":0})
         );
         assert!(record["files_changed"].is_null());
         assert_eq!(record["files_changed_evidence"], "unavailable");
@@ -364,21 +401,25 @@ mod tests {
         let facts = ResultFacts::default();
         facts.session(None);
         facts.request_start(TurnKind::Chat);
-        facts.request_end(None);
+        facts.request_end(None, None, None);
         facts.request_start(TurnKind::Chat);
-        facts.request_end(Some(Usage {
-            cached_missing: true,
-            ..usage(100, 4, 0)
-        }));
+        facts.request_end(
+            Some(Usage {
+                cached_missing: true,
+                ..usage(100, 4, 0)
+            }),
+            None,
+            None,
+        );
         facts.request_start(TurnKind::Prefill);
-        facts.request_end(Some(usage(100, 0, 60)));
+        facts.request_end(Some(usage(100, 0, 60)), None, None);
         let record = ResultFacts::record(RunOutcome::Done, Some(&facts));
         assert!(record["session_id"].is_null());
         assert_eq!(record["requests"], 3);
         assert_eq!(record["turns"], 2);
         assert_eq!(
             record["tokens"],
-            json!({"prompt":200,"completion":4,"cached":null,"complete":false,"unreported_requests":1})
+            json!({"prompt":200,"completion":4,"cached":null,"cache_write":null,"complete":false,"unreported_requests":1})
         );
     }
 
@@ -387,13 +428,13 @@ mod tests {
         let facts = ResultFacts::default();
         facts.session(Some("first"));
         facts.request_start(TurnKind::Chat);
-        facts.request_end(Some(usage(10, 1, 0)));
+        facts.request_end(Some(usage(10, 1, 0)), None, None);
         facts.session(Some("second"));
         facts.request_start(TurnKind::Prefill);
         let terminal = ResultFacts::record(RunOutcome::Interrupted, Some(&facts));
         assert_eq!(terminal["session_id"], "second");
         assert_eq!(terminal["tokens"]["complete"], false);
-        facts.request_end(Some(usage(10, 0, 10)));
+        facts.request_end(Some(usage(10, 0, 10)), None, None);
         facts.session(Some("third"));
         assert_eq!(
             ResultFacts::record(RunOutcome::Interrupted, Some(&facts)),
@@ -440,10 +481,14 @@ mod tests {
         facts.session(Some("saved"));
         for kind in [TurnKind::Chat, TurnKind::Compaction, TurnKind::Chat] {
             facts.request_start(kind);
-            facts.request_end(Some(usage(100, 4, 60)));
+            facts.request_end(
+                Some(usage(100, 4, 60)),
+                Some(Duration::from_millis(230)),
+                Some(Duration::from_millis(320)),
+            );
         }
         facts.request_start(TurnKind::Chat);
-        facts.request_end(None);
+        facts.request_end(None, None, None);
         let records = lines(&path);
         assert_eq!(records.len(), 4);
         assert_eq!(records[0]["request"], 1);
@@ -455,6 +500,10 @@ mod tests {
         assert!(records[3]["prompt"].is_null());
         assert!(records[3]["cached"].is_null());
         assert!(records[0]["duration_ms"].is_u64());
+        assert_eq!(records[0]["first_output_ms"], 230);
+        assert_eq!(records[0]["first_text_ms"], 320);
+        assert!(records[3]["first_output_ms"].is_null());
+        assert!(records[3]["first_text_ms"].is_null());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -465,11 +514,11 @@ mod tests {
         let facts = logged_facts(&path);
         facts.session(None);
         facts.request_start(TurnKind::Chat);
-        facts.request_end(Some(usage(100, 4, 60)));
+        facts.request_end(Some(usage(100, 4, 60)), None, None);
         facts.request_start(TurnKind::Prefill);
-        facts.request_end(Some(usage(50, 2, 10)));
+        facts.request_end(Some(usage(50, 2, 10)), None, None);
         facts.request_start(TurnKind::Chat);
-        facts.request_end(None);
+        facts.request_end(None, None, None);
         let record = ResultFacts::record(RunOutcome::Done, Some(&facts));
         let records = lines(&path);
         let sum = |key: &str| -> u64 { records.iter().filter_map(|r| r[key].as_u64()).sum() };
@@ -488,7 +537,7 @@ mod tests {
         let facts = logged_facts(&path);
         facts.state.lock().unwrap().model = Some("model-id".to_string());
         facts.request_start(TurnKind::Chat);
-        facts.request_end(Some(usage(7, 3, 1)));
+        facts.request_end(Some(usage(7, 3, 1)), None, None);
         let allowed = [
             "request",
             "turn",
@@ -497,9 +546,12 @@ mod tests {
             "usage_reported",
             "prompt",
             "cached",
+            "cache_write",
             "output",
             "reasoning_tokens",
             "duration_ms",
+            "first_output_ms",
+            "first_text_ms",
             "prefix_sha256",
             "prefix_bytes",
         ];
@@ -526,10 +578,10 @@ mod tests {
         let digest = "ab".repeat(32);
         facts.state.lock().unwrap().prefix = Some((digest.clone(), 1234));
         facts.request_start(TurnKind::Chat);
-        facts.request_end(Some(usage(7, 3, 1)));
+        facts.request_end(Some(usage(7, 3, 1)), None, None);
         // a call with no announced prefix logs nulls, and does not reuse the previous digest
         facts.request_start(TurnKind::Chat);
-        facts.request_end(Some(usage(7, 3, 1)));
+        facts.request_end(Some(usage(7, 3, 1)), None, None);
         let records = lines(&path);
         assert_eq!(records[0]["prefix_sha256"], digest.as_str());
         assert_eq!(records[0]["prefix_bytes"], 1234);

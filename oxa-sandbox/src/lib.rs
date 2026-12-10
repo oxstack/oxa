@@ -22,6 +22,8 @@ mod net;
 mod offline;
 mod run;
 mod scratch;
+#[cfg(target_os = "macos")]
+mod seatbelt;
 mod unsandboxed;
 
 pub use bwrap::{account_home, bwrap_args, bwrap_args_with, without_account_home};
@@ -41,6 +43,8 @@ pub use run::{
     run_unsandboxed_stdin,
 };
 pub use scratch::{scratch_root, user_cache_home, Scratch};
+#[cfg(target_os = "macos")]
+pub use seatbelt::SeatbeltWorkspace;
 pub use unsandboxed::Unsandboxed;
 
 /// The plain statement shown wherever commands run without an OS sandbox (platforms without

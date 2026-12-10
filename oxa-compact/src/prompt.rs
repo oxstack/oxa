@@ -170,8 +170,19 @@ pub const BRANCH_SUMMARY_SUFFIX: &str = "</summary>";
 /// A1: the text that replaces an oversized tool result in the kept tail of a compaction (the
 /// summary request saw the whole result). `bytes` = the size of the result it replaces.
 pub fn elided_tool_result(bytes: usize) -> String {
+    format!("[output elided at compaction: {bytes} bytes; no saved copy is available in this context.]")
+}
+
+/// The saved text is the original tool message, even if the workspace has changed since.
+pub fn elided_tool_result_at(bytes: usize, path: &std::path::Path, has_read: bool) -> String {
+    let access = if has_read {
+        "Use the read tool to open the recorded output at"
+    } else {
+        "Recorded output at"
+    };
     format!(
-        "[output elided at compaction: {bytes} bytes; the summary above covers it. Run the tool again if the exact text is needed.]"
+        "[output elided at compaction: {bytes} bytes. {access} {}.]",
+        path.display()
     )
 }
 

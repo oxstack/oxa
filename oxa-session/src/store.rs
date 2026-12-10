@@ -7,9 +7,10 @@ use oxa_proto::{
     ThinkingLevel, ToolCall, ToolMeta, Usage, WireImage, WireMsg,
 };
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::os::unix::io::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -178,6 +179,48 @@ pub struct FsStore {
     held: std::sync::Arc<std::sync::Mutex<Option<crate::SessionLock>>>,
     /// A lock taken by `acquire` that `commit_lock` has not yet made the held one.
     staged: std::sync::Arc<std::sync::Mutex<Option<crate::SessionLock>>>,
+    /// One validated append checkpoint, shared by clones and used under the journal lock.
+    append_checkpoint: std::sync::Arc<std::sync::Mutex<Option<AppendCheckpoint>>>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct JournalRevision {
+    inode: (u64, u64),
+    len: u64,
+    changed: (i64, i64),
+    modified: (i64, i64),
+}
+
+impl JournalRevision {
+    fn from(metadata: &fs::Metadata) -> Self {
+        Self {
+            inode: (metadata.dev(), metadata.ino()),
+            len: metadata.len(),
+            changed: (metadata.ctime(), metadata.ctime_nsec()),
+            modified: (metadata.mtime(), metadata.mtime_nsec()),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct AppendCheckpoint {
+    revision: JournalRevision,
+    offset: u64,
+    prefix_digest: [u8; 32],
+    projection: crate::transcript::CompactionProjection,
+}
+
+struct JournalDigest<'a> {
+    file: &'a mut File,
+    hash: Sha256,
+}
+
+impl Read for JournalDigest<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let len = self.file.read(bytes)?;
+        self.hash.update(&bytes[..len]);
+        Ok(len)
+    }
 }
 
 impl FsStore {
@@ -187,6 +230,7 @@ impl FsStore {
             root,
             held: Default::default(),
             staged: Default::default(),
+            append_checkpoint: Default::default(),
         }
     }
     pub fn root(&self) -> &Path {
@@ -282,16 +326,6 @@ impl SessionStore for FsStore {
         if entries.is_empty() {
             return Ok(());
         }
-        if entries
-            .iter()
-            .any(|e| matches!(e.body, EntryBody::Compaction { .. }))
-        {
-            let mut prior = self.load(s)?;
-            for entry in entries {
-                crate::transcript::validate_append(&prior, entry)?;
-                prior.push(entry.clone());
-            }
-        }
         let mut lines = Vec::new();
         for e in entries {
             encode_entry(e, &mut lines);
@@ -312,27 +346,107 @@ impl SessionStore for FsStore {
                 &io::Error::last_os_error(),
             ));
         }
-        let mut buf = Vec::with_capacity(lines.len() + 1);
-        // A torn last line (a crash mid-write) has no newline. Start a new line so the new entry
-        // is not glued to the fragment. The fragment is skipped on load, never repaired in place.
-        let len = f
-            .metadata()
-            .map_err(|e| OxaError::io("cannot stat session file", &e))?
-            .len();
-        if len > 0 {
+        let revision = JournalRevision::from(
+            &f.metadata()
+                .map_err(|e| OxaError::io("cannot stat session file", &e))?,
+        );
+        let len = revision.len;
+        // A crash can leave a line without its terminating newline. The append below still
+        // separates it as before, but neither a warm nor a freshly validated checkpoint can
+        // describe the file after that boundary changes.
+        let torn = if len > 0 {
             f.seek(SeekFrom::End(-1))
                 .map_err(|e| OxaError::io("cannot read session file", &e))?;
             let mut last = [0u8; 1];
             f.read_exact(&mut last)
                 .map_err(|e| OxaError::io("cannot read session file", &e))?;
-            if last[0] != b'\n' {
-                buf.push(b'\n');
+            last[0] != b'\n'
+        } else {
+            false
+        };
+        // Take the checkpoint before applying anything. A failed validation or partial append
+        // leaves no checkpoint for this journal.
+        let mut checkpoint = self
+            .append_checkpoint
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+            .filter(|cached| !torn && cached.revision == revision);
+        let compaction = entries
+            .iter()
+            .any(|entry| matches!(entry.body, EntryBody::Compaction { .. }));
+        let mut journal_hash = Sha256::new();
+        if compaction {
+            let rewind_error = |e| OxaError::io("cannot rewind session file", &e);
+            f.rewind().map_err(rewind_error)?;
+            let mut reader = JournalDigest {
+                file: &mut f,
+                hash: journal_hash,
+            };
+            let validated = if let Some(cached) = &mut checkpoint {
+                // A same-length rewrite can preserve all stat fields within a filesystem tick.
+                // Check the saved bytes before trusting their decoded projection.
+                let prefix_len = io::copy(&mut (&mut reader).take(cached.offset), &mut io::sink())
+                    .map_err(|e| OxaError::io("cannot verify session checkpoint", &e))?;
+                let digest: [u8; 32] = reader.hash.clone().finalize().into();
+                if prefix_len == cached.offset && digest == cached.prefix_digest {
+                    let mut tail = Vec::new();
+                    read_entries_from(&s.path, &mut BufReader::new(&mut reader), |entry| {
+                        tail.push(entry);
+                        Ok(())
+                    })?;
+                    cached.projection.advance(&tail, entries)?
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            if !validated {
+                reader.file.rewind().map_err(rewind_error)?;
+                reader.hash.reset();
+                let (_, mut prior, mut validation) = read_session_from(&s.path, &mut reader)?;
+                for entry in entries {
+                    validation.next(&prior, entry)?;
+                    prior.push(entry.clone());
+                }
+                checkpoint = validation
+                    .into_append_projection(&prior)
+                    .map(|projection| AppendCheckpoint {
+                        revision,
+                        offset: len,
+                        prefix_digest: [0; 32],
+                        projection,
+                    });
             }
+            journal_hash = reader.hash;
+        }
+        let mut buf = Vec::with_capacity(lines.len() + 1);
+        // A torn last line (a crash mid-write) has no newline. Start a new line so the new entry
+        // is not glued to the fragment. The fragment is skipped on load, never repaired in place.
+        if torn {
+            buf.push(b'\n');
+            checkpoint = None;
         }
         buf.extend_from_slice(&lines);
         // One write on an O_APPEND descriptor: concurrent appends never interleave within a line.
         f.write_all(&buf)
-            .map_err(|e| OxaError::io(&format!("cannot append to {}", s.path.display()), &e))
+            .map_err(|e| OxaError::io(&format!("cannot append to {}", s.path.display()), &e))?;
+        if let Some(mut checkpoint) = checkpoint {
+            if let Ok(metadata) = f.metadata() {
+                let after = JournalRevision::from(&metadata);
+                if len.checked_add(buf.len() as u64) == Some(after.len) {
+                    if compaction {
+                        checkpoint.offset = after.len;
+                        journal_hash.update(&buf);
+                        checkpoint.prefix_digest = journal_hash.finalize().into();
+                    }
+                    checkpoint.revision = after;
+                    *self.append_checkpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(checkpoint);
+                }
+            }
+        }
+        Ok(())
     }
 
     fn load(&self, s: &SessionRef) -> Result<Vec<Entry>, OxaError> {
@@ -352,7 +466,7 @@ impl SessionStore for FsStore {
     fn list(&self, cwd: Option<&Path>) -> Vec<SessionMeta> {
         let mut out = Vec::new();
         for path in session_files(&self.root, cwd) {
-            if let Ok((header, entries)) = read_session(&path) {
+            if let Ok((header, entries, _)) = read_session(&path) {
                 let sref = SessionRef {
                     path: path.clone(),
                     id: header.id.clone(),
@@ -695,7 +809,13 @@ fn body_fields(body: &EntryBody, ts_ms: u64, private: bool) -> (&'static str, Ma
                 if !usage.cached_missing {
                     u.insert("cacheRead".into(), Value::from(usage.cached));
                 }
-                u.insert("cacheWrite".into(), Value::from(0u32));
+                if let Some(count) = usage.cache_write {
+                    u.insert("cacheWrite".into(), Value::from(count));
+                    // Older Oxa journals wrote a placeholder zero even when unreported.
+                    u.insert("cacheWriteReported".into(), Value::Bool(true));
+                } else {
+                    u.insert("cacheWrite".into(), Value::from(0u32));
+                }
                 u.insert(
                     "totalTokens".into(),
                     Value::from(u64::from(usage.prompt) + u64::from(usage.completion)),
@@ -1163,6 +1283,11 @@ fn decode_usage(o: &Map<String, Value>) -> Usage {
         completion: num("output"),
         cached: num("cacheRead"),
         cached_missing: o.get("cacheRead").and_then(Value::as_u64).is_none(),
+        cache_write: o
+            .get("cacheWrite")
+            .and_then(Value::as_u64)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|&n| n > 0 || o.get("cacheWriteReported").and_then(Value::as_bool) == Some(true)),
         unreported: false,
     }
 }
@@ -1471,27 +1596,56 @@ fn read_header(path: &Path) -> Result<SessionHeader, OxaError> {
 /// The header and the entries of a session file. A torn last line (no trailing newline) is
 /// dropped; complete lines that do not decode (a crash fragment that a later append
 /// separated with a newline, an unknown entry type) are skipped. The file is never repaired.
-fn read_session(path: &Path) -> Result<(SessionHeader, Vec<Entry>), OxaError> {
-    let bytes = read_file(path)?;
-    let pieces: Vec<&[u8]> = bytes.split(|b| *b == b'\n').collect();
-    // The last piece has no newline after it: a torn line, or empty when the file ends in `\n`.
-    let complete = &pieces[..pieces.len() - 1];
-    let first = complete
-        .first()
-        .ok_or_else(|| invalid(format!("{} has no header line", path.display())))?;
-    let header = decode_header(first)?;
+type LoadedSession = (SessionHeader, Vec<Entry>, crate::transcript::CompactionValidation);
+
+fn read_session(path: &Path) -> Result<LoadedSession, OxaError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| open_err(path, &error))?;
+    read_session_from(path, file)
+}
+
+fn read_session_from(path: &Path, input: impl Read) -> Result<LoadedSession, OxaError> {
+    let mut reader = BufReader::new(input);
+    let read_error = |error: io::Error| OxaError::io(&format!("cannot read {}", path.display()), &error);
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line).map_err(read_error)?;
+    if line.pop() != Some(b'\n') {
+        return Err(invalid(format!("{} has no header line", path.display())));
+    }
+    let header = decode_header(&line)?;
     let mut entries = Vec::new();
-    for line in &complete[1..] {
-        match decode_entry(line) {
-            Ok(entry) => {
-                crate::transcript::validate_append(&entries, &entry)?;
-                entries.push(entry);
-            }
+    let mut validation = crate::transcript::CompactionValidation::default();
+    read_entries_from(path, &mut reader, |entry| {
+        validation.next(&entries, &entry)?;
+        entries.push(entry);
+        Ok(())
+    })?;
+    Ok((header, entries, validation))
+}
+
+fn read_entries_from(
+    path: &Path,
+    reader: &mut impl BufRead,
+    mut visit: impl FnMut(Entry) -> Result<(), OxaError>,
+) -> Result<(), OxaError> {
+    let read_error = |error: io::Error| OxaError::io(&format!("cannot read {}", path.display()), &error);
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).map_err(read_error)?;
+        if line.pop() != Some(b'\n') {
+            break;
+        }
+        match decode_entry(&line) {
+            Ok(entry) => visit(entry)?,
             Err(error) if error.code == REPLAY_INVALID => return Err(error),
             Err(_) => {} // Preserve crash-fragment/unknown-entry recovery.
         }
     }
-    Ok((header, entries))
+    Ok(())
 }
 
 /// Every session file below `root` (of `cwd`'s directory only, when given), sorted by path.

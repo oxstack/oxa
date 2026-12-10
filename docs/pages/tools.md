@@ -1,6 +1,6 @@
 # Tools
 
-The model acts through tools. oxa has seven file/command built-in tools and the lead-session `ask` tool, all on by default, and a few optional ones: `subagent`, `web_search`, `codemode`, `tool_search` and `call_tool`. Extensions and MCP servers add more. Every tool result is capped before it reaches the model.
+The model acts through tools. oxa has file and shell tools plus the lead-session `apply_patch` and `ask` tools, all on by default, and a few optional ones: `subagent`, `web_search`, `codemode`, `tool_search` and `call_tool`. Extensions and MCP servers add more. Every tool result is capped before it reaches the model.
 
 See [tools and context handling](tools-context.md) for the defaults and formats.
 
@@ -11,6 +11,7 @@ See [tools and context handling](tools-context.md) for the defaults and formats.
 | `read` | read | reads a file. Parameters `path`, `offset` (first line, 1-based), `limit` (lines). A call returns at most 2000 lines or 16 KB; continue with `offset` for the rest. A call with neither `offset` nor `limit` returns a shorter first page; see [tools-context.md](tools-context.md) |
 | `bash` | exec | runs a shell command in the project in the sandbox. Parameters `command`, `timeout` (seconds). With no `timeout` it waits 120 seconds, then moves to a background job instead of being killed; `oxa.bash.defaultTimeout` sets it, `oxa.bash.waitCap` (default 300 s) caps a job read's `wait_s`. Output over 16 KB is cut to its first and last parts, and the full output is saved to a file the model can read |
 | `edit` | write | replaces exact text in one file. Takes one `oldText` / `newText` pair per call; the array form is still accepted. See [tools-context.md](tools-context.md) |
+| `apply_patch` | write, optional exec | creates, updates and deletes text files in one patch. Use `*** Begin Patch` and `*** End Patch` around the file operations. The tool validates every edit before writing. When `bash` is available, optional `check` runs after the changes are saved and reports its result |
 | `write` | write | writes a file, creating it and its parent directories, and overwrites an existing file |
 | `grep` | read | searches file contents for `pattern`. Optional `path`, `glob`, `ignoreCase`, `literal`, `context` and `limit` (default 100 matches). Respects `.gitignore`; lines are cut at 500 characters. When matches exceed `limit`, the answer is the total and one count per file instead of the lines; see [tools-context.md](tools-context.md) |
 | `find` | read | finds files by glob `pattern` under `path`, up to `limit` results (default 1000). Respects `.gitignore` |

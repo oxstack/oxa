@@ -28,6 +28,7 @@ mod find;
 mod grep;
 mod jobs;
 mod ls;
+mod patch;
 mod read;
 mod shape;
 mod write;
@@ -41,7 +42,7 @@ pub use grep::GrepTool;
 pub use jobs::{JobDone, JobInfo, JobRead, JobRegistry, JobStatus, TakenJob, BUFFER_CAP, MAX_JOBS, READ_CAP};
 pub use ls::LsTool;
 pub use read::ReadTool;
-pub use shape::{shape, strip_ansi};
+pub use shape::{save_spill, shape, strip_ansi};
 pub use write::WriteTool;
 
 use descriptions::ToolText;
@@ -89,6 +90,36 @@ pub fn builtin_tools_with_shell_and_jobs(shell: ShellConfig, jobs: Arc<JobRegist
     let mut tools = builtin_tools();
     tools[1] = Arc::new(BashTool::with_shell_and_jobs(shell, jobs));
     tools
+}
+
+/// The preferred file and shell tools for a host-managed coding session.
+pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available: bool) -> Vec<Arc<dyn Tool>> {
+    let mut tools = builtin_tools();
+    let bash = Arc::new(BashTool::with_shell_and_jobs(shell, jobs));
+    tools[1] = bash.clone();
+    tools.push(Arc::new(edit::EditManyTool::new(shell_available.then_some(bash))));
+    add_workflow_tools(&mut tools, shell_available);
+    tools
+}
+
+/// Add batched reads and native patches to hosted and standalone lead sessions.
+pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
+    tools.push(Arc::new(read::ReadManyTool::new()));
+    let verifier = if shell_available {
+        tools.iter().find(|tool| tool.spec().name == "bash").cloned()
+    } else {
+        None
+    };
+    tools.push(Arc::new(patch::PatchTool::new(verifier)));
+}
+
+fn file_batch<'a>(args: &'a oxa_proto::Value, field: &str) -> Result<&'a [oxa_proto::Value], String> {
+    const MAX_FILES: usize = 16;
+    args.get(field)
+        .and_then(oxa_proto::Value::as_array)
+        .filter(|items| (1..=MAX_FILES).contains(&items.len()))
+        .map(Vec::as_slice)
+        .ok_or_else(|| format!("{field} must contain between 1 and {MAX_FILES} items"))
 }
 
 /// #202: [`builtin_tools_with_shell_and_jobs`] with the bash tool running through `sandbox`

@@ -538,6 +538,33 @@ pub fn net_for(mode: Mode, sandbox_net: bool) -> bool {
     sandbox_net && !matches!(mode, Mode::Plan)
 }
 
+pub(crate) fn apply_verification(result: &mut ToolOutput, args: &Value, mut check: ToolOutput, saved: &str) {
+    let exit = check.ui["exit"].as_i64();
+    let passed =
+        !check.is_error && exit == Some(0) && check.ui["timedOut"] != true && check.ui["detached"] != true;
+    let message = if passed {
+        "Verification passed.".to_string()
+    } else if !check.is_error && check.ui["job"].is_string() {
+        format!("Verification is still running. {saved}")
+    } else {
+        format!("Verification failed. {saved}")
+    };
+    result.is_error = !passed;
+    result.text.push('\n');
+    result.text.push_str(&message);
+    if let Some(command) = args["command"].as_str() {
+        use std::fmt::Write;
+        let _ = write!(result.text, "\nCheck command: {command}");
+        if let Some(exit) = exit {
+            let _ = write!(result.text, "\nExit status: {exit}");
+        }
+        check.ui["command"] = json!(command);
+    }
+    result.text.push('\n');
+    result.text.push_str(&check.text);
+    result.ui["check"] = check.ui;
+}
+
 impl Tool for BashTool {
     fn spec(&self) -> &ToolSpec {
         &self.spec

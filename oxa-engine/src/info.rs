@@ -750,6 +750,9 @@ pub(crate) fn http_error_with(status: u16, body: &[u8], retry_after: Option<u32>
         )
         .with_hint("wait for the next spend day; this is not retried");
     }
+    if status == 429 && err.is_some_and(is_provider_quota_exhausted) {
+        return provider_quota_exhausted(&detail);
+    }
     if status == 503 {
         if let Some(code) = err
             .filter(|e| e.get("type").and_then(Value::as_str) == Some("cloud_error"))
@@ -788,6 +791,9 @@ pub(crate) fn stream_error(err: &Value) -> OxaError {
         .map(str::to_string)
         .or_else(|| err.as_str().map(str::to_string))
         .unwrap_or_else(|| err.to_string());
+    if is_provider_quota_exhausted(err) {
+        return provider_quota_exhausted(&detail);
+    }
     let as_status = |v: &Value| -> Option<u16> {
         let n = match v {
             Value::Number(n) => n.as_u64()?,
@@ -808,6 +814,23 @@ pub(crate) fn stream_error(err: &Value) -> OxaError {
             format!("the engine reported an error mid-stream: {detail}"),
         ),
     }
+}
+
+fn is_provider_quota_exhausted(err: &Value) -> bool {
+    ["type", "code"].into_iter().any(|field| {
+        matches!(
+            err.get(field).and_then(Value::as_str),
+            Some("insufficient_quota" | "credit_balance_exhausted")
+        )
+    })
+}
+
+pub(crate) fn provider_quota_exhausted(detail: &str) -> OxaError {
+    OxaError::new(
+        codes::BUDGET_EXHAUSTED,
+        format!("the provider refused the request because its API quota is exhausted: {detail}"),
+    )
+    .with_hint("check the provider account's API credits and spending limits")
 }
 
 fn is_overflow(err: &Value) -> bool {
@@ -843,7 +866,7 @@ fn status_error(status: u16, detail: &str, retry_after: Option<u32>) -> OxaError
 
 #[cfg(test)]
 mod cloud_refusal_tests {
-    use super::http_error_with;
+    use super::{http_error_with, stream_error};
     use oxa_proto::codes;
 
     fn body(code: &str, message: &str) -> Vec<u8> {
@@ -879,6 +902,28 @@ mod cloud_refusal_tests {
         );
         let plain = http_error_with(429, br#"{"error":{"message":"slow down"}}"#, None);
         assert_eq!(plain.code, codes::ENGINE_HTTP, "other 429s stay retryable");
+    }
+
+    #[test]
+    fn exhausted_provider_quota_stops_without_retrying() {
+        for (kind, code) in [
+            ("insufficient_quota", serde_json::Value::Null),
+            ("billing_error", serde_json::json!("credit_balance_exhausted")),
+        ] {
+            let error = serde_json::json!({
+                "message": "The account has no remaining credits.",
+                "type": kind,
+                "code": code,
+            });
+            let body = serde_json::to_vec(&serde_json::json!({"error": error})).unwrap();
+            for classified in [http_error_with(429, &body, Some(2)), stream_error(&error)] {
+                assert_eq!(classified.code, codes::BUDGET_EXHAUSTED);
+                assert!(classified.message.contains("no remaining credits"));
+                assert!(classified.hint.as_deref().unwrap().contains("provider account"));
+            }
+        }
+        let transient = body("rate_limit_exceeded", "Too many requests");
+        assert_eq!(http_error_with(429, &transient, Some(2)).code, codes::ENGINE_HTTP);
     }
 
     /// A typed cloud refusal keeps the gateway's own message and class. Retry decisions use

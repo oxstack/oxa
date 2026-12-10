@@ -72,7 +72,7 @@ fn content(value: &Value, role: &str) -> Result<Option<Value>, RequestError> {
             Some("text") if part["text"].is_string() => result.push(json!({
                 "type":if role == "assistant" { "output_text" } else { "input_text" },
                 "text":part["text"]})),
-            Some("image_url") if role == "user" => {
+            Some("image_url") if matches!(role, "user" | "tool") => {
                 let image = &part["image_url"];
                 let url = nonempty(&image["url"], "messages")?;
                 let detail = image.get("detail").and_then(Value::as_str).unwrap_or("auto");
@@ -177,14 +177,21 @@ pub fn translate(
                 return Err(invalid("messages"));
             }
             let output = if let Some(text) = message["content"].as_str() {
-                text.to_owned()
+                json!(text)
+            } else if translated
+                .as_ref()
+                .and_then(Value::as_array)
+                .is_some_and(|parts| parts.iter().any(|part| part["type"] == "input_image"))
+            {
+                translated.expect("validated tool output parts")
             } else {
-                message["content"]
+                let text: String = message["content"]
                     .as_array()
                     .ok_or(invalid("messages"))?
                     .iter()
                     .map(|p| p["text"].as_str().unwrap_or(""))
-                    .collect()
+                    .collect();
+                json!(text)
             };
             inputs.push(json!({"type":"function_call_output","call_id":id,"output":output}));
             continue;
@@ -361,6 +368,23 @@ mod tests {
             ])
         );
         assert_eq!(body, translate_request(payload));
+    }
+
+    #[test]
+    fn tool_results_keep_images_with_their_text() {
+        let mut payload = tool_history();
+        payload["messages"][2]["content"] = json!([
+            {"type":"text","text":"screenshot"},
+            {"type":"image_url","image_url":{"url":"data:image/png;base64,AA=="}}
+        ]);
+        let body = translate_request(payload);
+        assert_eq!(
+            body["input"][3]["output"],
+            json!([
+                {"type":"input_text","text":"screenshot"},
+                {"type":"input_image","image_url":"data:image/png;base64,AA==","detail":"auto"}
+            ])
+        );
     }
 
     #[test]

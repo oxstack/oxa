@@ -39,6 +39,7 @@ fn usage(prompt: u32, completion: u32) -> Usage {
         completion,
         cached: 0,
         cached_missing: false,
+        cache_write: None,
         unreported: false,
     }
 }

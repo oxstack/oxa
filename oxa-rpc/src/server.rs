@@ -358,7 +358,7 @@ impl Front {
             }
         };
         let mut gate = lock(&self.gate);
-        if self.command_name(&text).is_some() {
+        if !cmd_run::literal_prompt(cmd) && self.command_name(&text).is_some() {
             // pi (agent-session.ts `prompt`): an extension command runs instead of a prompt
             // and the prompt answers `handled` once the handler has returned; no run starts
             // for it, so no `agent_settled` is owed (unless the command triggers a turn).
@@ -399,7 +399,13 @@ impl Front {
 }
 
 /// What the reader needs after a job: the `get_state` data and the command names.
-fn publish(cx: &RpcCx) -> Published {
+fn publish(cx: &RpcCx, hosted: bool) -> Published {
+    if hosted {
+        return Published {
+            state: session_state(&cx.session),
+            commands: HashSet::new(),
+        };
+    }
     // Every name a `/name` prompt runs as a command: extension commands and the built-ins
     // (`oxa_core::run_builtin`), as `expand_input` resolves them now.
     let st = cx.session.inner();
@@ -435,6 +441,7 @@ fn session_loop(
     tx: Sender<Job>,
     wake_pending: Arc<AtomicBool>,
     control_lane: bool,
+    hosted: bool,
     #[cfg(target_os = "linux")] steering_authority: Arc<oxa_core::goal::SteeringAuthority>,
 ) -> RunOutcome {
     let mut outcome = RunOutcome::NothingToDo;
@@ -442,7 +449,7 @@ fn session_loop(
     let mut inbox_session = None;
     loop {
         let session = &cx.session.inner().sref;
-        if inbox_session.as_ref() != Some(session) || inbox.is_none() {
+        if !hosted && (inbox_session.as_ref() != Some(session) || inbox.is_none()) {
             drop(inbox.take());
             inbox_session = Some(session.clone());
             let id = session.id.clone();
@@ -572,6 +579,11 @@ fn session_loop(
                     break;
                 }
             }
+        } else if hosted {
+            match rx.recv() {
+                Ok(job) => job,
+                Err(_) => break,
+            }
         } else {
             match rx.recv_timeout(RPC_IDLE_TICK) {
                 Ok(job) => job,
@@ -612,7 +624,7 @@ fn session_loop(
                 let mut sink = cmd_run::OutSink(cx.out.clone());
                 let receipt = oxa_proto::panic::contain(|| control.apply(&mut cx.session, &mut sink))
                     .unwrap_or_else(|_| json!({"id": id, "error": codes::INTERNAL}));
-                *lock(&cache) = publish(&cx);
+                *lock(&cache) = publish(&cx, hosted);
                 {
                     let mut gate = lock(&gate);
                     gate.control_pending = false;
@@ -726,7 +738,7 @@ fn session_loop(
             (_, false) => None,
         };
         // State first, claims next, records last: see the ordering note at the top.
-        let published = publish(&cx);
+        let published = publish(&cx, hosted);
         *lock(&cache) = published;
         let mut g = lock(&gate);
         g.pending -= 1;
@@ -768,7 +780,7 @@ fn session_loop(
 }
 
 /// Reads commands until EOF, answering each one as the front does.
-fn read_commands(mut input: Box<dyn BufRead + Send>, front: &Front) {
+fn read_commands(mut input: Box<dyn BufRead + Send>, front: &Front, hosted: bool) {
     let mut line: Vec<u8> = Vec::new();
     loop {
         line.clear();
@@ -795,7 +807,37 @@ fn read_commands(mut input: Box<dyn BufRead + Send>, front: &Front) {
             continue;
         }
         match parse_command(text) {
-            Ok(cmd) => front.accept(cmd),
+            Ok(mut cmd) => {
+                if hosted {
+                    // The supervising host owns the selected session, route and permissions.
+                    // An operator message is literal text, including leading slash commands.
+                    match cmd.kind.as_str() {
+                        "prompt" => cmd.body["literal"] = Value::Bool(true),
+                        "get_state"
+                        | "get_messages"
+                        | "get_history"
+                        | "get_session_stats"
+                        | "compact"
+                        | "steer"
+                        | "follow_up"
+                        | "abort"
+                        | "abort_retry"
+                        | "clear_queue"
+                        | "extension_ui_response" => {}
+                        _ => {
+                            front.reply(
+                                &cmd,
+                                Err(OxaError::new(
+                                    codes::INVALID,
+                                    "command is not available in a host-managed session",
+                                )),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                front.accept(cmd);
+            }
             Err(e) => {
                 front.record_error(&e);
                 write_out(&front.out, &parse_error(&e));
@@ -833,9 +875,30 @@ pub fn serve_outcome_gated(
         input,
         out,
         control_lane,
+        false,
         #[cfg(target_os = "linux")]
         Arc::new(|_, with_lease| with_lease(None)),
     )
+}
+
+/// Serve the host-assigned session over private stdio, with host-owned controls.
+pub fn serve_hosted(
+    session: Session,
+    dirs: oxa_config::Dirs,
+    input: Box<dyn BufRead + Send>,
+    out: Out,
+) -> Result<i32, OxaError> {
+    serve_inner(
+        session,
+        dirs,
+        input,
+        out,
+        false,
+        true,
+        #[cfg(target_os = "linux")]
+        Arc::new(|_, with_lease| with_lease(None)),
+    )
+    .map(|outcome| outcome.exit_code())
 }
 
 /// Serve an assigned session using the frontend's existing guarded lease read.
@@ -848,7 +911,7 @@ pub fn serve_outcome_with_steering_authority(
     authority: Arc<oxa_core::goal::SteeringAuthority>,
 ) -> Result<RunOutcome, OxaError> {
     session.bind_lead_steering_authority(authority.clone());
-    serve_inner(session, dirs, input, out, true, authority)
+    serve_inner(session, dirs, input, out, true, false, authority)
 }
 
 fn serve_inner(
@@ -857,6 +920,7 @@ fn serve_inner(
     input: Box<dyn BufRead + Send>,
     out: Out,
     control_lane: bool,
+    hosted: bool,
     #[cfg(target_os = "linux")] steering_authority: Arc<oxa_core::goal::SteeringAuthority>,
 ) -> Result<RunOutcome, OxaError> {
     let handle = session.handle();
@@ -873,7 +937,7 @@ fn serve_inner(
         ui: router.clone(),
         dirs,
     };
-    let cache = Arc::new(Mutex::new(publish(&cx)));
+    let cache = Arc::new(Mutex::new(publish(&cx, hosted)));
     // The wake the session thread and the supervisory loop share. The session's attention
     // waker (see `Handle::set_attention_waker`) sends one `Job::Wake` per pending wake, so the
     // session thread's wait ends at once when a wrap-up or an interruption is requested, and
@@ -903,22 +967,28 @@ fn serve_inner(
         thread::Builder::new()
             .name("oxa-rpc-session".to_string())
             .spawn(move || {
-                let outcome = session_loop(
-                    cx,
-                    rx,
-                    cache,
-                    gate,
-                    bash_flag,
-                    tx,
-                    wake_pending,
-                    control_lane,
-                    #[cfg(target_os = "linux")]
-                    steering_authority,
-                );
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    session_loop(
+                        cx,
+                        rx,
+                        cache,
+                        gate,
+                        bash_flag,
+                        tx,
+                        wake_pending,
+                        control_lane,
+                        hosted,
+                        #[cfg(target_os = "linux")]
+                        steering_authority,
+                    )
+                }));
                 let (lock, wake) = &*done;
                 *lock.lock().unwrap_or_else(|p| p.into_inner()) = true;
                 wake.notify_all();
-                outcome
+                match outcome {
+                    Ok(outcome) => outcome,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                }
             })
             .map_err(|e| OxaError::io("cannot start the session thread", &e))?
     };
@@ -940,13 +1010,17 @@ fn serve_inner(
     let reader = match thread::Builder::new()
         .name("oxa-rpc-input".to_string())
         .spawn(move || {
-            read_commands(input, &front);
-            input_router.close();
+            read_commands(input, &front, hosted);
             {
                 let mut gate = lock(&front.gate);
                 gate.closed = true;
+                if hosted && gate.pending != 0 {
+                    // Interrupt is sticky across a queued prompt acquiring its core claim.
+                    front.handle.interrupt();
+                }
                 let _ = front.tx.send(Job::Shutdown);
             }
+            input_router.close();
             drop(front);
         }) {
         Ok(reader) => reader,
@@ -967,10 +1041,14 @@ fn serve_inner(
         if control.wrap_up_requested() || control.interrupted() {
             router.close();
         }
-        finished = done_wake
-            .wait_timeout(finished, RPC_IDLE_TICK)
-            .unwrap_or_else(|p| p.into_inner())
-            .0;
+        finished = if hosted {
+            done_wake.wait(finished).unwrap_or_else(|p| p.into_inner())
+        } else {
+            done_wake
+                .wait_timeout(finished, RPC_IDLE_TICK)
+                .unwrap_or_else(|p| p.into_inner())
+                .0
+        };
     }
     drop(finished);
     router.close();

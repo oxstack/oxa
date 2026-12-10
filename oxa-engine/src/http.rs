@@ -1,10 +1,12 @@
 //! A1: minimal HTTP/1.1 client over TcpStream.
+#[cfg(feature = "https")]
 use oxa_http::client::{self, Client, Profile};
 use oxa_proto::{codes, CancelToken, OxaError};
 use std::fmt::Write as _;
 use std::io::{self, ErrorKind, Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::sync::mpsc::{self, RecvTimeoutError};
+#[cfg(feature = "https")]
 use std::sync::OnceLock;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -125,6 +127,10 @@ impl Url {
     }
 
     pub fn check_engine_host(&self) -> Result<(), OxaError> {
+        #[cfg(not(feature = "https"))]
+        if self.tls {
+            return Err(https_disabled());
+        }
         oxa_proto::check_engine_host(&self.host).map_err(|e| {
             if self.tls && e.code == codes::REMOTE_ENGINE {
                 OxaError::new(
@@ -173,6 +179,11 @@ pub struct HttpResponse {
 ///
 /// `timeout_ms` is the silence limit: no byte from the engine for that long is a `timeout`.
 pub fn http_request(r: &HttpRequest) -> Result<HttpResponse, OxaError> {
+    #[cfg(not(feature = "https"))]
+    if r.url.tls {
+        return Err(https_disabled());
+    }
+    #[cfg(feature = "https")]
     if r.url.tls {
         r.url.check_engine_host()?;
         let timeout = Duration::from_millis(r.timeout_ms.max(1));
@@ -229,6 +240,12 @@ pub fn http_request(r: &HttpRequest) -> Result<HttpResponse, OxaError> {
     })
 }
 
+#[cfg(not(feature = "https"))]
+pub(crate) fn https_disabled() -> OxaError {
+    OxaError::new(codes::INVALID, "this build of the engine client requires HTTP")
+}
+
+#[cfg(feature = "https")]
 pub(crate) fn tls_client() -> Result<&'static Client, OxaError> {
     static TLS: OnceLock<Result<Client, client::Error>> = OnceLock::new();
     TLS.get_or_init(|| {
@@ -238,6 +255,7 @@ pub(crate) fn tls_client() -> Result<&'static Client, OxaError> {
     .map_err(|e| OxaError::new(codes::INTERNAL, format!("initialize HTTPS client: {e:?}")))
 }
 
+#[cfg(feature = "https")]
 pub(crate) fn tls_error(e: client::Error, streaming: bool) -> OxaError {
     match e {
         client::Error::Cancelled => aborted(),
@@ -743,5 +761,23 @@ mod endpoint_tests {
             let url = Url::parse(base).unwrap();
             assert_eq!(url.openai_path("/v1/models"), path);
         }
+    }
+
+    #[test]
+    #[cfg(not(feature = "https"))]
+    fn cleartext_build_rejects_https_before_connecting() {
+        use super::{codes, http_request, HttpRequest};
+
+        let url = Url::parse("https://127.0.0.1:1").unwrap();
+        let error = http_request(&HttpRequest {
+            method: "GET",
+            url: &url,
+            path: "/v1/models",
+            headers: &[],
+            body: &[],
+            timeout_ms: 100,
+        })
+        .unwrap_err();
+        assert_eq!(error.code, codes::INVALID);
     }
 }

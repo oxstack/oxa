@@ -1,0 +1,164 @@
+//! Sandboxed shell for a host-assigned macOS workspace.
+use crate::{run::run_argv_cleared, Scratch};
+use oxa_proto::{codes, CancelToken, ExecResult, ExecSpec, OxaError, Sandbox};
+use std::path::{Path, PathBuf};
+
+const EXECUTABLE: &str = "/usr/bin/sandbox-exec";
+const PROFILE: &str = r#"
+(version 1)
+(deny default)
+(allow process-exec process-fork)
+(allow process-info* signal (target same-sandbox))
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow file-read*
+  (subpath "/System") (subpath "/usr") (subpath "/bin")
+  (subpath "/sbin") (subpath "/opt/homebrew") (subpath "/Library/Developer")
+  (subpath "/Applications/Xcode.app") (literal "/dev/null") (literal "/dev/urandom")
+  (subpath (param "PROJECT")) (subpath (param "SCRATCH")))
+(allow file-write* (subpath (param "SCRATCH")))
+(allow file-write-data (literal "/dev/null"))
+(deny file-read* file-write* (subpath (param "STATE")))
+"#;
+const PROJECT_WRITE: &str = r#"
+(allow file-write* (subpath (param "PROJECT")))
+(deny file-write* (subpath (param "GIT")) (subpath (param "STATE")))
+"#;
+
+pub struct SeatbeltWorkspace {
+    project: PathBuf,
+    state: PathBuf,
+    home: PathBuf,
+    _scratch: Scratch,
+    scratch_path: PathBuf,
+    path: String,
+}
+
+impl SeatbeltWorkspace {
+    pub fn detect(project: &Path, home: &Path, state: &Path, path: &str) -> Result<Self, OxaError> {
+        let canonicalize = |path: &Path| {
+            path.canonicalize()
+                .map_err(|error| OxaError::io("cannot resolve the workspace sandbox path", &error))
+        };
+        let project = canonicalize(project)?;
+        let home = canonicalize(home)?;
+        let state = canonicalize(state)?;
+        if home.starts_with(&project) || project.starts_with(&state) {
+            return Err(OxaError::new(
+                codes::NO_SANDBOX,
+                "select a project directory for Workspace shell access",
+            ));
+        }
+        let scratch_root = crate::scratch_root(&home);
+        let scratch = Scratch::create(&scratch_root)
+            .map_err(|error| OxaError::io("cannot create workspace shell scratch", &error))?;
+        let scratch_path = canonicalize(scratch.path())?;
+        if [&project, &state, &scratch_path]
+            .iter()
+            .any(|path| path.to_str().is_none())
+            || scratch_path.starts_with(&state)
+        {
+            return Err(OxaError::new(
+                codes::NO_SANDBOX,
+                "cannot configure the macOS Workspace shell paths",
+            ));
+        }
+        let this = Self {
+            project,
+            state,
+            home,
+            _scratch: scratch,
+            scratch_path,
+            path: path.to_owned(),
+        };
+        let spec = ExecSpec {
+            command: "test -r . && touch \"$TMPDIR/.oxa-probe\" && rm \"$TMPDIR/.oxa-probe\"".into(),
+            cwd: this.project.clone(),
+            writable: true,
+            net: false,
+            timeout_s: Some(5),
+            env: vec![],
+        };
+        let probe = this.launch(&spec, &CancelToken::new(), &mut |_| {}, true);
+        if probe.exit == Some(0) {
+            Ok(this)
+        } else {
+            Err(OxaError::new(
+                codes::NO_SANDBOX,
+                "the macOS Workspace shell sandbox could not start",
+            )
+            .with_hint(String::from_utf8_lossy(&probe.output).trim().to_owned()))
+        }
+    }
+
+    fn launch(
+        &self,
+        spec: &ExecSpec,
+        cancel: &CancelToken,
+        live: &mut dyn FnMut(&[u8]),
+        capture: bool,
+    ) -> ExecResult {
+        let project = self.project.to_string_lossy();
+        let scratch = self.scratch_path.to_string_lossy();
+        let state = self.state.to_string_lossy();
+        let profile = if spec.writable {
+            format!("{PROFILE}{PROJECT_WRITE}")
+        } else {
+            PROFILE.into()
+        };
+        let argv = vec![
+            EXECUTABLE.into(),
+            "-D".into(),
+            format!("PROJECT={project}"),
+            "-D".into(),
+            format!("SCRATCH={scratch}"),
+            "-D".into(),
+            format!("STATE={state}"),
+            "-D".into(),
+            format!("GIT={project}/.git"),
+            "-p".into(),
+            profile,
+            "/bin/bash".into(),
+            "-c".into(),
+            "cd -- \"$1\" && exec /bin/bash -c \"$2\"".into(),
+            "oxa".into(),
+            project.into_owned(),
+            spec.command.clone(),
+        ];
+        let mut env = spec.env.clone();
+        env.extend([
+            ("HOME".into(), scratch.to_string()),
+            ("TMPDIR".into(), scratch.to_string()),
+            ("XDG_CACHE_HOME".into(), format!("{scratch}/.cache")),
+            ("PATH".into(), self.path.clone()),
+        ]);
+        run_argv_cleared(&argv, &env, None, spec.timeout_s, cancel, live, capture)
+    }
+}
+
+impl Sandbox for SeatbeltWorkspace {
+    fn check(&self) -> Result<(), OxaError> {
+        Ok(())
+    }
+
+    fn home(&self) -> Option<&Path> {
+        Some(&self.home)
+    }
+
+    fn bwrap_args(&self, _spec: &ExecSpec) -> Vec<String> {
+        Vec::new()
+    }
+
+    fn run(&self, spec: &ExecSpec, cancel: &CancelToken, live: &mut dyn FnMut(&[u8])) -> ExecResult {
+        self.launch(spec, cancel, live, true)
+    }
+
+    fn run_streaming(
+        &self,
+        spec: &ExecSpec,
+        cancel: &CancelToken,
+        live: &mut dyn FnMut(&[u8]),
+    ) -> ExecResult {
+        self.launch(spec, cancel, live, false)
+    }
+}

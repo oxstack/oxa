@@ -50,6 +50,13 @@ enum ChatDialect {
     Oxe,
     ControllerRemote,
     Standard,
+    Managed { reasoning: bool },
+}
+
+impl ChatDialect {
+    fn chat_completions(self) -> bool {
+        matches!(self, Self::Standard | Self::Managed { .. })
+    }
 }
 
 /// Build the body for an OXE model or for a cloud model behind the OX controller.
@@ -70,7 +77,7 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
     out.push(b'}');
     for m in r.messages {
         out.push(b',');
-        if dialect == ChatDialect::Standard {
+        if dialect.chat_completions() {
             m.write_chat_completions_json(out);
         } else {
             m.write_json(out);
@@ -83,26 +90,29 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
         out.extend_from_slice(r.prefix.tools_json.as_bytes());
     }
     out.extend_from_slice(b",\"stream\":true,\"stream_options\":{\"include_usage\":true}");
-    match &r.sampling {
-        None if dialect == ChatDialect::Standard => {}
-        None => out.extend_from_slice(b",\"temperature\":0"),
-        Some(s) if dialect == ChatDialect::Standard => {
-            out.extend_from_slice(
-                format!(",\"temperature\":{},\"top_p\":{}", s.temperature, s.top_p).as_bytes(),
-            );
-        }
-        Some(s) => {
-            let mut keys = format!(
-                ",\"temperature\":{},\"top_p\":{},\"top_k\":{},\"min_p\":{},\"presence_penalty\":{}",
-                s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty
-            );
-            if let Some(seed) = s.seed {
-                keys.push_str(&format!(",\"seed\":{seed}"));
+    let managed_reasoning = dialect == (ChatDialect::Managed { reasoning: true });
+    if !managed_reasoning {
+        match &r.sampling {
+            None if dialect.chat_completions() => {}
+            None => out.extend_from_slice(b",\"temperature\":0"),
+            Some(s) if dialect.chat_completions() => {
+                out.extend_from_slice(
+                    format!(",\"temperature\":{},\"top_p\":{}", s.temperature, s.top_p).as_bytes(),
+                );
             }
-            out.extend_from_slice(keys.as_bytes());
+            Some(s) => {
+                let mut keys = format!(
+                    ",\"temperature\":{},\"top_p\":{},\"top_k\":{},\"min_p\":{},\"presence_penalty\":{}",
+                    s.temperature, s.top_p, s.top_k, s.min_p, s.presence_penalty
+                );
+                if let Some(seed) = s.seed {
+                    keys.push_str(&format!(",\"seed\":{seed}"));
+                }
+                out.extend_from_slice(keys.as_bytes());
+            }
         }
     }
-    if dialect != ChatDialect::Oxe {
+    if matches!(dialect, ChatDialect::Standard | ChatDialect::ControllerRemote) {
         if let Some(schema) = r.output_schema {
             out.extend_from_slice(b",\"response_format\":");
             let format = serde_json::json!({"type":"json_schema", "json_schema":{
@@ -111,13 +121,21 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
             out.extend_from_slice(format.to_string().as_bytes());
         }
     }
-    if dialect == ChatDialect::Standard {
-        out.extend_from_slice(if use_max_completion_tokens {
+    if dialect.chat_completions() {
+        out.extend_from_slice(if dialect == ChatDialect::Standard && use_max_completion_tokens {
             b",\"max_completion_tokens\":"
         } else {
             b",\"max_tokens\":"
         });
         out.extend_from_slice(r.max_tokens.to_string().as_bytes());
+        if managed_reasoning {
+            let level = match r.effective_level() {
+                ThinkingLevel::Off => "none",
+                level => level.as_str(),
+            };
+            out.extend_from_slice(b",\"reasoning_effort\":");
+            write_json_str(level, out);
+        }
         out.push(b'}');
         return;
     }
@@ -477,11 +495,14 @@ fn parse_usage(u: &Value) -> Result<Usage, OxaError> {
     // B6: a server that does not report `cached_tokens` is not a server with nothing cached:
     // the reply carries `cached_missing` and no cache miss is derived from it.
     let reported = count(u.pointer("/prompt_tokens_details/cached_tokens"));
+    let cache_write = count(u.pointer("/prompt_tokens_details/cache_write_tokens"))
+        .filter(|&writes| writes <= prompt.saturating_sub(reported.unwrap_or(0)));
     Ok(Usage {
         prompt,
         completion,
         cached: reported.unwrap_or(0),
         cached_missing: reported.is_none(),
+        cache_write,
         unreported: false,
     })
 }
@@ -577,6 +598,9 @@ pub struct HttpEngine {
     use_max_completion_tokens: bool,
     /// Reuse a discovery catalog for the next named lookup, typically startup model selection.
     catalog: Arc<Mutex<Option<Value>>>,
+    managed_model: Option<Arc<EngineInfo>>,
+    #[cfg(feature = "managed-native-wires")]
+    managed_native: Option<crate::ManagedNative>,
     /// Wave D D4: model ids the controller advertised as `remote` in the last info call. Their
     /// requests skip the local X-Oxe-* hints and local-only body fields.
     remote_models: Arc<Mutex<HashSet<String>>>,
@@ -600,6 +624,9 @@ impl HttpEngine {
             compatible_model: Default::default(),
             use_max_completion_tokens: false,
             catalog: Arc::default(),
+            managed_model: None,
+            #[cfg(feature = "managed-native-wires")]
+            managed_native: None,
             remote_models: Arc::new(Mutex::new(HashSet::new())),
             handshake: Arc::default(),
         })
@@ -625,10 +652,42 @@ impl HttpEngine {
         self
     }
 
+    /// Use one model already resolved by a supervising host. The supervisor owns
+    /// the catalog and pins this endpoint to the same model for its lifetime.
+    pub fn with_managed_model(mut self, info: EngineInfo) -> Result<Self, OxaError> {
+        if !self.url.has_openai_base()
+            || info.model.is_empty()
+            || info.models.as_slice() != [info.model.as_str()]
+            || info.limits_for != info.model
+        {
+            return Err(OxaError::new(codes::INVALID, "invalid managed model"));
+        }
+        self.managed_model = Some(Arc::new(info));
+        Ok(self)
+    }
+
+    #[cfg(feature = "managed-native-wires")]
+    pub fn with_managed_native(mut self, native: crate::ManagedNative) -> Self {
+        self.managed_native = Some(native);
+        self
+    }
+
     pub fn with_opts(mut self, opts: StreamOpts, connect_retries: u32) -> HttpEngine {
         self.opts = opts;
         self.connect_retries = connect_retries;
         self
+    }
+
+    fn check_managed_model(&self, target: Option<&str>) -> Result<(), OxaError> {
+        if let (Some(info), Some(target)) = (&self.managed_model, target) {
+            if target != info.model {
+                return Err(OxaError::new(
+                    codes::NOT_FOUND,
+                    "model is outside the managed route",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -657,6 +716,10 @@ impl HttpEngine {
 
 impl Engine for HttpEngine {
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError> {
+        if let Some(info) = &self.managed_model {
+            self.check_managed_model(target)?;
+            return Ok((**info).clone());
+        }
         let target = target.filter(|id| !id.is_empty());
         if let Some(id) = target {
             let catalog = self.catalog.lock().unwrap_or_else(|p| p.into_inner()).take();
@@ -726,7 +789,12 @@ impl Engine for HttpEngine {
         cancel: &CancelToken,
         on: &mut dyn FnMut(StreamEvent),
     ) -> Result<AssistantTurn, OxaError> {
-        let dialect = if self.standard.load(Ordering::Relaxed) {
+        self.check_managed_model(Some(r.model))?;
+        let dialect = if let Some(model) = &self.managed_model {
+            ChatDialect::Managed {
+                reasoning: model.thinking == Some(true),
+            }
+        } else if self.standard.load(Ordering::Relaxed) {
             ChatDialect::Standard
         } else if self.is_remote(r.model) {
             ChatDialect::ControllerRemote
@@ -735,6 +803,15 @@ impl Engine for HttpEngine {
         };
         let mut body = Vec::new();
         write_body(r, dialect, self.use_max_completion_tokens, &mut body);
+        let path = CHAT_PATH;
+        #[cfg(feature = "managed-native-wires")]
+        let (path, visible) = if let Some(native) = &self.managed_native {
+            let (translated, visible) = native.request(r, &body)?;
+            body = translated;
+            (native.path(), Some(visible))
+        } else {
+            (path, None)
+        };
 
         // One idempotency key for the whole logical request: every attempt sends it (H2).
         let key = if r.hints.idem_key.is_empty() {
@@ -751,7 +828,9 @@ impl Engine for HttpEngine {
         let mut headers = match dialect {
             ChatDialect::Oxe => build_headers(&hints),
             ChatDialect::ControllerRemote => remote_headers(&hints),
-            ChatDialect::Standard => vec![("Idempotency-Key", key.clone())],
+            ChatDialect::Standard | ChatDialect::Managed { .. } => {
+                vec![("Idempotency-Key", key.clone())]
+            }
         };
         if let Some(k) = self.api_key.as_deref().filter(|k| !k.is_empty()) {
             headers.push(("Authorization", format!("Bearer {k}")));
@@ -772,9 +851,15 @@ impl Engine for HttpEngine {
             // Set once a stream event reached `on`: an error after it is a cut reply (F3).
             let mut emitted = false;
             let mut failure: Option<OxaError> = None;
+            #[cfg(feature = "managed-native-wires")]
+            let mut native_stream = self.managed_native.as_ref().map(|native| native.stream(r.model));
+            #[cfg(not(feature = "managed-native-wires"))]
+            let terminal = false;
+            #[cfg(feature = "managed-native-wires")]
+            let mut terminal = false;
             let res = post_sse(
                 &self.url,
-                self.url.openai_path(CHAT_PATH),
+                self.url.openai_path(path),
                 &headers,
                 &body,
                 &self.opts,
@@ -783,7 +868,22 @@ impl Engine for HttpEngine {
                     match ev {
                         SseEvent::Data(data) => {
                             began = true;
-                            match asm.chunk(&data) {
+                            #[cfg(not(feature = "managed-native-wires"))]
+                            let mut events = || asm.chunk(&data);
+                            #[cfg(feature = "managed-native-wires")]
+                            let mut events = || {
+                                let Some(stream) = native_stream.as_mut() else {
+                                    return asm.chunk(&data);
+                                };
+                                let (chunks, done) = stream.event(&data)?;
+                                terminal = done;
+                                let mut events = Vec::new();
+                                for chunk in chunks {
+                                    events.extend(asm.chunk_value(&chunk)?);
+                                }
+                                Ok(events)
+                            };
+                            match events() {
                                 Ok(events) => {
                                     for e in events {
                                         emitted = true;
@@ -793,7 +893,7 @@ impl Engine for HttpEngine {
                                 Err(e) => {
                                     // An error after reply data is a cut reply, never replayed
                                     // (the core retries `stream_broken` only before data).
-                                    failure = Some(if emitted {
+                                    failure = Some(if emitted && e.code != codes::BUDGET_EXHAUSTED {
                                         broken(format!("{}{}", oxa_proto::CUT_BY_REFUSAL, e.message))
                                     } else {
                                         e
@@ -810,7 +910,11 @@ impl Engine for HttpEngine {
                         }
                         SseEvent::Done => began = true,
                     }
-                    Flow::Continue
+                    if terminal {
+                        Flow::Stop
+                    } else {
+                        Flow::Continue
+                    }
                 },
             );
 
@@ -821,12 +925,24 @@ impl Engine for HttpEngine {
                     if !(200..300).contains(&end.status) {
                         let text = end.error_body.unwrap_or_default();
                         Err(http_error_with(end.status, text.as_bytes(), end.retry_after))
-                    } else if !end.done {
+                    } else if !end.done && !terminal {
                         Err(broken("the engine closed the stream before [DONE]".to_string()))
                     } else {
                         for e in asm.flush() {
                             on(e);
                         }
+                        #[cfg(feature = "managed-native-wires")]
+                        {
+                            asm.finish(level).and_then(|mut turn| {
+                                if let (Some(native), Some(stream), Some(visible)) =
+                                    (&self.managed_native, native_stream, &visible)
+                                {
+                                    native.remember(visible.clone(), &mut turn, stream.finish()?)?;
+                                }
+                                Ok(turn)
+                            })
+                        }
+                        #[cfg(not(feature = "managed-native-wires"))]
                         asm.finish(level)
                     }
                 }
@@ -878,6 +994,19 @@ mod retry_tests {
 mod usage_tests {
     use super::parse_usage;
     use serde_json::json;
+
+    #[test]
+    fn cache_writes_keep_reported_zero_distinct_from_missing() {
+        let mut response = json!({"prompt_tokens":1200, "completion_tokens":8,
+            "prompt_tokens_details":{"cached_tokens":900}});
+        assert_eq!(parse_usage(&response).unwrap().cache_write, None);
+        response["prompt_tokens_details"]["cache_write_tokens"] = json!(0);
+        assert_eq!(parse_usage(&response).unwrap().cache_write, Some(0));
+        response["prompt_tokens_details"]["cache_write_tokens"] = json!(100);
+        let usage = parse_usage(&response).unwrap();
+        assert_eq!(usage.cache_write, Some(100));
+        assert_eq!(usage.uncached_prompt(), 200);
+    }
 
     /// B6: the oxe engine reports `cached_tokens` always (0 included); a server that leaves it
     /// out is "not reported", never 0 cached. `completion_tokens` (reasoning included, as the

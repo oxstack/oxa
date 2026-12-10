@@ -473,6 +473,7 @@ mod tests {
                     completion: 1,
                     cached: 0,
                     cached_missing: false,
+                    cache_write: None,
                     unreported,
                 },
             },

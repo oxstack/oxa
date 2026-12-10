@@ -265,6 +265,8 @@ pub struct DaySums {
     pub metered_prompt: u64,
     pub metered_completion: u64,
     pub metered_cached: u64,
+    pub metered_cache_write: Option<u64>,
+    pub metered_cache_write_reports: u64,
     /// The validated settled USD total and whether any row's cost was unknown.
     pub metered_usd: f64,
     pub metered_cost_unknown: bool,
@@ -320,6 +322,10 @@ pub fn day_sums(path: &Path) -> io::Result<Option<DaySums>> {
             sums.metered_prompt = sums.metered_prompt.saturating_add(count("prompt_tokens"));
             sums.metered_completion = sums.metered_completion.saturating_add(count("completion_tokens"));
             sums.metered_cached = sums.metered_cached.saturating_add(count("cached_tokens"));
+            if let Some(writes) = row["cache_write_tokens"].as_u64() {
+                sums.metered_cache_write = Some(sums.metered_cache_write.unwrap_or(0).saturating_add(writes));
+                sums.metered_cache_write_reports += 1;
+            }
         } else if row["remote"] == false {
             sums.local_requests += 1;
             sums.local_prompt = sums.local_prompt.saturating_add(count("prompt_tokens"));

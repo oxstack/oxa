@@ -37,7 +37,7 @@ A compaction keeps three things:
 - The **kept tail**: the most recent messages, up to `compaction.keepRecentTokens` tokens (4000 by default), verbatim. A tail starts at a message boundary.
 - The **frozen prefix**: the system prompt and the tool declarations. They are not changed by a compaction.
 
-A tool result inside the kept tail that is larger than half of `keepRecentTokens` (and at least 1000 tokens) is replaced by a marker of the form `[output elided at compaction: N bytes; ...]`. The summary covers its content, and the marker keeps the rest of the tail from being filled by one large file. The original stays in the session file.
+A tool result inside the kept tail that exceeds both half of `keepRecentTokens` and 1000 tokens is replaced by a short marker. The marker includes a path to the recorded text in the session's output directory, so the agent can read it again after reopening or forking the session. The original also stays in the session file.
 
 The new context is the summary as a user message, followed by the kept tail. The session file keeps every message: a compaction adds an entry and does not delete the older ones.
 

@@ -167,6 +167,33 @@ fn terminal(output: &Output) -> Value {
     assert_eq!(records.len(), 1);
     records.into_iter().next().unwrap()
 }
+
+#[test]
+fn streaming_quota_refusal_blocks_without_exposing_provider_text() {
+    let env = TestEnv::new();
+    let peer = mock::MockOpenAi::start(vec![mock::Reply::events(vec![
+        json!({"type":"response.created","response":{}}),
+        json!({"type":"error","code":"credit_balance_exhausted","message":KEY}),
+    ])]);
+    settings(&env, &peer.base_url(), false);
+    private_file(
+        &env.home().join(".config/oxc/llm/cloud-secrets.json"),
+        &json!({"openai": KEY}).to_string(),
+    );
+    let output = run(
+        &env,
+        &["-p", "--mode", "json", "--model", MODEL, "Say hello"],
+        None,
+    );
+    let result = terminal(&output);
+    assert_eq!(result["outcome"], "blocked");
+    assert_eq!(result["error_class"], "cloud_out_of_credit");
+    assert_eq!(output.status.code(), Some(oxa_proto::EXIT_BUDGET));
+    assert!(!String::from_utf8_lossy(&output.stdout).contains(KEY));
+    assert!(!String::from_utf8_lossy(&output.stderr).contains(KEY));
+    assert_eq!(peer.requests().len(), 1);
+    peer.assert_healthy();
+}
 fn final_reply(text: &str) -> mock::Reply {
     mock::Reply::events(vec![
         json!({"type":"response.completed","response":{"status":"completed",

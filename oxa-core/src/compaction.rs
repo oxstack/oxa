@@ -3,9 +3,9 @@
 //
 // Byte rules (W1, W5). The summary request is the whole wire plus one user instruction, sent with
 // `request` (never pushed). The rebase happens only through `append_entry` of the `Compaction`
-// entry: the fold of that entry in `Transcript::apply` produces exactly `oxa_compact::head_after`,
-// so the stored entry's `summary` is the full wrapped user message (`prompt::summary_user_message`
-// of the summary text plus file lists). A resumed session replays the same bytes.
+// entry: the fold of that entry in `Transcript::apply` reproduces the new head, including exact
+// replacement markers for elided results. The entry's `summary` is the full wrapped user message.
+// A resumed session replays the same bytes.
 use crate::agent_loop::persist;
 use crate::exec::{request, RequestOpts};
 use crate::SessionState;
@@ -347,6 +347,7 @@ mod estimate_tests {
             completion,
             cached: 0,
             cached_missing: false,
+            cache_write: None,
             unreported: false,
         }
     }
@@ -1030,14 +1031,6 @@ fn compact_inner(
     } else {
         wire_len
     };
-    let elided = {
-        let count = counter(st);
-        oxa_compact::tail_elisions(
-            &st.transcript.wire()[cut.min(wire_len)..elide_end],
-            keep_tokens,
-            &count,
-        )
-    };
     let tokens_before = st.transcript.context();
     let payload = json!({
         "reason": reason.as_str(),
@@ -1165,6 +1158,18 @@ fn compact_inner(
     } else {
         st.transcript.wire()[cut..].to_vec()
     };
+    let elided =
+        {
+            let count = counter(st);
+            let eligible = elide_end.saturating_sub(cut).min(tail.len());
+            let has_read = st.active.get("read").is_some();
+            oxa_compact::tail_elisions(&tail[..eligible], keep_tokens, &count, |text| {
+                match oxa_tools::save_spill(text.as_bytes(), &st.spill_dir) {
+                    Some(path) => prompt::elided_tool_result_at(text.len(), &path, has_read),
+                    None => prompt::elided_tool_result(text.len()),
+                }
+            })
+        };
     let mut details = details;
     if by_value || !elided.is_empty() {
         if !details.is_object() {

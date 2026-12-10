@@ -9,10 +9,12 @@ use crate::events::{entry_to_json, event_to_json};
 use crate::server::write_out;
 use crate::{Handled, Out, RpcCommand, RpcCx, RpcUi};
 use oxa_core::{Open, SessionState};
+#[cfg(feature = "html-export")]
 use oxa_export::{default_output_name, export_html, write_export, ExportOpts, ExportTheme};
 use oxa_proto::{codes, AgentEvent, Entry, EntryBody, EventSink, OxaError, Role, Value};
 use serde_json::{json, Map};
 use std::collections::HashMap;
+#[cfg(feature = "html-export")]
 use std::path::PathBuf;
 
 /// The text a `bash` response reports as truncated (pi's notice, appended by `user_bash`).
@@ -32,6 +34,7 @@ pub fn handle(cx: &mut RpcCx, cmd: &RpcCommand) -> Handled {
             Ok(Value::Null)
         }
         "get_session_stats" => Ok(session_stats(cx)),
+        #[cfg(feature = "html-export")]
         "export_html" => export(cx, cmd),
         "switch_session" => switch(cx, cmd),
         "fork" => fork(cx, cmd),
@@ -189,8 +192,11 @@ fn split_truncation(stored: &str) -> (String, bool, Option<String>) {
 fn session_stats(cx: &RpcCx) -> Value {
     let stats = cx.session.stats();
     let state = cx.session.state();
-    let input = stats.prompt_tokens.saturating_sub(stats.cached_tokens);
-    let total = input + stats.completion_tokens + stats.cached_tokens;
+    let input = stats
+        .prompt_tokens
+        .saturating_sub(stats.cached_tokens)
+        .saturating_sub(stats.cache_write_tokens);
+    let total = stats.prompt_tokens + stats.completion_tokens;
     let mut m = Map::new();
     m.insert(
         "sessionFile".to_string(),
@@ -218,7 +224,8 @@ fn session_stats(cx: &RpcCx) -> Value {
             "input": input,
             "output": stats.completion_tokens,
             "cacheRead": stats.cached_tokens,
-            "cacheWrite": 0,
+            "cacheWrite": stats.cache_write_tokens,
+            "cacheWriteReports": stats.cache_write_reports,
             "total": total,
         }),
     );
@@ -247,6 +254,7 @@ fn session_stats(cx: &RpcCx) -> Value {
 
 /// `export_html`: write the session as one HTML file. `outputPath` is relative to the session
 /// cwd when given as a relative path; the default name is pi's (`default_output_name`).
+#[cfg(feature = "html-export")]
 fn export(cx: &mut RpcCx, cmd: &RpcCommand) -> Result<Value, OxaError> {
     let requested = opt_str(cmd, "outputPath").map(PathBuf::from);
     let (header, entries, opts, default_path) = {
