@@ -290,11 +290,11 @@ impl EditManyTool {
         if verifier.is_some() {
             let mut schema: Value = serde_json::from_str(&spec.schema_json).expect("built-in tool schema");
             schema["properties"]["check"] = json!({
-                "type":"string", "description":"One shell command to verify the edits after every file is saved."
+                "type":"string", "description":"Shell command or shorthand (\"fast\", \"targeted\", \"auto\") to verify right after saving."
             });
             spec.schema_json = schema.to_string();
             spec.description.push_str(
-                " Use check to run the relevant project test after the edits. A failed check leaves the saved edits in place.",
+                " Pass check (e.g. \"targeted\" or a command) to edit and verify in one call; a failed check leaves saved edits in place.",
             );
         }
         Self { spec, verifier }

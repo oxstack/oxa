@@ -669,12 +669,13 @@ pub(crate) fn request_thinking(st: &SessionState, kind: TurnKind) -> bool {
 /// On local models (`!st.info.caps.remote`), routine tool follow-ups toggle `enable_thinking`
 /// off (which is cache-safe on Ornith/Qwen3.6 when `preserve_thinking != Some(false)`).
 ///
-/// On cloud models (`st.info.caps.remote`), toggling Anthropic's adaptive `thinking` parameter
-/// off mid-conversation can invalidate the prompt cache. Instead, under `policy == auto` and
-/// `toolFollowups == auto`, routine non-escalated tool follow-ups keep `thinking: true` and
-/// step `thinking_level` down to `Low` (preserving prompt-cache prefix hits on both Anthropic
-/// Messages and OpenAI Responses while cutting routine reasoning tokens/latency), escalating
-/// back to the full session level on failures, repeats, fruitless loops, or new prompts.
+/// On cloud models (`st.info.caps.remote`):
+/// - Anthropic Claude models hash `output_config.effort` into conversation-level prompt caches,
+///   so changing effort mid-conversation invalidates cached turns. Keep both `thinking` and
+///   `thinking_level` constant across turns on Claude models for maximum cache-hit rate.
+/// - Other cloud models (OpenAI Responses, Alibaba, etc.) keep `thinking: true` and step
+///   `thinking_level` down to `Low` on routine non-escalated tool follow-ups, escalating back
+///   to the full session level on failures, repeats, fruitless loops, or new prompts.
 pub(crate) fn request_thinking_plan(
     st: &SessionState,
     kind: TurnKind,
@@ -692,9 +693,17 @@ pub(crate) fn request_thinking_plan(
         && st.stats.escalation.on.is_none()
         && !st.stats.escalation.overrun
     {
+        if is_anthropic_model(&st.model) {
+            return (true, Some(st.thinking));
+        }
         return (true, Some(cloud_routine_level(st.thinking)));
     }
     (thinking_for(st, reply), Some(st.thinking))
+}
+
+fn is_anthropic_model(model: &str) -> bool {
+    let lower = model.to_ascii_lowercase();
+    lower.contains("claude") || lower.starts_with("anthropic/")
 }
 
 fn cloud_routine_level(session: oxa_proto::ThinkingLevel) -> oxa_proto::ThinkingLevel {

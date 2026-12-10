@@ -190,7 +190,7 @@ fn launch(
         &DiscoverOpts {
             no_extensions: true,
             append_system_prompt: vec![
-                "Use outline to map unfamiliar files or directories, read_many for related source and test files, subagent for parallel read-only codebase research, edit_many or apply_patch for changes, and verify for targeted project checks. Keep the final response concise and report what the check actually verified."
+                "Run verify or read failing tests first; use outline (with query and include_body: true) instead of reading unrelated files, read_many for related files, subagent for parallel read-only research, and apply_patch or edit_many with check: \"targeted\" to edit and verify in one call. Keep the final response concise and report what the check verified."
                     .into(),
             ],
             ..Default::default()
