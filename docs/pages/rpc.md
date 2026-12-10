@@ -156,3 +156,20 @@ The `oxa-rpc` crate has a client for driving `oxa --mode rpc` from Rust. It star
 ## Compatibility
 
 The record shapes follow the earlier agent's JSON and RPC formats field for field. oxa adds events and commands (`set_mode`, `tool_repair`, `cache_miss`), and clients should ignore fields and events they do not know.
+
+## Host-managed sessions
+
+`cargo build --release --locked -p oxa-host` builds the runner used by an external
+supervisor. It runs in the supervisor-selected working directory. The first line
+of stdin is a private launch record with protocol version 1, an absolute
+`stateDir`, `sessionId`, optional `resume`, `access`, a numeric loopback
+Chat Completions `endpoint` ending in `/v1`, optional bearer `token`, `model`,
+`contextWindow` and `maxOutput`. The optional `remote`, `reasoning` and
+`images` model flags default to false. The token belongs on the private pipe.
+
+`host_ready` confirms the session, model and permission mode, including whether
+model Bash is available. Subsequent commands use ordinary RPC framing. Prompts
+are literal text. The launch fixes the session, model and access. The host can
+read history and usage, submit and steer prompts, respond to dialogs, compact
+and abort. Closing the pipe cancels work that is still running. The separate
+runner uses the same agent loop and session store as the standalone binary.

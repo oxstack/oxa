@@ -12,7 +12,7 @@ members = [
     "oxa-core",
     "oxa-tui",
     "oxa-interactive", "oxa-rpc", "oxa-export",
-    "oxa-cli", "oxa-work",
+    "oxa-cli", "oxa-host", "oxa-work",
     "oxa-fake", "oxa-parity",
     "oxc-gateway",
     "oxc-local",

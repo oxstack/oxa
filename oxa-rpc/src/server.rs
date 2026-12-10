@@ -358,7 +358,7 @@ impl Front {
             }
         };
         let mut gate = lock(&self.gate);
-        if self.command_name(&text).is_some() {
+        if !cmd_run::literal_prompt(cmd) && self.command_name(&text).is_some() {
             // pi (agent-session.ts `prompt`): an extension command runs instead of a prompt
             // and the prompt answers `handled` once the handler has returned; no run starts
             // for it, so no `agent_settled` is owed (unless the command triggers a turn).
@@ -768,7 +768,7 @@ fn session_loop(
 }
 
 /// Reads commands until EOF, answering each one as the front does.
-fn read_commands(mut input: Box<dyn BufRead + Send>, front: &Front) {
+fn read_commands(mut input: Box<dyn BufRead + Send>, front: &Front, hosted: bool) {
     let mut line: Vec<u8> = Vec::new();
     loop {
         line.clear();
@@ -795,7 +795,36 @@ fn read_commands(mut input: Box<dyn BufRead + Send>, front: &Front) {
             continue;
         }
         match parse_command(text) {
-            Ok(cmd) => front.accept(cmd),
+            Ok(mut cmd) => {
+                if hosted {
+                    // The supervising host owns the selected session, route and permissions.
+                    // An operator message is literal text, including leading slash commands.
+                    match cmd.kind.as_str() {
+                        "prompt" => cmd.body["literal"] = Value::Bool(true),
+                        "get_state"
+                        | "get_messages"
+                        | "get_session_stats"
+                        | "compact"
+                        | "steer"
+                        | "follow_up"
+                        | "abort"
+                        | "abort_retry"
+                        | "clear_queue"
+                        | "extension_ui_response" => {}
+                        _ => {
+                            front.reply(
+                                &cmd,
+                                Err(OxaError::new(
+                                    codes::INVALID,
+                                    "command is not available in a host-managed session",
+                                )),
+                            );
+                            continue;
+                        }
+                    }
+                }
+                front.accept(cmd);
+            }
             Err(e) => {
                 front.record_error(&e);
                 write_out(&front.out, &parse_error(&e));
@@ -833,9 +862,30 @@ pub fn serve_outcome_gated(
         input,
         out,
         control_lane,
+        false,
         #[cfg(target_os = "linux")]
         Arc::new(|_, with_lease| with_lease(None)),
     )
+}
+
+/// Serve the host-assigned session over private stdio, with host-owned controls.
+pub fn serve_hosted(
+    session: Session,
+    dirs: oxa_config::Dirs,
+    input: Box<dyn BufRead + Send>,
+    out: Out,
+) -> Result<i32, OxaError> {
+    serve_inner(
+        session,
+        dirs,
+        input,
+        out,
+        false,
+        true,
+        #[cfg(target_os = "linux")]
+        Arc::new(|_, with_lease| with_lease(None)),
+    )
+    .map(|outcome| outcome.exit_code())
 }
 
 /// Serve an assigned session using the frontend's existing guarded lease read.
@@ -848,7 +898,7 @@ pub fn serve_outcome_with_steering_authority(
     authority: Arc<oxa_core::goal::SteeringAuthority>,
 ) -> Result<RunOutcome, OxaError> {
     session.bind_lead_steering_authority(authority.clone());
-    serve_inner(session, dirs, input, out, true, authority)
+    serve_inner(session, dirs, input, out, true, false, authority)
 }
 
 fn serve_inner(
@@ -857,6 +907,7 @@ fn serve_inner(
     input: Box<dyn BufRead + Send>,
     out: Out,
     control_lane: bool,
+    hosted: bool,
     #[cfg(target_os = "linux")] steering_authority: Arc<oxa_core::goal::SteeringAuthority>,
 ) -> Result<RunOutcome, OxaError> {
     let handle = session.handle();
@@ -940,7 +991,11 @@ fn serve_inner(
     let reader = match thread::Builder::new()
         .name("oxa-rpc-input".to_string())
         .spawn(move || {
-            read_commands(input, &front);
+            read_commands(input, &front, hosted);
+            if hosted {
+                // A closed owner pipe also tears down an active provider or tool request.
+                front.handle.abort();
+            }
             input_router.close();
             {
                 let mut gate = lock(&front.gate);

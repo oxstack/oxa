@@ -577,6 +577,7 @@ pub struct HttpEngine {
     use_max_completion_tokens: bool,
     /// Reuse a discovery catalog for the next named lookup, typically startup model selection.
     catalog: Arc<Mutex<Option<Value>>>,
+    managed_model: Option<Arc<EngineInfo>>,
     /// Wave D D4: model ids the controller advertised as `remote` in the last info call. Their
     /// requests skip the local X-Oxe-* hints and local-only body fields.
     remote_models: Arc<Mutex<HashSet<String>>>,
@@ -600,6 +601,7 @@ impl HttpEngine {
             compatible_model: Default::default(),
             use_max_completion_tokens: false,
             catalog: Arc::default(),
+            managed_model: None,
             remote_models: Arc::new(Mutex::new(HashSet::new())),
             handshake: Arc::default(),
         })
@@ -625,10 +627,39 @@ impl HttpEngine {
         self
     }
 
+    /// Use one model already resolved by a supervising host. The supervisor owns
+    /// the catalog and pins this endpoint to the same model for its lifetime.
+    pub fn with_managed_model(mut self, info: EngineInfo) -> Result<Self, OxaError> {
+        if !self.url.has_openai_base()
+            || info.model.is_empty()
+            || info.models.as_slice() != [info.model.as_str()]
+            || info.limits_for != info.model
+        {
+            return Err(OxaError::new(
+                codes::INVALID,
+                "invalid managed Chat Completions model",
+            ));
+        }
+        self.managed_model = Some(Arc::new(info));
+        Ok(self)
+    }
+
     pub fn with_opts(mut self, opts: StreamOpts, connect_retries: u32) -> HttpEngine {
         self.opts = opts;
         self.connect_retries = connect_retries;
         self
+    }
+
+    fn check_managed_model(&self, target: Option<&str>) -> Result<(), OxaError> {
+        if let (Some(info), Some(target)) = (&self.managed_model, target) {
+            if target != info.model {
+                return Err(OxaError::new(
+                    codes::NOT_FOUND,
+                    "model is outside the managed route",
+                ));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -657,6 +688,10 @@ impl HttpEngine {
 
 impl Engine for HttpEngine {
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError> {
+        if let Some(info) = &self.managed_model {
+            self.check_managed_model(target)?;
+            return Ok((**info).clone());
+        }
         let target = target.filter(|id| !id.is_empty());
         if let Some(id) = target {
             let catalog = self.catalog.lock().unwrap_or_else(|p| p.into_inner()).take();
@@ -726,6 +761,7 @@ impl Engine for HttpEngine {
         cancel: &CancelToken,
         on: &mut dyn FnMut(StreamEvent),
     ) -> Result<AssistantTurn, OxaError> {
+        self.check_managed_model(Some(r.model))?;
         let dialect = if self.standard.load(Ordering::Relaxed) {
             ChatDialect::Standard
         } else if self.is_remote(r.model) {

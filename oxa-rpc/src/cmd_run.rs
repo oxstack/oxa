@@ -129,6 +129,10 @@ fn run_prompt(cx: &mut RpcCx, cmd: &RpcCommand) -> Result<Value, OxaError> {
     let text = str_field(cmd, "message")?.to_string();
     let mut sink = OutSink(cx.out.clone());
     let mut ui = rpc_ui(cx);
+    if literal_prompt(cmd) {
+        cx.session.prompt_literal(text, &mut sink, &mut ui)?;
+        return Ok(Value::Null);
+    }
     let command = match oxa_core::expand_input(cx.session.inner(), &text) {
         oxa_core::Expanded::Hook { .. } => true,
         // oxa: a built-in runs headless; its lines are `notice` records.
@@ -149,6 +153,10 @@ fn run_prompt(cx: &mut RpcCx, cmd: &RpcCommand) -> Result<Value, OxaError> {
     } else {
         Value::Null
     })
+}
+
+pub(crate) fn literal_prompt(cmd: &RpcCommand) -> bool {
+    cmd.body["literal"].as_bool() == Some(true)
 }
 
 fn new_session(cx: &mut RpcCx) -> Result<Value, OxaError> {

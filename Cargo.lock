@@ -1308,6 +1308,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxa-host"
+version = "0.2.1"
+dependencies = [
+ "oxa-config",
+ "oxa-core",
+ "oxa-engine",
+ "oxa-perm",
+ "oxa-proto",
+ "oxa-resources",
+ "oxa-rpc",
+ "oxa-sandbox",
+ "oxa-session",
+ "oxa-tools",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "oxa-http"
 version = "0.2.1"
 dependencies = [
