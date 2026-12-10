@@ -1226,13 +1226,11 @@ fn prepare(
             }
         }
     };
-    let table_mode = match level {
+    let table_mode = a.permission_mode.or_else(|| match level {
         PermissionMode::Plan => Some(Mode::Plan),
         PermissionMode::Ask => Some(Mode::Ask),
-        PermissionMode::Standard | PermissionMode::Auto => {
-            a.permission_mode.or_else(|| a.level.map(|_| Mode::Workspace))
-        }
-    };
+        PermissionMode::Standard | PermissionMode::Auto => a.level.map(|_| Mode::Workspace),
+    });
     let yolo = oxa_proto::YoloSwitch::new(level.autonomy());
     let yolo_level = matches!(level, oxa_proto::PermissionMode::Standard);
     // Keep the configured policy separate from the live yolo override. If the user leaves

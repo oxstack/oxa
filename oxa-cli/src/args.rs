@@ -1029,17 +1029,16 @@ fn parse_flag(
             no_value(inline, flag)?;
             a.sandbox = Some(flag == "--sandbox");
         }
-        "--standard" | "--yolo" => {
+        "--standard" | "--yolo" | "--auto" | "--ask" => {
             no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Standard);
-        }
-        "--auto" => {
-            no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Auto);
-        }
-        "--ask" => {
-            no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Ask);
+            if a.permission_mode != Some(Mode::Plan) {
+                a.permission_mode = None;
+            }
+            a.level = Some(match flag {
+                "--auto" => PermissionMode::Auto,
+                "--ask" => PermissionMode::Ask,
+                _ => PermissionMode::Standard,
+            });
         }
         _ => return parse_extension_or_unknown(a, argv, i, flag, inline, ext),
     }

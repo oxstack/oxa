@@ -627,6 +627,10 @@ fn last_permission_flag_wins_over_an_earlier_yolo() {
     }
     let a = parse(&["--permission-mode", "ask", "--yolo"]);
     assert_eq!(a.level, Some(PermissionMode::Standard));
+    assert_eq!(a.permission_mode, None);
+    let a = parse(&["--permission-mode", "workspace", "--ask"]);
+    assert_eq!(a.level, Some(PermissionMode::Ask));
+    assert_eq!(a.permission_mode, None);
 }
 
 #[test]
