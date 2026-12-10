@@ -97,14 +97,14 @@ pub fn hosted_tools(shell: ShellConfig, jobs: Arc<JobRegistry>, shell_available:
     let mut tools = builtin_tools();
     let bash = Arc::new(BashTool::with_shell_and_jobs(shell, jobs));
     tools[1] = bash.clone();
-    tools.push(Arc::new(read::ReadManyTool::new()));
     tools.push(Arc::new(edit::EditManyTool::new(shell_available.then_some(bash))));
-    add_patch_tool(&mut tools, shell_available);
+    add_workflow_tools(&mut tools, shell_available);
     tools
 }
 
-/// Add the same native patch tool to hosted and standalone sessions.
-pub fn add_patch_tool(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
+/// Add batched reads and native patches to hosted and standalone lead sessions.
+pub fn add_workflow_tools(tools: &mut Vec<Arc<dyn Tool>>, shell_available: bool) {
+    tools.push(Arc::new(read::ReadManyTool::new()));
     let verifier = if shell_available {
         tools.iter().find(|tool| tool.spec().name == "bash").cloned()
     } else {

@@ -271,6 +271,7 @@ fn all_tools() -> Vec<String> {
         "grep",
         "ls",
         "read",
+        "read_many",
         "wait",
         "write",
     ])
@@ -1060,7 +1061,7 @@ fn cli_027() {
         &["-p", "--no-session", "-t", "-ls", "x"],
     ));
     let reqs = server.requests();
-    assert_eq!(tool_names(&reqs[0]), names(&["read", "ls"]));
+    assert_eq!(tool_names(&reqs[0]), names(&["read", "read_many", "ls"]));
     let minus = tool_names(&reqs[1]);
     assert!(!minus.contains(&"ls".to_string()) && minus.contains(&"read".to_string()));
     // Lead defaults include ask plus subagent when an agent is configured.
@@ -1072,6 +1073,7 @@ fn cli_027() {
         "find",
         "grep",
         "read",
+        "read_many",
         "subagent",
         "wait",
         "write",

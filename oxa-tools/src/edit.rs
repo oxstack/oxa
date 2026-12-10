@@ -398,6 +398,7 @@ impl Tool for EditManyTool {
         } else if let Some((verifier, check)) = check {
             crate::bash::apply_verification(
                 &mut result,
+                &check,
                 verifier.run(&check, cx, live),
                 "The edits were saved.",
             );

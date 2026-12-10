@@ -1,5 +1,5 @@
 //! `done` setting (issue #104): shell commands oxa runs itself before it reports completion.
-//! A run that edited files (`edit` / `write` succeeded, or a `bash`, sub-agent, MCP or extension
+//! A run that edited files (a file tool saved a change, or a `bash`, sub-agent, MCP or extension
 //! tool call changed the work folder) and is about to stop runs them in the session sandbox; a failure goes back to the model as a user
 //! message, at most [`MAX_ROUNDS`] times. An entry `in <dir>: <command>` runs in `<dir>`, a folder
 //! of the session folder, instead of in the session folder itself.
@@ -46,16 +46,15 @@ pub(crate) struct DoneState {
 /// tracks the state: nothing is asked from here.
 #[derive(Default)]
 pub(crate) struct Proof {
-    /// A file changed in this run: a successful edit or write, or a bash-like call that changed
-    /// the work folder.
-    edited: bool,
+    /// Run-local revision advanced by observed file changes.
+    revision: u64,
     /// A passing check ran after the last change.
     checked: bool,
 }
 
 impl Proof {
     fn changed(&mut self) {
-        self.edited = true;
+        self.revision += 1;
         self.checked = false;
     }
 
@@ -65,13 +64,13 @@ impl Proof {
 
     /// A file changed in this run (FH-N2: a closing question after edits is not an open task).
     pub(crate) fn edited(&self) -> bool {
-        self.edited
+        self.revision != 0
     }
 
     /// The run changed files and no check has passed since the last change. Read by
     /// [`finish_decision`].
     pub(crate) fn unproven(&self) -> bool {
-        self.edited && !self.checked
+        self.edited() && !self.checked
     }
 }
 
@@ -205,9 +204,23 @@ fn git_fingerprint(cwd: &Path) -> Option<u64> {
     Some(h.finish())
 }
 
+fn saved_files(result: &CallResult) -> bool {
+    match result.tool_name.as_str() {
+        "edit" | "write" => !result.is_error,
+        "apply_patch" | "edit_many" => result.ui["files"]
+            .as_array()
+            .is_some_and(|files| !files.is_empty()),
+        _ => false,
+    }
+}
+
+fn check_exited_successfully(ui: &oxa_proto::Value) -> bool {
+    ui["exit"].as_i64() == Some(0) && ui["timedOut"] != true && ui["detached"] != true
+}
+
 impl DoneState {
     fn observe_tree(&mut self, now: Option<u64>, file_edit: bool) {
-        // In a mixed batch, note_proof has already used call order to decide whether a check
+        // In a mixed batch, note_results has already used call order to decide whether a check
         // followed the edit. Keep that decision and only synchronize the observed tree here.
         if file_edit {
             self.tree = now;
@@ -218,36 +231,36 @@ impl DoneState {
         }
     }
 
-    pub(crate) fn note_edits(&mut self, results: &[CallResult]) {
-        if results
-            .iter()
-            .any(|r| !r.is_error && (r.tool_name == "edit" || r.tool_name == "write"))
-        {
-            self.dirty = true;
-        }
-    }
-
-    /// One batch, in call order (`calls` and `results` line up): a successful edit or write is a
-    /// change; a successful bash call that runs a test or check after the last change proves it.
-    pub(crate) fn note_proof(&mut self, calls: &[ToolCall], results: &[CallResult]) {
+    /// Record edits and verification in call order, including writes saved before a failed check.
+    pub(crate) fn note_results(&mut self, calls: &[ToolCall], results: &mut [CallResult]) {
         for (call, res) in calls.iter().zip(results) {
+            if saved_files(res) {
+                self.dirty = true;
+                self.proof.changed();
+            }
             if res.is_error {
                 continue;
             }
             match res.tool_name.as_str() {
-                "edit" | "write" => self.proof.changed(),
-                "bash" => {
-                    let args = serde_json::from_str::<serde_json::Value>(&call.args_raw).ok();
-                    let exited_zero = res.ui["exit"].as_i64() == Some(0) && res.ui["timedOut"] != true;
-                    // A detached part ran without its output or exit status being seen.
-                    let detached = res.ui["detached"] == true;
-                    if exited_zero
-                        && !detached
-                        && args
-                            .as_ref()
-                            .is_some_and(|args| crate::think::executed_check(&call.name, args).is_some())
+                "bash" if check_exited_successfully(&res.ui) => {
+                    if serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
+                        .is_ok_and(|args| crate::think::executed_check("bash", &args).is_some())
                     {
                         self.proof.passed();
+                    }
+                }
+                "apply_patch" | "edit_many" if check_exited_successfully(&res.ui["check"]) => {
+                    if crate::think::executed_check("bash", &res.ui["check"]).is_some() {
+                        self.proof.passed();
+                    }
+                    let revision = self.proof.revision;
+                    res.ui["check"]["editRevision"] = serde_json::json!(revision);
+                    if let Some(text) = &mut res.msg.content {
+                        use std::fmt::Write;
+                        let _ = write!(
+                            text,
+                            "\nCheck completed after recorded edit {revision} in this run."
+                        );
                     }
                 }
                 _ => {}
@@ -266,10 +279,8 @@ impl DoneState {
     /// After a batch with any tool that may change files (`bash`, sub-agent, MCP and extension
     /// tools; not the read-only built-ins): a changed work folder counts as an edit.
     pub(crate) fn note_bash(&mut self, st: &SessionState, results: &[CallResult]) {
-        const READ_ONLY: [&str; 4] = ["read", "grep", "find", "ls"];
-        let file_edit = results
-            .iter()
-            .any(|r| !r.is_error && (r.tool_name == "edit" || r.tool_name == "write"));
+        const READ_ONLY: [&str; 5] = ["read", "read_many", "grep", "find", "ls"];
+        let file_edit = results.iter().any(saved_files);
         // Already dirty and unproven: a look at the tree cannot change the answer.
         if (self.dirty && !self.proof.checked)
             || self.tree.is_none()
@@ -888,8 +899,49 @@ mod tests {
             warn: false,
         };
 
-        state.note_proof(&[call], &[result]);
+        state.note_results(&[call], &mut [result]);
 
+        assert!(state.proof.unproven());
+    }
+
+    #[test]
+    fn batch_check_proves_only_the_edits_saved_before_it() {
+        let call = ToolCall {
+            id: "patch".into(),
+            name: "apply_patch".into(),
+            args_raw: "{}".into(),
+        };
+        let result = |error, check| CallResult {
+            msg: oxa_proto::WireMsg::tool_result("patch", "Saved"),
+            tool_name: "apply_patch".into(),
+            is_error: error,
+            ui: serde_json::json!({ "files": [{ "path": "main.rs" }], "check": check }),
+            warn: false,
+        };
+        let mut state = DoneState::default();
+        let mut passed = [result(
+            false,
+            serde_json::json!({ "command": "cargo test", "exit": 0 }),
+        )];
+        state.note_results(std::slice::from_ref(&call), &mut passed);
+        assert!(state.dirty);
+        assert!(!state.proof.unproven());
+        assert_eq!(passed[0].ui["check"]["editRevision"], 1);
+
+        let mut detached = [result(
+            true,
+            serde_json::json!({ "command": "cargo test", "exit": 0, "detached": true }),
+        )];
+        state.note_results(std::slice::from_ref(&call), &mut detached);
+        assert!(state.proof.unproven());
+        assert!(detached[0].ui["check"]["editRevision"].is_null());
+
+        let mut failed = [result(
+            true,
+            serde_json::json!({ "command": "cargo test", "exit": 1 }),
+        )];
+        state.note_results(&[call], &mut failed);
+        assert_eq!(state.proof.revision, 3);
         assert!(state.proof.unproven());
     }
 }

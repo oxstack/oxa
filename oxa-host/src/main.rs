@@ -189,10 +189,6 @@ fn launch(
         &settings,
         &DiscoverOpts {
             no_extensions: true,
-            append_system_prompt: vec![
-                "Use read_many for related source and test files, and edit_many for changes spanning existing files. For coding changes, run the relevant project check when bash is available. Keep the final response concise and report what the check actually verified."
-                    .into(),
-            ],
             ..Default::default()
         },
     );

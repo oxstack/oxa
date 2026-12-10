@@ -845,7 +845,11 @@ fn tools_018() {
 fn tools_019() {
     let env = TestEnv::new();
     let mut lead: Vec<String> = ALL_SEVEN.iter().map(|s| s.to_string()).collect();
-    lead.extend(["apply_patch".to_string(), "ask".to_string()]);
+    lead.extend([
+        "apply_patch".to_string(),
+        "ask".to_string(),
+        "read_many".to_string(),
+    ]);
     // K5a: the worker tool is on by default (`oxa.workers.enabled` true) in a parent session.
     lead.push("worker".to_string());
     lead.sort();
@@ -891,7 +895,7 @@ fn tools_019() {
     );
     assert_eq!(
         offered(&env, &["-t", "re*"]),
-        vec!["read".to_string()],
+        vec!["read".to_string(), "read_many".to_string()],
         "glob allowlist"
     );
     let mut no_bash = all.clone();
@@ -1100,6 +1104,31 @@ fn tools_024() {
 }
 
 #[test]
+fn batched_read_keeps_each_file_visible_under_the_output_cap() {
+    let env = TestEnv::new();
+    env.write(
+        "home/.oxa/agent/settings.json",
+        r#"{"oxa":{"toolOutputCap":4096}}"#,
+    );
+    for path in ["alpha", "beta", "gamma"] {
+        env.write(
+            &format!("work/{path}.txt"),
+            &format!("line in {path} with ordinary file content\n").repeat(400),
+        );
+    }
+    let result = run_one(
+        &env,
+        "read_many",
+        r#"{"paths":["alpha.txt","beta.txt","gamma.txt"]}"#,
+        &["--tools", "read,read_many"],
+    );
+    for path in ["alpha", "beta", "gamma"] {
+        assert!(result.contains(&format!("== {path}.txt ==")), "{result}");
+        assert!(result.contains(&format!("line in {path}")), "{result}");
+    }
+}
+
+#[test]
 fn native_multi_file_patch_preflights_and_verifies_on_standalone_cli() {
     let env = TestEnv::new();
     let work = env.work();
@@ -1138,6 +1167,12 @@ fn native_multi_file_patch_preflights_and_verifies_on_standalone_cli() {
         "apply_patch,bash",
     );
     assert!(result.contains("Verification passed."), "{result}");
+    assert!(result.contains("Check command: test"), "{result}");
+    assert!(result.contains("Exit status: 0"), "{result}");
+    assert!(
+        result.contains("Check completed after recorded edit 1"),
+        "{result}"
+    );
     assert_eq!(
         std::fs::read_to_string(work.join("nested/new.txt")).unwrap(),
         "new file\n"

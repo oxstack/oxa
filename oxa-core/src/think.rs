@@ -401,9 +401,9 @@ pub(crate) fn observe(
 /// What a tool does, for the escalation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CallClass {
-    /// Changes a file: `edit`, `write`.
+    /// Changes files with a built-in file tool.
     Write,
-    /// Reads without side effects: `read`, `grep`, `find`, `ls`.
+    /// Inspects files without side effects.
     Read,
     Other,
 }
@@ -411,8 +411,8 @@ enum CallClass {
 impl CallClass {
     fn of(name: &str) -> CallClass {
         match name {
-            "edit" | "write" => CallClass::Write,
-            "read" | "grep" | "find" | "ls" => CallClass::Read,
+            "edit" | "write" | "apply_patch" | "edit_many" => CallClass::Write,
+            "read" | "read_many" | "grep" | "find" | "ls" => CallClass::Read,
             _ => CallClass::Other,
         }
     }

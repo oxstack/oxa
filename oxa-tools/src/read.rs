@@ -65,6 +65,10 @@ impl Tool for ReadManyTool {
         &self.0
     }
 
+    fn default_selected(&self) -> bool {
+        true
+    }
+
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
         crate::file_batch(args, "paths")?
             .iter()
@@ -87,6 +91,8 @@ impl Tool for ReadManyTool {
             tune: ToolTune {
                 image_input: false,
                 output_cap_bytes: file_budget as u32,
+                // A standalone read's first-page shortcut can exceed this batch's per-file cap.
+                read_page_lines: 0,
                 ..cx.tune
             },
             hidden: cx.hidden.clone(),

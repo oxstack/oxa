@@ -128,7 +128,7 @@ impl Tool for PatchTool {
         };
         if let Some((verifier, args)) = check {
             let check = verifier.run(&args, cx, live);
-            crate::bash::apply_verification(&mut result, check, "The patch was saved.");
+            crate::bash::apply_verification(&mut result, &args, check, "The patch was saved.");
         }
         result
     }

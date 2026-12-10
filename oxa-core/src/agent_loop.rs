@@ -755,11 +755,12 @@ fn run_inner(
                 goal.note_tools();
             }
             // A reply cut by the output limit may carry truncated arguments: fail, never run.
-            let results = if turn.finish == Finish::Length {
+            let mut results = if turn.finish == Finish::Length {
                 fail_truncated_calls(st, &calls, sink, ui)
             } else {
                 run_calls(st, &calls, sink, ui)
             };
+            done.note_results(&calls, &mut results);
             let mut tool_msgs = Vec::with_capacity(results.len());
             let mut tool_entries = Vec::with_capacity(results.len());
             for r in &results {
@@ -792,9 +793,7 @@ fn run_inner(
                 tool_msgs.push(msg);
             }
             idle_streak = 0;
-            done.note_edits(&results);
             st.stats.ci_polls += results.iter().filter(|r| r.ui["ciPoll"] == true).count() as u32;
-            done.note_proof(&calls, &results);
             done.note_bash(st, &results);
             crate::exec::note_stored_images(st, &results, sink)?;
             // Adaptive thinking (`think.rs`): the batch decides the next follow-up.
