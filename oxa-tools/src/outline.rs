@@ -1,0 +1,798 @@
+//! Fast, zero-dependency structural code outliner (`outline` tool).
+//!
+//! Extracts symbol definitions with exact 1-based `[start-end]` line ranges for source files
+//! and `.gitignore`-respecting directories in parallel. Deterministic (W4) and respects
+//! `PathGuard` / `checked::open` / `PathFilter`.
+
+use crate::descriptions::{self, errors, limits};
+use oxa_proto::{Access, Tool, ToolCtx, ToolOutput, ToolSpec, Value};
+use std::fmt::Write as _;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+
+/// Maximum files outlined when expanding directories in a single call.
+const MAX_DIR_FILES: usize = 64;
+/// Maximum file size scanned for outlining (1 MiB).
+const MAX_FILE_BYTES: u64 = 1024 * 1024;
+/// Maximum characters kept per signature line.
+const MAX_SIG_CHARS: usize = 120;
+
+pub(crate) struct OutlineTool(ToolSpec);
+
+impl OutlineTool {
+    pub(crate) fn new() -> Self {
+        Self(crate::spec_of(&descriptions::OUTLINE))
+    }
+}
+
+impl Tool for OutlineTool {
+    fn spec(&self) -> &ToolSpec {
+        &self.0
+    }
+
+    fn default_selected(&self) -> bool {
+        true
+    }
+
+    fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
+        let paths = parse_paths(args)?;
+        Ok(paths
+            .into_iter()
+            .map(|p| Access::Read(crate::resolve_tool_path(cx, p)))
+            .collect())
+    }
+
+    fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
+        let raw_paths = match parse_paths(args) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::error(e),
+        };
+        if cx.cancel.is_cancelled() {
+            return ToolOutput::error(errors::ABORTED);
+        }
+        let total_cap = if cx.tune.output_cap_bytes > 0 {
+            cx.tune.output_cap_bytes as usize
+        } else {
+            limits::TOOL_OUTPUT_CAP_DEFAULT
+        };
+
+        // Expand directories (deterministically sorted) into concrete (display_path, abs_path) items.
+        let mut items: Vec<(String, PathBuf)> = Vec::new();
+        let mut errors_out: Vec<(String, String)> = Vec::new();
+        let mut truncated_dir = false;
+        for &raw in &raw_paths {
+            let abs = crate::resolve_tool_path(cx, raw);
+            let meta = match std::fs::metadata(&abs) {
+                Ok(m) => m,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    errors_out.push((raw.to_string(), errors::path_not_found(raw)));
+                    continue;
+                }
+                Err(e) => {
+                    errors_out.push((raw.to_string(), format!("Cannot read {raw}: {e}")));
+                    continue;
+                }
+            };
+            if meta.is_dir() {
+                if let Some(filter) = &cx.hidden {
+                    if filter.hides(&abs) {
+                        errors_out.push((raw.to_string(), format!("Access denied: {raw}")));
+                        continue;
+                    }
+                }
+                let mut found = collect_dir_files(&abs, cx);
+                found.sort();
+                for path in found {
+                    if items.len() >= MAX_DIR_FILES {
+                        truncated_dir = true;
+                        break;
+                    }
+                    let rel = path
+                        .strip_prefix(cx.cwd)
+                        .unwrap_or(&path)
+                        .to_string_lossy()
+                        .into_owned();
+                    items.push((rel, path));
+                }
+            } else if meta.is_file() {
+                items.push((raw.to_string(), abs));
+            } else {
+                errors_out.push((raw.to_string(), format!("Not a file or directory: {raw}")));
+            }
+        }
+
+        if items.is_empty() && !errors_out.is_empty() {
+            let text = errors_out
+                .iter()
+                .map(|(p, e)| format!("== {p} ==\n{e}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            return ToolOutput::error(text);
+        }
+
+        let outlined = outline_parallel(&items, cx);
+        let mut out = String::new();
+        for (path, err) in &errors_out {
+            let _ = writeln!(out, "== {path} ==\n{err}");
+        }
+        let mut omitted_files = 0usize;
+        for ((display, _), res) in items.iter().zip(outlined) {
+            let section = match res {
+                Ok(text) => format!("== {display} ==\n{text}\n"),
+                Err(err) => format!("== {display} ==\n{err}\n"),
+            };
+            if out.len() + section.len() > total_cap.saturating_sub(128) && !out.is_empty() {
+                omitted_files += 1;
+                continue;
+            }
+            out.push_str(&section);
+        }
+        if truncated_dir || omitted_files > 0 {
+            let mut notes = Vec::new();
+            if truncated_dir {
+                notes.push(format!("directory walk capped at {MAX_DIR_FILES} source files"));
+            }
+            if omitted_files > 0 {
+                notes.push(format!("{omitted_files} more file(s) omitted due to output cap"));
+            }
+            let _ = write!(out, "\n[{}; pass specific paths to narrow.]", notes.join("; "));
+        }
+        if out.is_empty() {
+            out.push_str("(no source files found)");
+        }
+        ToolOutput::ok(out)
+    }
+}
+
+fn parse_paths(args: &Value) -> Result<Vec<&str>, String> {
+    if let Some(arr) = args.get("paths").and_then(Value::as_array) {
+        if arr.is_empty() || arr.len() > 16 {
+            return Err("paths must contain between 1 and 16 entries".into());
+        }
+        let mut out = Vec::with_capacity(arr.len());
+        for v in arr {
+            let s = v
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| "paths must contain nonempty strings".to_string())?;
+            out.push(s);
+        }
+        return Ok(out);
+    }
+    if let Some(single) = args.get("path").and_then(Value::as_str).filter(|s| !s.is_empty()) {
+        return Ok(vec![single]);
+    }
+    Err("outline requires paths (array of 1..=16 paths) or path".into())
+}
+
+fn collect_dir_files(dir: &Path, cx: &ToolCtx) -> Vec<PathBuf> {
+    let mut builder = ignore::WalkBuilder::new(dir);
+    builder
+        .hidden(true)
+        .git_ignore(true)
+        .git_global(true)
+        .git_exclude(true)
+        .sort_by_file_path(|a, b| a.cmp(b));
+    let mut files = Vec::new();
+    for entry in builder.build().flatten() {
+        if cx.cancel.is_cancelled() {
+            break;
+        }
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.into_path();
+        if let Some(filter) = &cx.hidden {
+            if filter.hides(&path) {
+                continue;
+            }
+        }
+        if detect_lang(&path).is_some() {
+            files.push(path);
+        }
+    }
+    files
+}
+
+fn outline_parallel(items: &[(String, PathBuf)], cx: &ToolCtx) -> Vec<Result<String, String>> {
+    const MAX_THREADS: usize = 8;
+    if items.len() <= 1 {
+        return items
+            .iter()
+            .map(|(disp, abs)| outline_one(disp, abs, cx))
+            .collect();
+    }
+    let mut results: Vec<Option<Result<String, String>>> = (0..items.len()).map(|_| None).collect();
+    let workers = items.len().min(MAX_THREADS);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots = std::sync::Mutex::new(&mut results);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if cx.cancel.is_cancelled() {
+                    break;
+                }
+                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some((disp, abs)) = items.get(idx) else {
+                    break;
+                };
+                let res = outline_one(disp, abs, cx);
+                slots.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(res);
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|s| s.unwrap_or_else(|| Err(errors::ABORTED.to_string())))
+        .collect()
+}
+
+fn outline_one(display: &str, abs: &Path, cx: &ToolCtx) -> Result<String, String> {
+    let mut file = crate::checked::open(cx, abs).map_err(|e| format!("Cannot read {display}: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Cannot stat {display}: {e}"))?;
+    if meta.len() > MAX_FILE_BYTES {
+        return Err(format!("File too large to outline ({} bytes)", meta.len()));
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.read_to_end(&mut bytes)
+        .map_err(|e| format!("Cannot read {display}: {e}"))?;
+    if bytes.iter().take(8192).any(|&b| b == 0) {
+        return Err(errors::read_binary_refused(display));
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let lang = detect_lang(abs).unwrap_or(Lang::Generic);
+    let symbols = extract_symbols(&text, lang);
+    let total_lines = text.lines().count();
+    if symbols.is_empty() {
+        return Ok(format!("({total_lines} lines, no top-level symbols detected)"));
+    }
+    let mut out = String::new();
+    for sym in symbols {
+        let indent = "  ".repeat(sym.depth.min(3));
+        if sym.end_line > sym.start_line {
+            let _ = writeln!(out, "{indent}{}-{}: {}", sym.start_line, sym.end_line, sym.sig);
+        } else {
+            let _ = writeln!(out, "{indent}{}: {}", sym.start_line, sym.sig);
+        }
+    }
+    if out.ends_with('\n') {
+        out.pop();
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Lang {
+    Rust,
+    JsTs,
+    Python,
+    Go,
+    CFamily,
+    Markdown,
+    Toml,
+    Generic,
+}
+
+fn detect_lang(path: &Path) -> Option<Lang> {
+    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    match ext.as_str() {
+        "rs" => Some(Lang::Rust),
+        "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::JsTs),
+        "py" | "pyi" => Some(Lang::Python),
+        "go" => Some(Lang::Go),
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "java" | "kt" | "swift" | "cs" => {
+            Some(Lang::CFamily)
+        }
+        "md" | "markdown" => Some(Lang::Markdown),
+        "toml" => Some(Lang::Toml),
+        _ => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Symbol {
+    start_line: usize,
+    end_line: usize,
+    depth: usize,
+    sig: String,
+}
+
+fn extract_symbols(text: &str, lang: Lang) -> Vec<Symbol> {
+    match lang {
+        Lang::Python => extract_python(text),
+        Lang::Markdown => extract_markdown(text),
+        Lang::Toml => extract_toml(text),
+        Lang::Rust | Lang::JsTs | Lang::Go | Lang::CFamily | Lang::Generic => extract_brace_lang(text, lang),
+    }
+}
+
+fn clean_sig(line: &str) -> String {
+    let trimmed = line.trim();
+    // Strip trailing `{` or `:` for clean display.
+    let trimmed = trimmed.trim_end_matches('{').trim_end_matches("where").trim();
+    if trimmed.chars().count() <= MAX_SIG_CHARS {
+        trimmed.to_string()
+    } else {
+        let cut: String = trimmed.chars().take(MAX_SIG_CHARS - 1).collect();
+        format!("{cut}…")
+    }
+}
+
+/// Extract symbols for brace-delimited languages (Rust, TS/JS, Go, C/C++/Java/Kotlin/Swift),
+/// tracking comments/strings and brace nesting so each symbol gets its exact closing line.
+fn extract_brace_lang(text: &str, lang: Lang) -> Vec<Symbol> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut symbols: Vec<Symbol> = Vec::new();
+    // Stack of open symbol indices waiting for their closing `}` at `target_depth`.
+    let mut open_syms: Vec<(usize, usize)> = Vec::new();
+    let mut depth: usize = 0;
+    let mut in_block_comment = false;
+
+    for (idx, &raw_line) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let (code, next_comment) = strip_comments_and_strings(raw_line, in_block_comment);
+        in_block_comment = next_comment;
+        let trimmed = code.trim();
+
+        let opens = code.bytes().filter(|&b| b == b'{').count();
+        let closes = code.bytes().filter(|&b| b == b'}').count();
+
+        // Only consider top-level (depth 0) or direct members (depth 1, e.g. methods inside impl/class).
+        if depth <= 1 && !trimmed.is_empty() && is_symbol_decl(trimmed, lang, depth) {
+            let sym_idx = symbols.len();
+            symbols.push(Symbol {
+                start_line: line_no,
+                end_line: line_no,
+                depth,
+                sig: clean_sig(raw_line),
+            });
+            // If this declaration opens a brace block on this line (or will on a following header line
+            // unless terminated by `;`), track its closing brace at `depth`.
+            if !trimmed.ends_with(';') {
+                if opens > closes {
+                    open_syms.push((sym_idx, depth));
+                } else if opens == 0 && !trimmed.ends_with(',') {
+                    // Multi-line signature whose `{` appears on a subsequent line.
+                    open_syms.push((sym_idx, depth));
+                }
+            }
+        }
+
+        // Update brace depth left-to-right so closing braces match inner symbols accurately.
+        for b in code.bytes() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth = depth.saturating_sub(1);
+                while let Some(&(sym_idx, target_depth)) = open_syms.last() {
+                    if depth <= target_depth {
+                        symbols[sym_idx].end_line = line_no;
+                        open_syms.pop();
+                    } else {
+                        break;
+                    }
+                }
+            } else if b == b';' {
+                // Close any pending multi-line signature that turned out to be a declaration (`;`)
+                // before opening a `{` block.
+                while let Some(&(sym_idx, target_depth)) = open_syms.last() {
+                    if depth == target_depth {
+                        symbols[sym_idx].end_line = line_no;
+                        open_syms.pop();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    symbols
+}
+
+fn is_symbol_decl(trimmed: &str, lang: Lang, depth: usize) -> bool {
+    match lang {
+        Lang::Rust => is_rust_decl(trimmed),
+        Lang::JsTs => is_js_ts_decl(trimmed, depth),
+        Lang::Go => is_go_decl(trimmed),
+        Lang::CFamily => is_c_family_decl(trimmed, depth),
+        _ => is_rust_decl(trimmed) || is_js_ts_decl(trimmed, depth) || is_go_decl(trimmed),
+    }
+}
+
+fn strip_rust_vis(mut s: &str) -> &str {
+    if let Some(rest) = s.strip_prefix("pub") {
+        if let Some(after) = rest.strip_prefix('(') {
+            if let Some(close) = after.find(')') {
+                s = after[close + 1..].trim_start();
+            }
+        } else if rest.starts_with(char::is_whitespace) {
+            s = rest.trim_start();
+        }
+    }
+    for kw in ["default ", "async ", "const ", "unsafe ", "extern "] {
+        while let Some(rest) = s.strip_prefix(kw) {
+            s = rest.trim_start();
+            if kw == "extern " && s.starts_with('"') {
+                if let Some(end) = s[1..].find('"') {
+                    s = s[end + 2..].trim_start();
+                }
+            }
+        }
+    }
+    s
+}
+
+fn is_rust_decl(trimmed: &str) -> bool {
+    if trimmed.starts_with('#') || trimmed.starts_with("//") {
+        return false;
+    }
+    let s = strip_rust_vis(trimmed);
+    s.starts_with("fn ")
+        || s.starts_with("struct ")
+        || s.starts_with("enum ")
+        || s.starts_with("trait ")
+        || s.starts_with("impl ")
+        || s.starts_with("impl<")
+        || s.starts_with("mod ")
+        || s.starts_with("type ")
+        || s.starts_with("macro_rules! ")
+}
+
+fn is_js_ts_decl(trimmed: &str, depth: usize) -> bool {
+    let mut s = trimmed;
+    for kw in ["export ", "default ", "declare ", "abstract ", "async "] {
+        if let Some(rest) = s.strip_prefix(kw) {
+            s = rest.trim_start();
+        }
+    }
+    if s.starts_with("function ")
+        || s.starts_with("function*")
+        || s.starts_with("class ")
+        || s.starts_with("interface ")
+        || s.starts_with("type ")
+        || s.starts_with("enum ")
+    {
+        return true;
+    }
+    if depth == 0 && (s.starts_with("const ") || s.starts_with("let ")) && s.contains("=>") {
+        return true;
+    }
+    // Class method inside depth 1 (`foo(a, b) {` or `async foo(...) {`).
+    if depth == 1
+        && !s.starts_with("if ")
+        && !s.starts_with("for ")
+        && !s.starts_with("while ")
+        && !s.starts_with("switch ")
+        && !s.starts_with("catch ")
+        && !s.starts_with("return ")
+    {
+        for kw in [
+            "public ",
+            "private ",
+            "protected ",
+            "static ",
+            "readonly ",
+            "async ",
+            "get ",
+            "set ",
+        ] {
+            if let Some(rest) = s.strip_prefix(kw) {
+                s = rest.trim_start();
+            }
+        }
+        if let Some(paren) = s.find('(') {
+            let name = &s[..paren];
+            if !name.is_empty()
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
+                && (s.ends_with('{') || s.contains("):"))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_go_decl(trimmed: &str) -> bool {
+    trimmed.starts_with("func ") || trimmed.starts_with("type ")
+}
+
+fn is_c_family_decl(trimmed: &str, depth: usize) -> bool {
+    if trimmed.starts_with('#')
+        || trimmed.starts_with("return ")
+        || trimmed.starts_with("if ")
+        || trimmed.starts_with("for ")
+        || trimmed.starts_with("while ")
+        || trimmed.starts_with("switch ")
+    {
+        return false;
+    }
+    if trimmed.contains("class ")
+        || trimmed.contains("struct ")
+        || trimmed.contains("interface ")
+        || trimmed.contains("enum ")
+        || trimmed.starts_with("namespace ")
+        || trimmed.starts_with("func ")
+        || trimmed.starts_with("fun ")
+    {
+        return !trimmed.ends_with(';');
+    }
+    // C/C++/Java function/method definition opening `{`
+    depth <= 1 && trimmed.contains('(') && trimmed.contains(')') && trimmed.ends_with('{')
+}
+
+fn extract_python(text: &str) -> Vec<Symbol> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut symbols: Vec<Symbol> = Vec::new();
+    // Stack of (sym_idx, indent_width).
+    let mut stack: Vec<(usize, usize)> = Vec::new();
+
+    for (idx, &raw) in lines.iter().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start_matches([' ', '\t']).len();
+        while let Some(&(sym_idx, sym_indent)) = stack.last() {
+            if indent <= sym_indent {
+                symbols[sym_idx].end_line = line_no.saturating_sub(1).max(symbols[sym_idx].start_line);
+                stack.pop();
+            } else {
+                break;
+            }
+        }
+        if trimmed.starts_with("class ") || trimmed.starts_with("def ") || trimmed.starts_with("async def ") {
+            let sym_idx = symbols.len();
+            symbols.push(Symbol {
+                start_line: line_no,
+                end_line: line_no,
+                depth: stack.len(),
+                sig: clean_sig(raw),
+            });
+            stack.push((sym_idx, indent));
+        }
+    }
+    let last = lines.len();
+    for (sym_idx, _) in stack {
+        symbols[sym_idx].end_line = last.max(symbols[sym_idx].start_line);
+    }
+    symbols
+}
+
+fn extract_markdown(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    let mut in_fence = false;
+    for (idx, line) in text.lines().enumerate() {
+        let t = line.trim_start();
+        if t.starts_with("```") || t.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if !in_fence && t.starts_with('#') {
+            let level = t.bytes().take_while(|&b| b == b'#').count();
+            if level <= 4 && t.as_bytes().get(level) == Some(&b' ') {
+                out.push(Symbol {
+                    start_line: idx + 1,
+                    end_line: idx + 1,
+                    depth: level.saturating_sub(1),
+                    sig: clean_sig(t),
+                });
+            }
+        }
+    }
+    out
+}
+
+fn extract_toml(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let t = line.trim();
+        if t.starts_with('[') && t.ends_with(']') && !t.starts_with("#") {
+            out.push(Symbol {
+                start_line: idx + 1,
+                end_line: idx + 1,
+                depth: usize::from(t.starts_with("[[")),
+                sig: clean_sig(t),
+            });
+        }
+    }
+    out
+}
+
+/// Strip line comments, block comments, and quoted string contents from one source line so
+/// braces inside comments or strings never corrupt nesting depth.
+fn strip_comments_and_strings(line: &str, mut in_block: bool) -> (String, bool) {
+    let bytes = line.as_bytes();
+    let mut out = String::with_capacity(line.len());
+    let mut i = 0;
+    let mut quote: Option<u8> = None;
+    while i < bytes.len() {
+        if in_block {
+            if bytes[i] == b'*' && bytes.get(i + 1) == Some(&b'/') {
+                in_block = false;
+                i += 2;
+            } else {
+                i += 1;
+            }
+            continue;
+        }
+        if let Some(q) = quote {
+            if bytes[i] == b'\\' {
+                i += 2;
+                continue;
+            }
+            if bytes[i] == q {
+                quote = None;
+            }
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'/') {
+            break;
+        }
+        if bytes[i] == b'/' && bytes.get(i + 1) == Some(&b'*') {
+            in_block = true;
+            i += 2;
+            continue;
+        }
+        if matches!(bytes[i], b'"' | b'`') {
+            quote = Some(bytes[i]);
+            i += 1;
+            continue;
+        }
+        if bytes[i] == b'\'' {
+            // Skip char literal `'x'` / `'\n'` without mistaking Rust lifetimes `'a` for strings.
+            if bytes.get(i + 1) == Some(&b'\\') && bytes.get(i + 3) == Some(&b'\'') {
+                i += 4;
+                continue;
+            }
+            if bytes.get(i + 2) == Some(&b'\'') {
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i] as char);
+        i += 1;
+    }
+    (out, in_block)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn outlines_rust_structs_impls_and_methods_with_line_ranges() {
+        let src = r#"pub struct Engine {
+    name: String,
+}
+
+impl Engine {
+    pub fn start(&self) -> bool {
+        let brace_in_str = "{ not a brace }";
+        !brace_in_str.is_empty()
+    }
+
+    fn stop(&mut self) {
+        // } comment brace
+    }
+}
+
+pub async fn helper() {}
+"#;
+        let syms = extract_symbols(src, Lang::Rust);
+        assert_eq!(syms.len(), 5, "{syms:?}");
+        assert_eq!((syms[0].start_line, syms[0].end_line, syms[0].depth), (1, 3, 0));
+        assert!(syms[0].sig.starts_with("pub struct Engine"));
+        assert_eq!((syms[1].start_line, syms[1].end_line, syms[1].depth), (5, 14, 0));
+        assert_eq!((syms[2].start_line, syms[2].end_line, syms[2].depth), (6, 9, 1));
+        assert!(syms[2].sig.contains("pub fn start"));
+        assert_eq!((syms[3].start_line, syms[3].end_line, syms[3].depth), (11, 13, 1));
+        assert_eq!((syms[4].start_line, syms[4].end_line, syms[4].depth), (16, 16, 0));
+    }
+
+    #[test]
+    fn outlines_python_classes_and_methods() {
+        let src = r#"class Worker:
+    def run(self):
+        return 1
+
+    async def stop(self):
+        pass
+
+def main():
+    return Worker()
+"#;
+        let syms = extract_symbols(src, Lang::Python);
+        assert_eq!(syms.len(), 4, "{syms:?}");
+        assert_eq!((syms[0].start_line, syms[0].end_line, syms[0].depth), (1, 7, 0));
+        assert_eq!((syms[1].start_line, syms[1].end_line, syms[1].depth), (2, 4, 1));
+        assert_eq!((syms[2].start_line, syms[2].end_line, syms[2].depth), (5, 7, 1));
+        assert_eq!((syms[3].start_line, syms[3].end_line, syms[3].depth), (8, 9, 0));
+    }
+
+    #[test]
+    fn outlines_typescript_and_go() {
+        let ts = "export interface User {\n  id: string;\n}\nexport async function loadUser(id: string) {\n  return id;\n}\n";
+        let syms = extract_symbols(ts, Lang::JsTs);
+        assert_eq!(syms.len(), 2, "{syms:?}");
+        assert_eq!((syms[0].start_line, syms[0].end_line), (1, 3));
+        assert_eq!((syms[1].start_line, syms[1].end_line), (4, 6));
+
+        let go =
+            "type Server struct {\n\taddr string\n}\nfunc (s *Server) Start() error {\n\treturn nil\n}\n";
+        let syms = extract_symbols(go, Lang::Go);
+        assert_eq!(syms.len(), 2, "{syms:?}");
+        assert_eq!((syms[0].start_line, syms[0].end_line), (1, 3));
+        assert_eq!((syms[1].start_line, syms[1].end_line), (4, 6));
+    }
+
+    #[test]
+    fn outline_directory_respects_gitignore_and_hidden_filter() {
+        use oxa_proto::{CancelToken, Mode, PathFilter, Sandbox, Tool, ToolTune};
+        use std::sync::Arc;
+
+        #[derive(Debug)]
+        struct HideSecret;
+        impl PathFilter for HideSecret {
+            fn hides(&self, path: &Path) -> bool {
+                path.file_name().is_some_and(|n| n == "secret.rs")
+            }
+        }
+
+        struct DummySandbox;
+        impl Sandbox for DummySandbox {
+            fn check(&self) -> Result<(), oxa_proto::OxaError> {
+                Ok(())
+            }
+            fn bwrap_args(&self, _: &oxa_proto::ExecSpec) -> Vec<String> {
+                Vec::new()
+            }
+            fn run(
+                &self,
+                _: &oxa_proto::ExecSpec,
+                _: &CancelToken,
+                _: &mut dyn FnMut(&[u8]),
+            ) -> oxa_proto::ExecResult {
+                oxa_proto::ExecResult::default()
+            }
+        }
+
+        let env = oxa_fake::TestEnv::new();
+        let cwd = env.work();
+        let spill = env.tmp();
+        std::fs::create_dir(cwd.join(".git")).unwrap();
+        std::fs::write(cwd.join(".gitignore"), "ignored.rs\n").unwrap();
+        std::fs::write(cwd.join("lib.rs"), "pub fn visible() {}\n").unwrap();
+        std::fs::write(cwd.join("ignored.rs"), "pub fn skipped() {}\n").unwrap();
+        std::fs::write(cwd.join("secret.rs"), "pub fn hidden() {}\n").unwrap();
+
+        let hidden: Arc<dyn PathFilter> = Arc::new(HideSecret);
+        let cancel = CancelToken::new();
+        let sandbox = DummySandbox;
+        let cx = ToolCtx {
+            checked: &[],
+            cwd: &cwd,
+            mode: Mode::Workspace,
+            sandbox: &sandbox,
+            cancel: &cancel,
+            tune: ToolTune::default(),
+            hidden: Some(hidden),
+            env: &[],
+            spill_dir: &spill,
+        };
+        let tool = OutlineTool::new();
+        let out = tool.run(&serde_json::json!({ "path": "." }), &cx, &mut |_| {});
+        assert!(!out.is_error, "{out:?}");
+        assert!(out.text.contains("lib.rs"), "{}", out.text);
+        assert!(out.text.contains("pub fn visible()"), "{}", out.text);
+        assert!(!out.text.contains("ignored.rs"), "{}", out.text);
+        assert!(!out.text.contains("secret.rs"), "{}", out.text);
+    }
+}

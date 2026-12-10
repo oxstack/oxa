@@ -578,6 +578,7 @@ pub(crate) fn prompt_tokens(st: &SessionState, wire: &[WireMsg]) -> (u32, Counte
         thinking_level: Some(st.thinking),
         preserve_thinking: st.info.caps.preserve_thinking != Some(false),
         sampling: None,
+        extended_cache_ttl: false,
         hints,
     };
     match st.engine.count_prompt(&req) {
@@ -1158,7 +1159,7 @@ fn compact_inner(
     } else {
         st.transcript.wire()[cut..].to_vec()
     };
-    let elided =
+    let mut elided =
         {
             let count = counter(st);
             let eligible = elide_end.saturating_sub(cut).min(tail.len());
@@ -1170,6 +1171,15 @@ fn compact_inner(
                 }
             })
         };
+    // Expire transient harness nudges (time warnings, prove-it nudges, wrap-up notices) inside
+    // the kept tail via the standard `elided` record so reopening reproduces the exact wire.
+    let nudge_end = elide_end.saturating_sub(cut).min(tail.len().saturating_sub(1));
+    for (idx, msg) in tail[..nudge_end].iter().enumerate() {
+        if is_ephemeral_nudge(msg) && !elided.iter().any(|(at, _)| *at == idx) {
+            elided.push((idx, "[expired harness notice]".to_string()));
+        }
+    }
+    elided.sort_by_key(|(at, _)| *at);
     let mut details = details;
     if by_value || !elided.is_empty() {
         if !details.is_object() {
@@ -1350,6 +1360,18 @@ fn summary_opts(
 ///
 /// `background` (the threshold case only, F12): sent with `X-Oxe-Priority: background` and
 /// cancelled by the user's own input (ENG-002); queued input skips it before it is sent.
+fn is_ephemeral_nudge(msg: &WireMsg) -> bool {
+    if msg.role != Role::User || !msg.images.is_empty() {
+        return false;
+    }
+    let Some(text) = msg.content.as_deref() else {
+        return false;
+    };
+    text == crate::prompt::PROVE_IT_NUDGE
+        || text == crate::prompt::WRAP_UP
+        || (text.starts_with("[time: ") && text.contains("% of this run's time limit used"))
+}
+
 fn summary_turn(
     st: &mut SessionState,
     spec: &Spec,
@@ -1522,4 +1544,22 @@ fn observe(
     ui: &mut dyn Ui,
 ) {
     crate::host::observe_hooks(st, point, payload, sink, ui)
+}
+
+#[cfg(test)]
+mod ephemeral_nudge_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_harness_nudges_and_keeps_normal_user_messages() {
+        assert!(is_ephemeral_nudge(&WireMsg::user(crate::prompt::PROVE_IT_NUDGE)));
+        assert!(is_ephemeral_nudge(&WireMsg::user(crate::prompt::WRAP_UP)));
+        assert!(is_ephemeral_nudge(&WireMsg::user(
+            "[time: 80% of this run's time limit used (48m / 60m); finish up]"
+        )));
+        assert!(!is_ephemeral_nudge(&WireMsg::user("fix the failing test")));
+        assert!(!is_ephemeral_nudge(&WireMsg::assistant(
+            crate::prompt::PROVE_IT_NUDGE
+        )));
+    }
 }

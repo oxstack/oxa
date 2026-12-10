@@ -160,18 +160,22 @@ pub fn translate_with_blocks(
     if messages.is_empty() {
         messages.push(json!({"role":"user", "content":[{"type":"text", "text":""}]}));
     }
+    let cache_control = match payload.get("cache_ttl").and_then(Value::as_str) {
+        Some("1h") => json!({"type":"ephemeral","ttl":"1h"}),
+        _ => json!({"type":"ephemeral"}),
+    };
     let last = messages.last_mut().unwrap()["content"]
         .as_array_mut()
         .unwrap()
         .last_mut()
         .unwrap();
     if !thinking(last) {
-        last["cache_control"] = json!({"type":"ephemeral"});
+        last["cache_control"] = cache_control.clone();
     }
     let mut body = json!({"model":upstream_model, "messages":messages, "max_tokens":limit});
     if !system.is_empty() {
         body["system"] = json!([{"type":"text", "text":system.join("\n\n"),
-            "cache_control":{"type":"ephemeral"}}]);
+            "cache_control":cache_control.clone()}]);
     }
     let mut tools = Vec::new();
     for tool in payload["tools"].as_array().into_iter().flatten() {
@@ -185,7 +189,7 @@ pub fn translate_with_blocks(
                 .unwrap_or_else(|| json!({"type":"object", "properties":{}}))}));
     }
     if let Some(last) = tools.last_mut() {
-        last["cache_control"] = json!({"type":"ephemeral"});
+        last["cache_control"] = cache_control;
         let choice = &payload["tool_choice"];
         let forced = choice == "required" || choice["function"].is_object();
         if forced
@@ -237,4 +241,41 @@ pub fn translate_with_blocks(
         body["stream"] = json!(true);
     }
     Ok(body)
+}
+
+#[cfg(test)]
+mod cache_ttl_tests {
+    use super::*;
+
+    #[test]
+    fn extended_cache_ttl_applies_to_all_breakpoints_when_requested() {
+        let base = json!({
+            "messages": [
+                {"role": "system", "content": "sys"},
+                {"role": "user", "content": "hello"}
+            ],
+            "tools": [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
+        });
+        let default_body = translate(&base, "claude-sonnet-5-5", Some(1024)).unwrap();
+        assert_eq!(
+            default_body["system"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            default_body["tools"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+        assert_eq!(
+            default_body["messages"][0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral"})
+        );
+
+        let mut extended = base;
+        extended["cache_ttl"] = json!("1h");
+        let ext_body = translate(&extended, "claude-sonnet-5-5", Some(1024)).unwrap();
+        let expected = json!({"type": "ephemeral", "ttl": "1h"});
+        assert_eq!(ext_body["system"][0]["cache_control"], expected);
+        assert_eq!(ext_body["tools"][0]["cache_control"], expected);
+        assert_eq!(ext_body["messages"][0]["content"][0]["cache_control"], expected);
+    }
 }

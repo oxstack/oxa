@@ -88,6 +88,7 @@ fn chat_cancelled(e: &HttpEngine, token: &CancelToken, h: Hints) -> Result<(), O
         thinking_level: None,
         preserve_thinking: true,
         sampling: None,
+        extended_cache_ttl: false,
         hints: h,
     };
     let mut seen: Vec<StreamEvent> = Vec::new();
@@ -108,6 +109,7 @@ fn prefill(e: &HttpEngine, token: &CancelToken, h: Hints) -> Result<(), OxaError
         thinking_level: None,
         preserve_thinking: true,
         sampling: None,
+        extended_cache_ttl: false,
         hints: h,
     };
     e.chat(&r, token, &mut |_| {}).map(|_| ())

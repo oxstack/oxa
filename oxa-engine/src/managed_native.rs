@@ -46,8 +46,15 @@ impl ManagedNative {
     }
 
     pub(crate) fn request(&self, request: &ChatRequest, chat: &[u8]) -> Result<(Vec<u8>, Sha256), OxaError> {
-        let payload: Value = serde_json::from_slice(chat)
+        let mut payload: Value = serde_json::from_slice(chat)
             .map_err(|_| OxaError::new(codes::INVALID, "invalid native request"))?;
+        if matches!(self.wire, Wire::Responses) && !request.hints.session.is_empty() {
+            payload["prompt_cache_key"] =
+                Value::String(prompt_cache_key(&request.prefix.sha256, request.hints.session));
+        }
+        if matches!(self.wire, Wire::Messages) && request.extended_cache_ttl {
+            payload["cache_ttl"] = Value::String("1h".to_string());
+        }
         let mismatch = || {
             OxaError::new(
                 codes::INVALID,
@@ -153,6 +160,20 @@ impl ManagedNative {
         mac.update(&serde_json::to_vec(items).ok()?);
         Some(mac)
     }
+}
+
+fn prompt_cache_key(prefix_sha256: &[u8; 32], session: &str) -> String {
+    let mut hash = Sha256::new();
+    hash.update(b"oxa-prompt-cache-key-v1\0");
+    hash.update(prefix_sha256);
+    hash.update(session.as_bytes());
+    let digest = hash.finalize();
+    let mut hex = String::with_capacity(32);
+    for byte in &digest[..16] {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    hex
 }
 
 fn append(visible: &mut Sha256, message: &WireMsg, scratch: &mut Vec<u8>) {

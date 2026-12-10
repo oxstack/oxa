@@ -254,7 +254,7 @@ fn launch(
     let mut selection = ToolSelection::default();
     if config.access == Access::Read {
         selection.tools = Some(
-            ["read", "read_many", "grep", "find", "ls"]
+            ["read", "read_many", "outline", "grep", "find", "ls"]
                 .map(String::from)
                 .to_vec(),
         );

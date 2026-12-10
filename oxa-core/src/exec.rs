@@ -139,6 +139,7 @@ pub fn request(
             TurnKind::Chat | TurnKind::Subagent => crate::sampling::for_request(st, thinking),
             _ => None,
         },
+        extended_cache_ttl: st.settings.extended_cache_ttl(st.goal.is_some()),
         hints,
     };
     // A cloud request can be billed even when its reply fails or is discarded. Until the
@@ -1032,6 +1033,7 @@ fn start_tool_prefill(
     let idem = new_idem_key(st);
     let thinking = crate::think::request_thinking(st, TurnKind::Prefill);
     let preserve_thinking = st.info.caps.preserve_thinking != Some(false);
+    let extended_cache_ttl = st.settings.extended_cache_ttl(st.goal.is_some());
     // F11: the hint whenever the engine keeps checkpoints, as the idle prefill sends it.
     let snapshot_keep = st.info.caps.snapshot_keep > 0;
     let progress = crate::progress::observer(st);
@@ -1075,6 +1077,7 @@ fn start_tool_prefill(
                 thinking_budget: None,
                 preserve_thinking,
                 sampling: None,
+                extended_cache_ttl,
                 hints: Hints {
                     session: &session.id,
                     idem_key: &idem,
@@ -1826,7 +1829,7 @@ impl SpeculativePool {
         {
             return;
         }
-        const SPECULATIVE_TOOLS: [&str; 5] = ["read", "read_many", "grep", "find", "ls"];
+        const SPECULATIVE_TOOLS: [&str; 6] = ["read", "read_many", "outline", "grep", "find", "ls"];
         if !SPECULATIVE_TOOLS.contains(&call.name.as_str()) {
             self.seen_mutating = true;
             return;

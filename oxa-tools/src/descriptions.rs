@@ -71,6 +71,15 @@ pub const READ_MANY: ToolText = ToolText {
     guidelines: &[],
 };
 
+pub const OUTLINE: ToolText = ToolText {
+    name: "outline",
+    description: "Extract symbol outlines (types, traits, classes, functions, methods, headings) with 1-based line ranges for source files or directories. Respects .gitignore. Use this to map unfamiliar code quickly before reading exact line ranges.",
+    schema_json: r#"{"type":"object","properties":{"paths":{"type":"array","items":{"type":"string"},"minItems":1,"maxItems":16,"description":"Files or directories to outline (relative or absolute)"}},"required":["paths"],"additionalProperties":false}"#,
+    class: ToolClass::Read,
+    prompt_snippet: "",
+    guidelines: &[],
+};
+
 pub const EDIT_MANY: ToolText = ToolText {
     name: "edit_many",
     description: "Apply exact replacements to several existing files in one call. Provide each file once. All replacements are checked before any write. An I/O error reports which files were saved. Use write for new files.",

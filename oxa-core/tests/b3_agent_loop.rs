@@ -1003,6 +1003,7 @@ fn scripted_engine_answers_trailing_assistant_like_the_real_engine() {
             thinking_level: None,
             preserve_thinking: true,
             sampling: None,
+            extended_cache_ttl: false,
             hints,
         }
     }
@@ -1132,6 +1133,7 @@ fn length_stop_over_http_sends_no_unsupported_request() {
         thinking_level: None,
         preserve_thinking: true,
         sampling: None,
+        extended_cache_ttl: false,
         hints,
     };
     // F9: the engine answers it as a NEW turn (history + reply), not a continuation, not a 400.

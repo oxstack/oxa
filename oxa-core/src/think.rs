@@ -412,7 +412,7 @@ impl CallClass {
     fn of(name: &str) -> CallClass {
         match name {
             "edit" | "write" | "apply_patch" | "edit_many" => CallClass::Write,
-            "read" | "read_many" | "grep" | "find" | "ls" => CallClass::Read,
+            "read" | "read_many" | "outline" | "grep" | "find" | "ls" => CallClass::Read,
             _ => CallClass::Other,
         }
     }

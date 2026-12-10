@@ -66,6 +66,17 @@ impl Settings {
     fn default_bool(&self, key: &str) -> bool {
         self.bool(key, true)
     }
+    /// `oxa.cache.ttl`: extended (1h) prompt-cache lifetime on providers that support it.
+    /// `"1h"` always requests 1h; `"5m"` keeps the provider default; `"auto"` (unset) requests
+    /// 1h while pursuing a `/goal` and 5m otherwise.
+    pub fn extended_cache_ttl(&self, pursuing_goal: bool) -> bool {
+        match self.string("oxa.cache.ttl").as_deref() {
+            Some("1h") => true,
+            Some("5m") => false,
+            _ => pursuing_goal,
+        }
+    }
+
     /// `oxa.diet.output` (V020-OPTIMIZE #1): the output rules of the preamble.
     pub fn diet_output(&self) -> bool {
         self.default_bool("oxa.diet.output")
@@ -440,6 +451,13 @@ mod tests {
         assert!(!off.prefill_tools());
         assert_eq!(off.summary_target(), 0);
         assert_eq!(off.bash_default_timeout(), 0);
+
+        assert!(!none.extended_cache_ttl(false));
+        assert!(none.extended_cache_ttl(true));
+        let force_1h = Settings::from_values(json!({"oxa": {"cache": {"ttl": "1h"}}}), json!({}));
+        assert!(force_1h.extended_cache_ttl(false));
+        let force_5m = Settings::from_values(json!({"oxa": {"cache": {"ttl": "5m"}}}), json!({}));
+        assert!(!force_5m.extended_cache_ttl(true));
     }
 
     /// The background-job cap comes from the owner. Zero is treated as one job.

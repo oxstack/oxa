@@ -107,7 +107,7 @@ pub fn translate(
     payload: &ChatRequest,
     model: &str,
     max_output: Option<u64>,
-    _mode: Mode,
+    mode: Mode,
     replay: &[Option<ReplayItems>],
 ) -> Result<Value, RequestError> {
     if !payload.is_object() {
@@ -254,6 +254,16 @@ pub fn translate(
     let mut body = json!({"model":model,"input":inputs,"store":false,
         "include":["reasoning.encrypted_content"],"reasoning":{"effort":effort},
         "max_output_tokens":limit,"stream":payload["stream"] == true});
+    if mode == Mode::Api {
+        if let Some(key) = payload
+            .get("prompt_cache_key")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|k| !k.is_empty() && k.len() <= 64 && k.bytes().all(|b| b.is_ascii_graphic()))
+        {
+            body["prompt_cache_key"] = json!(key);
+        }
+    }
     let mut tools = Vec::new();
     for tool in array(payload, "tools")? {
         let function = &tool["function"];
@@ -688,5 +698,18 @@ mod tests {
                 Err(RequestError { param: "model" })
             );
         }
+    }
+
+    #[test]
+    fn prompt_cache_key_forwarded_in_api_mode_only() {
+        let payload = json!({
+            "messages": [{"role": "user", "content": "hi"}],
+            "prompt_cache_key": "0123456789abcdef0123456789abcdef",
+            "stream": true
+        });
+        let api = translate(&payload, "gpt-6-sol", Some(1024), Mode::Api, &[]).unwrap();
+        assert_eq!(api["prompt_cache_key"], "0123456789abcdef0123456789abcdef");
+        let sub = translate(&payload, "gpt-6-sol", Some(1024), Mode::Subscription, &[]).unwrap();
+        assert!(sub.get("prompt_cache_key").is_none());
     }
 }
