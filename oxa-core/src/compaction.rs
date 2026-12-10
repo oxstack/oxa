@@ -1082,7 +1082,7 @@ fn compact_inner(
             // The verified-state ledger and skills block are part of the summary, so they share
             // the summary budget: whole entries are kept while they fit and the rest are counted.
             let files = prompt::file_lists_block(&read, &modified);
-            let verified = verified_state_block(st);
+            let verified = verified_state_block(st, &modified);
             let count = counter(st);
             let summary_max = match spec.fit {
                 Some(f) => f.summary_max.min(st.compact.summary_max),
@@ -1093,7 +1093,7 @@ fn compact_inner(
                     .saturating_add(count(&files))
                     .saturating_add(count(&verified));
                 format!(
-                    "{text}{files}{verified}{}",
+                    "{text}{verified}{files}{}",
                     active_skills_block_within(&skills, summary_max.saturating_sub(used), &count)
                 )
             };
@@ -1372,7 +1372,7 @@ fn is_ephemeral_nudge(msg: &WireMsg) -> bool {
     let Some(text) = msg.content.as_deref() else {
         return false;
     };
-    text == crate::prompt::PROVE_IT_NUDGE
+    text.starts_with(crate::prompt::PROVE_IT_NUDGE)
         || text == crate::prompt::WRAP_UP
         || (text.starts_with("[time: ") && text.contains("% of this run's time limit used"))
 }
@@ -1460,9 +1460,10 @@ fn idle_summary(st: &mut SessionState, sink: &mut dyn EventSink, ui: &mut dyn Ui
     idle_prefill(st, sink, ui);
 }
 
-/// Deterministic harness-owned verified state preserved across compactions (active goal +
-/// latest edit/check verification status from `DoneState`). Empty when neither is present.
-fn verified_state_block(st: &SessionState) -> String {
+/// Deterministic harness-owned verified state preserved across compactions (active goal,
+/// latest edit/check verification status from `DoneState`, and compact symbol outlines of
+/// recently modified files so the model avoids post-compaction re-read storms).
+fn verified_state_block(st: &SessionState, modified: &[String]) -> String {
     let mut lines = Vec::new();
     if let Some(goal) = &st.goal {
         let snap = goal.snapshot();
@@ -1473,6 +1474,34 @@ fn verified_state_block(st: &SessionState) -> String {
         }
     }
     lines.extend(st.compact_memo.verified_state.iter().cloned());
+
+    // Preserve compact symbol maps for up to 6 modified source files (<= 1,400 bytes total).
+    let mut symbol_bytes = 0usize;
+    let mut symbol_lines = Vec::new();
+    for rel in modified.iter().take(6) {
+        let path = if std::path::Path::new(rel).is_absolute() {
+            std::path::PathBuf::from(rel)
+        } else {
+            st.cwd.join(rel)
+        };
+        if !path.starts_with(&st.cwd) {
+            continue;
+        }
+        let budget = 220usize.min(1400usize.saturating_sub(symbol_bytes));
+        if budget < 40 {
+            break;
+        }
+        if let Some(summary) = oxa_tools::outline_file_compact(&path, budget) {
+            let line = format!("- {rel}: {summary}");
+            symbol_bytes += line.len() + 1;
+            symbol_lines.push(line);
+        }
+    }
+    if !symbol_lines.is_empty() {
+        lines.push("Modified file symbols:".to_string());
+        lines.extend(symbol_lines);
+    }
+
     if lines.is_empty() {
         return String::new();
     }

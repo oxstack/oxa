@@ -796,7 +796,7 @@ fn run_inner(
             idle_streak = 0;
             st.stats.ci_polls += results.iter().filter(|r| r.ui["ciPoll"] == true).count() as u32;
             done.note_bash(st, &calls, &results);
-            let ledger = done.verified_state_lines();
+            let ledger = done.verified_state_lines(Some(&st.cwd));
             if !ledger.is_empty() {
                 st.compact_memo.verified_state = ledger;
             }

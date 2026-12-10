@@ -610,6 +610,7 @@ pub(crate) fn run_calls(
         .and_then(Value::as_bool)
         .unwrap_or_else(|| crate::advice::has_repeat_trigger(st));
     let mut batch = Vec::new();
+    let mut dedup_batch: Vec<(&str, &Value, String)> = Vec::new();
     for (((p, res), ahead), call) in prepared.iter().zip(outputs).zip(early).zip(calls) {
         let (mut output, dur) = res.unwrap_or((ToolOutput::error(tool_errors::ABORTED), Duration::ZERO));
         output = apply_result_hook(st, p, output, sink, ui);
@@ -662,6 +663,19 @@ pub(crate) fn run_calls(
                 crate::repeat::result_key(&output.text, &output.images),
                 output.is_error,
             ));
+        }
+        // Unchanged-read deduplication: when a large read/read_many/outline returns bytes
+        // identical to a result still verbatim in the active wire, replace with a 1-line stub.
+        if ran && !output.is_error && output.images.is_empty() && st.hooks.is_empty() {
+            let prior: Vec<(&str, &Value, &str)> =
+                dedup_batch.iter().map(|(n, a, t)| (*n, *a, t.as_str())).collect();
+            if let Some(stub) = crate::read_cache::dedup_unchanged(st, &p.name, &p.args, &output.text, &prior)
+            {
+                output.text = stub;
+            }
+            if matches!(p.name.as_str(), "read" | "read_many" | "outline") {
+                dedup_batch.push((p.name.as_str(), &p.args, output.text.clone()));
+            }
         }
         let ms = Some(dur.as_millis() as u64);
         crate::fire::tool_end(st, &p.id, &p.name, &output, ms, sink, ui);

@@ -221,6 +221,162 @@ fn top_level_layout(cwd: &Path) -> Vec<String> {
     out
 }
 
+/// Suggest the fastest targeted verification command for a set of modified workspace paths
+/// (pure filesystem, zero subprocesses).
+///
+/// Examples:
+/// - Rust workspace touching `oxa-tools/src/outline.rs` -> `cargo test -p oxa-tools`
+/// - Go module touching `pkg/foo/bar.go` -> `go test ./pkg/foo`
+/// - Python touching `tests/test_api.py` -> `pytest tests/test_api.py`
+/// - Node/TS project with `typecheck` / `test` scripts -> `pnpm typecheck && pnpm test`
+pub(crate) fn suggest_targeted_check(cwd: &Path, edited_files: &[String]) -> Option<String> {
+    if edited_files.is_empty() {
+        return None;
+    }
+    // 1. Rust workspace / crate.
+    if cwd.join("Cargo.toml").is_file() {
+        let mut crates = Vec::new();
+        for rel in edited_files {
+            if let Some(pkg) = owning_cargo_package(cwd, Path::new(rel)) {
+                if !crates.contains(&pkg) {
+                    crates.push(pkg);
+                }
+            }
+        }
+        crates.sort();
+        if !crates.is_empty() && crates.len() <= 4 {
+            let flags: Vec<String> = crates.iter().map(|c| format!("-p {c}")).collect();
+            return Some(format!("cargo test {}", flags.join(" ")));
+        }
+        return Some("cargo check && cargo test".to_string());
+    }
+    // 2. Go module.
+    if cwd.join("go.mod").is_file() {
+        let mut pkgs = Vec::new();
+        for rel in edited_files {
+            if !rel.ends_with(".go") {
+                continue;
+            }
+            let dir = Path::new(rel).parent().and_then(Path::to_str).unwrap_or("");
+            let spec = if dir.is_empty() || dir == "." {
+                ".".to_string()
+            } else {
+                format!("./{dir}")
+            };
+            if !pkgs.contains(&spec) {
+                pkgs.push(spec);
+            }
+        }
+        pkgs.sort();
+        if !pkgs.is_empty() && pkgs.len() <= 4 {
+            return Some(format!("go test {}", pkgs.join(" ")));
+        }
+        return Some("go test ./...".to_string());
+    }
+    // 3. Python.
+    if cwd.join("pyproject.toml").is_file() || cwd.join("pytest.ini").is_file() {
+        let runner = if cwd.join("uv.lock").is_file() {
+            "uv run pytest"
+        } else if cwd.join("poetry.lock").is_file() {
+            "poetry run pytest"
+        } else {
+            "pytest"
+        };
+        let mut tests = Vec::new();
+        for rel in edited_files {
+            if !rel.ends_with(".py") {
+                continue;
+            }
+            let name = Path::new(rel).file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if name.starts_with("test_") || name.ends_with("_test.py") {
+                if !tests.contains(rel) {
+                    tests.push(rel.clone());
+                }
+            }
+        }
+        tests.sort();
+        if !tests.is_empty() && tests.len() <= 4 {
+            return Some(format!("{runner} {}", tests.join(" ")));
+        }
+        return Some(runner.to_string());
+    }
+    // 4. Node/TS.
+    if let Some(pkg) = read_small(&cwd.join("package.json")) {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&pkg) {
+            let runner = if cwd.join("pnpm-lock.yaml").is_file() {
+                "pnpm"
+            } else if cwd.join("bun.lock").is_file() || cwd.join("bun.lockb").is_file() {
+                "bun"
+            } else if cwd.join("yarn.lock").is_file() {
+                "yarn"
+            } else {
+                "npm run"
+            };
+            if let Some(scripts) = v.get("scripts").and_then(serde_json::Value::as_object) {
+                let mut cmds = Vec::new();
+                for name in ["typecheck", "check", "test"] {
+                    if scripts.contains_key(name) {
+                        cmds.push(if runner == "npm run" && name == "test" {
+                            "npm test".to_string()
+                        } else {
+                            format!("{runner} {name}")
+                        });
+                    }
+                }
+                if !cmds.is_empty() {
+                    return Some(cmds.join(" && "));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn owning_cargo_package(cwd: &Path, rel: &Path) -> Option<String> {
+    let mut cur = cwd.join(rel);
+    if !cur.is_dir() {
+        cur = cur.parent()?.to_path_buf();
+    }
+    loop {
+        let manifest = cur.join("Cargo.toml");
+        if let Some(text) = read_small(&manifest) {
+            if let Some(name) = parse_cargo_package_name(&text) {
+                return Some(name);
+            }
+        }
+        if cur == cwd {
+            break;
+        }
+        cur = cur.parent()?.to_path_buf();
+        if !cur.starts_with(cwd) {
+            break;
+        }
+    }
+    None
+}
+
+fn parse_cargo_package_name(toml: &str) -> Option<String> {
+    let mut in_pkg = false;
+    for raw in toml.lines() {
+        let line = raw.split('#').next().unwrap_or("").trim();
+        if line.starts_with('[') {
+            in_pkg = line == "[package]";
+            continue;
+        }
+        if !in_pkg {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("name") {
+            let rhs = rest.trim_start().strip_prefix('=')?.trim();
+            let trimmed = rhs.trim_matches('"').trim_matches('\'');
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -268,5 +424,26 @@ mod tests {
         assert!(lines[0].contains("pnpm test"), "{}", lines[0]);
         assert!(lines[0].contains("go test ./..."), "{}", lines[0]);
         assert!(lines[0].contains("uv run pytest"), "{}", lines[0]);
+    }
+
+    #[test]
+    fn suggests_targeted_cargo_test_for_modified_workspace_crates() {
+        let env = oxa_fake::TestEnv::new();
+        let cwd = env.work();
+        fs::write(
+            cwd.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"crate-a\", \"crate-b\"]\n",
+        )
+        .unwrap();
+        fs::create_dir_all(cwd.join("crate-a/src")).unwrap();
+        fs::write(
+            cwd.join("crate-a/Cargo.toml"),
+            "[package]\nname = \"crate-a\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
+        fs::write(cwd.join("crate-a/src/lib.rs"), "").unwrap();
+
+        let cmd = suggest_targeted_check(&cwd, &["crate-a/src/lib.rs".to_string()]).unwrap();
+        assert_eq!(cmd, "cargo test -p crate-a");
     }
 }

@@ -43,6 +43,8 @@ pub(crate) struct DoneState {
     pub(crate) proof: Proof,
     /// Most recent recognized check command and whether it passed (for compaction fact ledger).
     last_check: Option<(String, bool)>,
+    /// Relative paths saved by file tools in this run (for targeted verification suggestions).
+    edited_files: Vec<String>,
     /// Each finish fact gets one nudge turn per run ([`finish_decision`]).
     nudged_unproven: bool,
     nudged_jobs: bool,
@@ -243,6 +245,7 @@ impl DoneState {
             if saved_files(res) {
                 self.dirty = true;
                 self.proof.changed();
+                record_edited_paths(&mut self.edited_files, call, res);
             }
             match res.tool_name.as_str() {
                 "bash" => {
@@ -291,7 +294,7 @@ impl DoneState {
 
     /// Compact deterministic ledger lines preserved across compactions so long runs never lose
     /// track of edit/check verification status.
-    pub(crate) fn verified_state_lines(&self) -> Vec<String> {
+    pub(crate) fn verified_state_lines(&self, cwd: Option<&Path>) -> Vec<String> {
         let mut lines = Vec::new();
         if self.proof.edited() {
             if self.proof.unproven() {
@@ -299,6 +302,11 @@ impl DoneState {
                     "Edits: workspace files modified in this run; no check has passed since the last edit."
                         .to_string(),
                 );
+                if let Some(cmd) =
+                    cwd.and_then(|dir| crate::repo_profile::suggest_targeted_check(dir, &self.edited_files))
+                {
+                    lines.push(format!("Suggested targeted check: `{cmd}`"));
+                }
             } else {
                 lines.push(
                     "Edits: workspace files modified in this run; a check passed after the last edit."
@@ -380,6 +388,38 @@ fn could_pass_check(calls: &[ToolCall]) -> bool {
         "apply_patch" | "edit_many" => has_check_arg(call),
         _ => false,
     })
+}
+
+fn record_edited_paths(out: &mut Vec<String>, call: &ToolCall, res: &CallResult) {
+    const MAX_TRACKED: usize = 32;
+    let push = |out: &mut Vec<String>, p: &str| {
+        let p = p.trim().trim_start_matches("./");
+        if !p.is_empty() && out.len() < MAX_TRACKED && !out.iter().any(|e| e == p) {
+            out.push(p.to_string());
+        }
+    };
+    if let Some(files) = res.ui.get("files").and_then(oxa_proto::Value::as_array) {
+        for item in files {
+            if let Some(p) = item
+                .as_str()
+                .or_else(|| item.get("path").and_then(oxa_proto::Value::as_str))
+            {
+                push(out, p);
+            }
+        }
+    }
+    if let Ok(args) = serde_json::from_str::<oxa_proto::Value>(&call.args_raw) {
+        if let Some(p) = args.get("path").and_then(oxa_proto::Value::as_str) {
+            push(out, p);
+        }
+        if let Some(files) = args.get("files").and_then(oxa_proto::Value::as_array) {
+            for item in files {
+                if let Some(p) = item.get("path").and_then(oxa_proto::Value::as_str) {
+                    push(out, p);
+                }
+            }
+        }
+    }
 }
 
 fn compact_cmd_label(cmd: &str) -> String {
@@ -556,7 +596,11 @@ pub(crate) fn finish_decision(
         match fact {
             FinishFact::Unproven if !state.nudged_unproven => {
                 state.nudged_unproven = true;
-                return FinishDecision::Nudge(crate::prompt::PROVE_IT_NUDGE.to_string());
+                let mut nudge = crate::prompt::PROVE_IT_NUDGE.to_string();
+                if let Some(cmd) = crate::repo_profile::suggest_targeted_check(&st.cwd, &state.edited_files) {
+                    nudge.push_str(&format!("\nSuggested targeted check: `{cmd}`"));
+                }
+                return FinishDecision::Nudge(nudge);
             }
             FinishFact::JobsRunning(ids)
                 if !state.nudged_jobs && st.settings.user_bool("oxa.done.waitForJobs", false) =>
@@ -1160,7 +1204,7 @@ mod tests {
     #[test]
     fn verified_state_lines_track_edits_and_last_check() {
         let mut state = DoneState::default();
-        assert!(state.verified_state_lines().is_empty());
+        assert!(state.verified_state_lines(None).is_empty());
 
         let call = ToolCall {
             id: "c1".into(),
@@ -1176,7 +1220,7 @@ mod tests {
         }];
         state.proof.changed();
         state.note_results(std::slice::from_ref(&call), &mut failed);
-        let lines = state.verified_state_lines();
+        let lines = state.verified_state_lines(None);
         assert!(
             lines.iter().any(|l| l.contains("no check has passed")),
             "{lines:?}"
@@ -1196,7 +1240,7 @@ mod tests {
             warn: false,
         }];
         state.note_results(&[call], &mut passed);
-        let lines = state.verified_state_lines();
+        let lines = state.verified_state_lines(None);
         assert!(
             lines
                 .iter()

@@ -1386,7 +1386,6 @@ dependencies = [
  "oxa-fake",
  "oxa-proto",
  "serde_json",
- "sha2",
 ]
 
 [[package]]
@@ -1473,7 +1472,6 @@ dependencies = [
  "libc",
  "oxa-config",
  "oxa-fake",
- "oxa-http",
  "oxa-perm",
  "oxa-proto",
  "oxa-tools",

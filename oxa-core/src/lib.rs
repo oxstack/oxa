@@ -51,6 +51,7 @@ mod prefix;
 mod progress;
 pub mod prompt;
 mod queue;
+mod read_cache;
 pub mod reload;
 pub mod repair;
 pub mod repeat;

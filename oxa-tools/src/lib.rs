@@ -44,6 +44,7 @@ pub use find::FindTool;
 pub use grep::GrepTool;
 pub use jobs::{JobDone, JobInfo, JobRead, JobRegistry, JobStatus, TakenJob, BUFFER_CAP, MAX_JOBS, READ_CAP};
 pub use ls::LsTool;
+pub use outline::outline_file_compact;
 pub use read::ReadTool;
 pub use shape::{save_spill, shape, shape_tool, strip_ansi};
 pub use write::WriteTool;

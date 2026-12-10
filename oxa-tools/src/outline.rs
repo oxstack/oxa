@@ -227,6 +227,49 @@ fn outline_parallel(items: &[(String, PathBuf)], cx: &ToolCtx) -> Vec<Result<Str
         .collect()
 }
 
+/// Return a compact one-line symbol summary (`sig [start-end], ...`) for a source file,
+/// bounded to `max_bytes`. Used by compaction to preserve the working set's symbol map across
+/// context resets so the model does not need to re-read modified files.
+pub fn outline_file_compact(path: &Path, max_bytes: usize) -> Option<String> {
+    if max_bytes < 40 {
+        return None;
+    }
+    let lang = detect_lang(path)?;
+    let meta = std::fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.iter().take(4096).any(|&b| b == 0) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&bytes);
+    let syms = extract_symbols(&text, lang);
+    if syms.is_empty() {
+        return None;
+    }
+    let mut out = String::new();
+    let mut omitted = 0usize;
+    for sym in &syms {
+        if sym.depth > 1 {
+            continue;
+        }
+        let sig = sym.sig.split('{').next().unwrap_or(&sym.sig).trim();
+        let entry = format!("{sig} [{}-{}]", sym.start_line, sym.end_line);
+        let sep = if out.is_empty() { "" } else { "; " };
+        if out.len() + sep.len() + entry.len() + 16 > max_bytes {
+            omitted += 1;
+            continue;
+        }
+        out.push_str(sep);
+        out.push_str(&entry);
+    }
+    if omitted > 0 && !out.is_empty() {
+        let _ = write!(out, " (+{omitted} more)");
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 fn outline_one(display: &str, abs: &Path, cx: &ToolCtx) -> Result<String, String> {
     let mut file = crate::checked::open(cx, abs).map_err(|e| format!("Cannot read {display}: {e}"))?;
     let meta = file

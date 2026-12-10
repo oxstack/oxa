@@ -26,7 +26,65 @@ pub(crate) fn extract(text: &str) -> Option<String> {
     if condensed.len() + 1024 > text.len() || condensed.len() * 4 >= text.len() * 3 {
         return None;
     }
-    Some(condensed.to_string())
+    if let Some(header) = diagnostic_summary_header(condensed) {
+        Some(format!("{header}\n{condensed}"))
+    } else {
+        Some(condensed.to_string())
+    }
+}
+
+/// Build a compact 1-line jump header summarizing error/test-failure counts and the first
+/// `file:line` location so the model can navigate directly to the root cause.
+fn diagnostic_summary_header(condensed: &str) -> Option<String> {
+    let mut errors = 0usize;
+    let mut failed_tests = 0usize;
+    let mut first_loc: Option<String> = None;
+
+    for line in condensed.lines() {
+        let t = line.trim();
+        if t.starts_with("error[")
+            || (t.starts_with("error:")
+                && !t.starts_with("error: could not compile")
+                && !t.starts_with("error: test failed"))
+        {
+            errors += 1;
+        }
+        if (t.starts_with("test ") && t.ends_with("... FAILED"))
+            || t.starts_with("FAILED ")
+            || t.starts_with("--- FAIL: ")
+            || t.starts_with("FAIL [")
+        {
+            failed_tests += 1;
+        }
+        if first_loc.is_none() {
+            if let Some(loc) = t.strip_prefix("--> ").map(str::trim) {
+                if !loc.is_empty() {
+                    first_loc = Some(loc.to_string());
+                }
+            } else if t.contains(": error TS") {
+                if let Some((loc, _)) = t.split_once(": error TS") {
+                    first_loc = Some(loc.trim().to_string());
+                }
+            } else if t.starts_with("File \"") && t.contains(", line ") {
+                first_loc = Some(t.to_string());
+            }
+        }
+    }
+
+    if errors == 0 && failed_tests == 0 && first_loc.is_none() {
+        return None;
+    }
+    let mut parts = Vec::new();
+    if errors > 0 {
+        parts.push(format!("{errors} error(s)"));
+    }
+    if failed_tests > 0 {
+        parts.push(format!("{failed_tests} failing test(s)"));
+    }
+    if let Some(loc) = first_loc {
+        parts.push(format!("first: {loc}"));
+    }
+    Some(format!("[diagnostics: {}]", parts.join(", ")))
 }
 
 fn is_status_footer(line: &str) -> bool {
