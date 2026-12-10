@@ -48,3 +48,13 @@ jobs:
           cargo test --locked --workspace --no-fail-fast -- --test-threads=4 \
             --skip gh_probe::tests::probe_refused_offline \
             --skip pr_activity::tests::refused_offline_and_in_a_runner_owned_session
+
+  macos-workspace-shell:
+    name: macOS Workspace shell
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p oxa-sandbox --lib workspace_shell_starts_and_keeps_state_private
