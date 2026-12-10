@@ -11,14 +11,14 @@ const PROFILE: &str = r#"
 (allow process-info* signal (target same-sandbox))
 (allow sysctl-read)
 (allow file-read-metadata)
-(allow file-read*
+(allow file-read* file-map-executable
   (subpath "/System") (subpath "/usr") (subpath "/bin")
   (subpath "/sbin") (subpath "/opt/homebrew") (subpath "/Library/Developer")
   (subpath "/Applications/Xcode.app") (literal "/dev/null") (literal "/dev/urandom")
   (subpath (param "PROJECT")) (subpath (param "SCRATCH")))
 (allow file-write* (subpath (param "SCRATCH")))
 (allow file-write-data (literal "/dev/null"))
-(deny file-read* file-write* (subpath (param "STATE")))
+(deny file-read* file-map-executable file-write* (subpath (param "STATE")))
 "#;
 const PROJECT_WRITE: &str = r#"
 (allow file-write* (subpath (param "PROJECT")))
