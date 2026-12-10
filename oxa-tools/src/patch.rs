@@ -28,11 +28,16 @@ impl PatchTool {
         Self { spec, verifier }
     }
 
-    fn check_args(&self, args: &Value) -> Result<Option<(&dyn Tool, Value)>, String> {
+    fn check_args(
+        &self,
+        args: &Value,
+        cx: &ToolCtx,
+        paths: &[String],
+    ) -> Result<Option<(&dyn Tool, Value)>, String> {
         let Some(check) = args.get("check") else {
             return Ok(None);
         };
-        let command = check
+        let raw = check
             .as_str()
             .filter(|command| !command.trim().is_empty())
             .ok_or("check must be a nonempty shell command")?;
@@ -40,7 +45,8 @@ impl PatchTool {
             .verifier
             .as_deref()
             .ok_or("the shell tool must be available to run check")?;
-        Ok(Some((verifier, json!({"command":command}))))
+        let command = crate::verify::expand_inline_check(cx.cwd, raw, paths)?;
+        Ok(Some((verifier, json!({"command": command}))))
     }
 }
 
@@ -54,11 +60,13 @@ impl Tool for PatchTool {
     }
 
     fn access(&self, args: &Value, cx: &ToolCtx) -> Result<Vec<Access>, String> {
-        let mut access: Vec<_> = parse(args)?
+        let parsed = parse(args)?;
+        let rel_paths: Vec<String> = parsed.iter().map(|f| f.path.to_string()).collect();
+        let mut access: Vec<_> = parsed
             .into_iter()
             .map(|file| Access::Write(crate::resolve_tool_path(cx, file.path)))
             .collect();
-        if let Some((verifier, args)) = self.check_args(args)? {
+        if let Some((verifier, args)) = self.check_args(args, cx, &rel_paths)? {
             access.extend(verifier.access(&args, cx)?);
         }
         Ok(access)
@@ -66,8 +74,9 @@ impl Tool for PatchTool {
 
     fn run(&self, args: &Value, cx: &ToolCtx, live: &mut dyn FnMut(&str)) -> ToolOutput {
         let prepare = || {
-            let check = self.check_args(args)?;
             let files = parse(args)?;
+            let rel_paths: Vec<String> = files.iter().map(|f| f.path.to_string()).collect();
+            let check = self.check_args(args, cx, &rel_paths)?;
             let mut prepared = Vec::with_capacity(files.len());
             let mut paths = HashSet::new();
             let mut inodes = HashSet::new();

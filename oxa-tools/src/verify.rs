@@ -171,6 +171,25 @@ fn git_dirty_files(cwd: &Path) -> Vec<String> {
     paths
 }
 
+/// Expand a shorthand check keyword (`"auto"` / `"targeted"` / `"fast"` / `"full"`) into a
+/// concrete shell command for `paths`, or return `raw` verbatim when it is already a command.
+pub(crate) fn expand_inline_check(cwd: &Path, raw: &str, paths: &[String]) -> Result<String, String> {
+    let scope = match raw.trim() {
+        "auto" | "targeted" => Some(Scope::Targeted),
+        "fast" => Some(Scope::Fast),
+        "full" => Some(Scope::Full),
+        _ => None,
+    };
+    if let Some(scope) = scope {
+        resolve_verify_command(cwd, scope, paths).ok_or_else(|| {
+            "No supported project manifest found to auto-resolve check; pass an explicit shell command."
+                .to_string()
+        })
+    } else {
+        Ok(raw.to_string())
+    }
+}
+
 /// Resolve the best verification command for `cwd`, `scope`, and `paths`.
 pub(crate) fn resolve_verify_command(cwd: &Path, scope: Scope, paths: &[String]) -> Option<String> {
     if let Some(cargo) = read_small(&cwd.join("Cargo.toml")) {
@@ -542,5 +561,19 @@ mod tests {
         assert_eq!(out.ui["scope"], "fast");
         assert_eq!(out.ui["command"], "python3 -m py_compile ok.py");
         assert_eq!(out.ui["exit"], 0);
+
+        // Shorthand inline check keywords expand to targeted project commands, while explicit commands stay verbatim.
+        assert_eq!(
+            expand_inline_check(&cwd, "fast", &["ok.py".into()]).unwrap(),
+            "python3 -m py_compile ok.py"
+        );
+        assert_eq!(
+            expand_inline_check(&cwd, "auto", &["tests/test_ok.py".into()]).unwrap(),
+            "pytest tests/test_ok.py"
+        );
+        assert_eq!(
+            expand_inline_check(&cwd, "pytest -k smoke", &["ok.py".into()]).unwrap(),
+            "pytest -k smoke"
+        );
     }
 }

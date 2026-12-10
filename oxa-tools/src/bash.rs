@@ -560,6 +560,11 @@ pub(crate) fn apply_verification(result: &mut ToolOutput, args: &Value, mut chec
         }
         check.ui["command"] = json!(command);
     }
+    if !passed {
+        if let Some(condensed) = crate::diagnostics::extract(&check.text) {
+            check.text = condensed;
+        }
+    }
     result.text.push('\n');
     result.text.push_str(&check.text);
     result.ui["check"] = check.ui;
