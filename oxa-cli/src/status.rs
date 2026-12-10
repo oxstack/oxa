@@ -298,7 +298,7 @@ impl ProgressObserver for StatusWriter {
                 }
                 true
             }
-            Progress::RequestEnd { usage, remote } => {
+            Progress::RequestEnd { usage, remote, .. } => {
                 snapshot.requests = snapshot.requests.saturating_sub(1);
                 snapshot.remote |= remote;
                 if let Some(usage) = usage.filter(|usage| !usage.unreported) {
@@ -599,6 +599,8 @@ mod tests {
             Progress::RequestEnd {
                 usage: Some(Usage::unreported()),
                 remote: true,
+                first_output: None,
+                first_text: None,
             },
         );
         writer.finish(Ok(RunOutcome::Done), &mut Vec::new()).unwrap();
@@ -648,6 +650,8 @@ mod tests {
                     unreported: false,
                 }),
                 remote: true,
+                first_output: None,
+                first_text: None,
             },
         );
         writer.finish(Ok(RunOutcome::Done), &mut Vec::new()).unwrap();
@@ -725,6 +729,8 @@ mod tests {
                     ..Usage::default()
                 }),
                 remote: false,
+                first_output: None,
+                first_text: None,
             },
         );
         assert_eq!(fs::read(two.path.with_extension("status.json")).unwrap(), before);
@@ -770,6 +776,8 @@ mod tests {
             Progress::RequestEnd {
                 usage: Some(Usage::default()),
                 remote: false,
+                first_output: None,
+                first_text: None,
             },
         );
         assert_eq!(fs::read(two.path.with_extension("status.json")).unwrap(), before);
@@ -880,6 +888,8 @@ mod tests {
             Progress::RequestEnd {
                 usage: Some(Usage::default()),
                 remote: false,
+                first_output: None,
+                first_text: None,
             },
         );
         writer.notify(&session, Progress::Advanced);

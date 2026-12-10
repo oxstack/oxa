@@ -159,6 +159,9 @@ pub fn request(
     }
     let mut prefilled = 0;
     let mut generated = false;
+    let started = progress.as_ref().map(|_| Instant::now());
+    let mut first_output = None;
+    let mut first_text = None;
     let mut on = |ev: StreamEvent| {
         generated |= match &ev {
             StreamEvent::Text(s) | StreamEvent::Reasoning(s) => !s.is_empty(),
@@ -168,6 +171,12 @@ pub fn request(
             _ => false,
         };
         if let Some(progress) = &progress {
+            if generated && first_output.is_none() {
+                first_output = started.map(|start| start.elapsed());
+            }
+            if first_text.is_none() && matches!(&ev, StreamEvent::Text(text) if !text.is_empty()) {
+                first_text = started.map(|start| start.elapsed());
+            }
             let advanced = match &ev {
                 StreamEvent::Text(s) | StreamEvent::Reasoning(s) => !s.is_empty(),
                 StreamEvent::ToolArgs { name, delta, .. } => name.is_some() || !delta.is_empty(),
@@ -192,6 +201,8 @@ pub fn request(
             crate::Progress::RequestEnd {
                 usage: turn.as_ref().ok().and_then(|turn| turn.usage.reported()),
                 remote: st.info.caps.remote,
+                first_output,
+                first_text,
             },
         );
     }
@@ -1053,6 +1064,8 @@ fn start_tool_prefill(
                         crate::Progress::RequestEnd {
                             usage: res.as_ref().ok().and_then(|turn| turn.usage.reported()),
                             remote: false,
+                            first_output: None,
+                            first_text: None,
                         },
                     );
                 }
