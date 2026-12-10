@@ -123,19 +123,6 @@ pub fn rules_with(tool_names: &[&str], guidelines: &[&str], diet_output: bool, c
     } else {
         vec![RULE_CONCISE]
     };
-    if diet_output && has("read_many") {
-        fixed.push("Use read_many when you know several related source or test files to inspect");
-    }
-    if diet_output && has("apply_patch") {
-        fixed.push("Prefer the file tools for text edits");
-        fixed.push("Use apply_patch for a change spanning files or hunks, or adding or deleting files");
-        if has("edit") {
-            fixed.push("Use edit for an isolated replacement");
-        }
-        if has("bash") {
-            fixed.push("Include check in apply_patch when you know the targeted verification command to save a tool round trip. Reuse passing checks while their inputs are unchanged");
-        }
-    }
     if diet_output && child {
         fixed.push(RULE_CHILD_VERIFY);
     }
