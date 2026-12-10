@@ -19,7 +19,6 @@ mkdir -p "$out"
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 bash "$repo/packaging/release/stage.sh" "$stage/payload" "$binary"
-bash "$repo/packaging/release/no-python.sh" "$stage/payload"
 asset="oxa-$platform"
 install -m 0755 "$stage/payload/usr/bin/oxa" "$out/$asset"
 digest=$(shasum -a 256 "$out/$asset")
@@ -30,6 +29,7 @@ if [[ "$platform" == linux-* ]]; then
 else
   COPYFILE_DISABLE=1 tar -C "$stage/payload" -czf "$archive" usr
 fi
+bash "$repo/packaging/release/no-python.sh" "$archive"
 mkdir "$stage/unpacked"
 tar -xzf "$archive" -C "$stage/unpacked"
 test "$("$stage/unpacked/usr/bin/oxa" --version)" = "oxa $version"
