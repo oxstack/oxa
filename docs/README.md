@@ -1,6 +1,6 @@
 # oxa documentation
 
-Oxa is a standalone terminal coding agent for cloud providers and compatible Chat Completions servers. It can also manage a separate OXE installation for local models. It keeps branching sessions and supports JavaScript extensions, skills, prompt templates, and MCP servers. Direct sessions use your account’s access by default. See [Security](pages/security.md) for permission modes and optional shell isolation.
+Oxa is a standalone Rust terminal coding agent (`oxa`) and lean built-in stdio host runtime (`oxa-host`) for cloud providers and compatible local servers. It keeps branching sessions and supports skills, JavaScript extensions, prompt templates, and MCP servers. Direct sessions use your account’s access by default; see [Security](pages/security.md) for permission modes and optional shell isolation.
 
 ## Quickstart
 
