@@ -1258,10 +1258,16 @@ fn prepare(
     let path = env.get("PATH").unwrap_or("");
     // Standard Bash starts on the host. Locate Bubblewrap for extensions or a
     // later mode change and leave the process probe to the first actual use.
-    let sandbox_result = if yolo_level && !explicit_sandbox {
-        Bwrap::find(path, &dirs.home)
-    } else {
+    let probed_on_startup = !(yolo_level && !explicit_sandbox);
+    let sandbox_result = if probed_on_startup {
         Bwrap::detect(path, &dirs.home)
+    } else {
+        Bwrap::find(path, &dirs.home)
+    };
+    let probed_bwrap_path: Option<Option<PathBuf>> = if probed_on_startup {
+        Some(sandbox_result.as_ref().ok().map(|b| b.bwrap.clone()))
+    } else {
+        None
     };
     let sandbox: Arc<dyn Sandbox> = match sandbox_result {
         Ok(mut b) => {
@@ -1298,11 +1304,12 @@ fn prepare(
     // with the credential discovery of the network guard.
     let net_off = env.get(oxa_work::RUNNER_GITHUB_ENV) == Some("1")
         || crate::run_kind::sandbox_net_off(&settings, user_settings);
-    let mut policy = oxa_sandbox::ExecPolicy::new(
+    let mut policy = oxa_sandbox::ExecPolicy::new_with_probed(
         env.get("PATH").unwrap_or(""),
         &dirs.home,
         oxa_proto::offline(),
         net_off,
+        probed_bwrap_path.as_ref().map(|opt| opt.as_deref()),
     );
     policy.os_sandbox = os_sandbox;
     policy.attended_tui = interactive;

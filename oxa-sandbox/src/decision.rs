@@ -63,11 +63,31 @@ impl ExecPolicy {
     /// A policy for this platform with the pinned bwrap looked up when a network-less host run
     /// may need it. Unattended with the OS sandbox on, as `FullAccess::new` always was.
     pub fn new(path_var: &str, home: &Path, offline: bool, net_off: bool) -> ExecPolicy {
+        Self::new_with_probed(path_var, home, offline, net_off, None)
+    }
+
+    /// Like [`ExecPolicy::new`], reusing an already-completed [`crate::Bwrap::detect`] probe
+    /// (`Some(Some(path))` when bwrap worked, `Some(None)` when the probe already failed,
+    /// `None` when no probe has run yet) so startup never probes `bwrap` twice.
+    pub fn new_with_probed(
+        path_var: &str,
+        home: &Path,
+        offline: bool,
+        net_off: bool,
+        probed_bwrap: Option<Option<&Path>>,
+    ) -> ExecPolicy {
+        let pinned = if offline || net_off {
+            match probed_bwrap {
+                Some(Some(path)) => pinned_bwrap_from_path(path),
+                Some(None) => None,
+                None => pinned_bwrap(path_var, home),
+            }
+        } else {
+            None
+        };
         ExecPolicy {
             os_sandbox_platform: cfg!(target_os = "linux"),
-            pinned_bwrap: (offline || net_off)
-                .then(|| pinned_bwrap(path_var, home))
-                .flatten(),
+            pinned_bwrap: pinned,
             os_sandbox: true,
             attended_tui: false,
             offline,
@@ -132,6 +152,10 @@ impl ExecPolicy {
 /// otherwise it could be swapped after the pin. `None` when no such bwrap was usable.
 pub fn pinned_bwrap(path_var: &str, home: &Path) -> Option<PathBuf> {
     let found = crate::Bwrap::detect(path_var, home).ok()?.bwrap;
+    pinned_bwrap_from_path(&found)
+}
+
+fn pinned_bwrap_from_path(found: &Path) -> Option<PathBuf> {
     let real = std::fs::canonicalize(found).ok()?;
     root_owned_path(&real).then_some(real)
 }
