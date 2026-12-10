@@ -7,6 +7,7 @@ use oxa_proto::{
     ThinkingLevel, ToolCall, ToolMeta, Usage, WireImage, WireMsg,
 };
 use serde_json::{Map, Value};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
@@ -205,7 +206,21 @@ impl JournalRevision {
 struct AppendCheckpoint {
     revision: JournalRevision,
     offset: u64,
+    prefix_digest: [u8; 32],
     projection: crate::transcript::CompactionProjection,
+}
+
+struct JournalDigest<'a> {
+    file: &'a mut File,
+    hash: Sha256,
+}
+
+impl Read for JournalDigest<'_> {
+    fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+        let len = self.file.read(bytes)?;
+        self.hash.update(&bytes[..len]);
+        Ok(len)
+    }
 }
 
 impl FsStore {
@@ -360,23 +375,37 @@ impl SessionStore for FsStore {
         let compaction = entries
             .iter()
             .any(|entry| matches!(entry.body, EntryBody::Compaction { .. }));
+        let mut journal_hash = Sha256::new();
         if compaction {
+            let rewind_error = |e| OxaError::io("cannot rewind session file", &e);
+            f.rewind().map_err(rewind_error)?;
+            let mut reader = JournalDigest {
+                file: &mut f,
+                hash: journal_hash,
+            };
             let validated = if let Some(cached) = &mut checkpoint {
-                f.seek(SeekFrom::Start(cached.offset))
-                    .map_err(|e| OxaError::io("cannot seek to validated session tail", &e))?;
-                let mut tail = Vec::new();
-                read_entries_from(&s.path, &mut BufReader::new(&mut f), |entry| {
-                    tail.push(entry);
-                    Ok(())
-                })?;
-                cached.projection.advance(&tail, entries)?
+                // A same-length rewrite can preserve all stat fields within a filesystem tick.
+                // Check the saved bytes before trusting their decoded projection.
+                let prefix_len = io::copy(&mut (&mut reader).take(cached.offset), &mut io::sink())
+                    .map_err(|e| OxaError::io("cannot verify session checkpoint", &e))?;
+                let digest: [u8; 32] = reader.hash.clone().finalize().into();
+                if prefix_len == cached.offset && digest == cached.prefix_digest {
+                    let mut tail = Vec::new();
+                    read_entries_from(&s.path, &mut BufReader::new(&mut reader), |entry| {
+                        tail.push(entry);
+                        Ok(())
+                    })?;
+                    cached.projection.advance(&tail, entries)?
+                } else {
+                    false
+                }
             } else {
                 false
             };
             if !validated {
-                f.seek(SeekFrom::Start(0))
-                    .map_err(|e| OxaError::io("cannot rewind session file", &e))?;
-                let (_, mut prior, mut validation) = read_session_from(&s.path, &mut f)?;
+                reader.file.rewind().map_err(rewind_error)?;
+                reader.hash.reset();
+                let (_, mut prior, mut validation) = read_session_from(&s.path, &mut reader)?;
                 for entry in entries {
                     validation.next(&prior, entry)?;
                     prior.push(entry.clone());
@@ -386,9 +415,11 @@ impl SessionStore for FsStore {
                     .map(|projection| AppendCheckpoint {
                         revision,
                         offset: len,
+                        prefix_digest: [0; 32],
                         projection,
                     });
             }
+            journal_hash = reader.hash;
         }
         let mut buf = Vec::with_capacity(lines.len() + 1);
         // A torn last line (a crash mid-write) has no newline. Start a new line so the new entry
@@ -407,6 +438,8 @@ impl SessionStore for FsStore {
                 if len.checked_add(buf.len() as u64) == Some(after.len) {
                     if compaction {
                         checkpoint.offset = after.len;
+                        journal_hash.update(&buf);
+                        checkpoint.prefix_digest = journal_hash.finalize().into();
                     }
                     checkpoint.revision = after;
                     *self.append_checkpoint.lock().unwrap_or_else(|p| p.into_inner()) = Some(checkpoint);

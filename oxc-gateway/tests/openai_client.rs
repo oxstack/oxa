@@ -146,7 +146,7 @@ async fn both_modes_three_tools_done_only_partial_and_empty_completed_output() {
             let usage = complete.usage.unwrap();
             assert_eq!(usage.prompt, Some(12));
             assert_eq!(usage.output, Some(9));
-            assert_eq!(usage.cache_write, Some(0));
+            assert_eq!(usage.cache_write, None);
             assert!(chunks.iter().all(|c| c.get("usage").is_none()));
             let requests = mock.wait_for_requests(1);
             let r = &requests[0];
@@ -916,8 +916,13 @@ async fn incomplete_finish_keeps_length_and_invalid_usage_stays_unknown() {
         Value::Null,
         json!({"input_tokens":10,"output_tokens":"invalid"}),
         json!({"input_tokens":10,"output_tokens":4,"input_tokens_details":{"cached_tokens":3},"output_tokens_details":{"reasoning_tokens":2}}),
+        json!({"input_tokens":10,"output_tokens":4,"input_tokens_details":{"cached_tokens":3,"cache_write_tokens":0}}),
+        json!({"input_tokens":10,"output_tokens":4,"input_tokens_details":{"cached_tokens":3,"cache_write_tokens":5}}),
     ] {
         let known = usage["output_tokens"].as_u64().is_some();
+        let cache_write = usage
+            .pointer("/input_tokens_details/cache_write_tokens")
+            .and_then(Value::as_u64);
         let mock = MockOpenAi::start(vec![Reply::events(vec![
             json!({"type":"response.incomplete","response":{"status":"incomplete","incomplete_details":{"reason":"max_output_tokens"},"output":[],"usage":usage}}),
         ])]);
@@ -948,7 +953,7 @@ async fn incomplete_finish_keeps_length_and_invalid_usage_stays_unknown() {
             assert_eq!(usage.output, Some(4));
             assert_eq!(usage.prompt, Some(10));
             assert_eq!(usage.cache_read, Some(3));
-            assert_eq!(usage.cache_write, Some(0));
+            assert_eq!(usage.cache_write, cache_write);
         }
     }
 }
