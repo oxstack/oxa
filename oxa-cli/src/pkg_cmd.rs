@@ -9,8 +9,8 @@ use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
 /// Run a package subcommand: `install <source> [-l]`, `remove <source> [-l]`, `update
-/// [source]`, `list`. Sources: `git:` / https git URLs and local paths as pi; `npm:` sources,
-/// self-update and version checks are `unsupported_in_oxa`. Returns the exit code.
+/// [source]`, `list`. Sources: `git:` / HTTPS git URLs and local paths.
+/// npm sources are unsupported. Returns the exit code.
 pub fn run_pkg(
     verb: &str,
     words: &[String],
@@ -19,21 +19,23 @@ pub fn run_pkg(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<i32, OxaError> {
+    if verb == "update" {
+        match words {
+            [] => return crate::update::run(false, out),
+            [flag] if flag == "--self" => return crate::update::run(false, out),
+            [flag] if flag == "--check" => return crate::update::run(true, out),
+            [flag] if flag == "--all" => {
+                crate::update::run(false, out)?;
+                return run_pkg(verb, &["--extensions".into()], dirs, cwd, out, err);
+            }
+            _ => {}
+        }
+    }
     let mut local = false;
     let mut positional: Vec<&str> = Vec::new();
     for w in words {
         match w.as_str() {
             "-l" | "--local" => local = true,
-            // pi's `update` options (cli.md): `--self` / `--all` include the self-update and
-            // `--models` refreshes model catalogs, neither of which oxa has (CLI-054, CLI-056);
-            // `--extensions` is the package update.
-            "--self" | "--all" if verb == "update" => {
-                return Err(
-                    OxaError::unsupported(&format!("updating oxa itself (`oxa update {w}`)")).with_hint(
-                        "Update oxa by installing a new build; `oxa update` only updates packages.",
-                    ),
-                );
-            }
             "--models" if verb == "update" => {
                 return Err(
                     OxaError::unsupported("updating model catalogs (`oxa update --models`)")
@@ -137,7 +139,7 @@ pub fn run_pkg(
                 let state = if info.installed {
                     format!("installed at {}", info.root.display())
                 } else {
-                    "not installed (run `oxa update` or `oxa install`)".to_string()
+                    "not installed (run `oxa update --extensions` or `oxa install`)".to_string()
                 };
                 writeln!(out, "{} {} {state}", scope_label(info.scope), info.decl.source)
                     .map_err(|e| OxaError::io("write output", &e))?;

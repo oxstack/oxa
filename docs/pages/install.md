@@ -1,6 +1,19 @@
 # Install Oxa
 
-Build from this repository, or obtain a published artifact from its [GitHub releases](https://github.com/oxstack/oxa/releases). The standalone repository keeps the old monorepo build recipes under [CI reference](../ci-reference).
+Install a standalone archive from [GitHub Releases](https://github.com/oxstack/oxa/releases) or build from source. Release archives contain Oxa and its licence files. Choose the package for Linux or macOS and your CPU architecture.
+
+## From a release
+
+Unpack the archive for your platform and put its executable on your path.
+
+```sh
+tar -xzf oxa-vVERSION-PLATFORM.tar.gz
+mkdir -p ~/.local/bin
+install -m 0755 usr/bin/oxa ~/.local/bin/oxa
+oxa --version
+```
+
+The supported platforms are Linux x86-64 and AArch64, and macOS Apple Silicon and Intel. Linux release builds use Ubuntu 22.04. macOS release builds use macOS 15.
 
 ## From source
 
@@ -35,4 +48,8 @@ The terminal client can use cloud providers or an engine you configure. See [mac
 
 ## Updating and removing Oxa
 
-To update a source install, build the revision you want and replace the installed executable. Removing that executable leaves settings and sessions in `~/.oxa/agent/`, or the directory specified by `OXA_AGENT_DIR`. See [session management](sessions.md) for removing stored conversations.
+`oxa update` installs the latest stable standalone release over the running executable. `oxa update --check` reports the available version without installing it. Self-update requires `curl` and permission to write beside the executable. It reads the release manifest over HTTPS and checks the downloaded executable’s SHA-256 before replacing the installed file. The previous executable stays in place if verification or installation fails.
+
+Use `oxa update --extensions` for declared packages, `oxa update <source>` for one package, or `oxa update --all` for the executable and packages. If your install is managed by a package manager, use that package manager to update it. For a source checkout, build and install the revision you want.
+
+Removing the executable leaves settings and sessions in `~/.oxa/agent/` or `OXA_AGENT_DIR`. See [session management](sessions.md) for removing stored conversations and [development and releases](../development.md) for the release process.

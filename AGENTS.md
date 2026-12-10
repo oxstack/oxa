@@ -48,5 +48,4 @@ cargo build --locked -p oxa-cli -p oxa-fake
 cargo test --locked --workspace --no-fail-fast
 ```
 
-[Historical CI definitions](docs/ci-reference) describe the monorepo lanes.
-Standalone Oxa does not currently run those definitions on GitHub.
+[Development and releases](docs/development.md) describes the active standalone CI and release workflows.

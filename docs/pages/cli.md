@@ -105,7 +105,7 @@ Commands take the place of the message. They do not start a session.
 |---|---|
 | `oxa install <source> [-l]` | add a package (a git URL or a local path) to the settings and install it |
 | `oxa remove <source> [-l]` | remove a package from the settings (`uninstall` is an alias) |
-| `oxa update [source] [--extensions]` | update installed packages, all of them or the one named |
+| `oxa update [--check\|--self\|--all\|--extensions\|source]` | update the standalone executable or installed packages |
 | `oxa list` | list the installed packages |
 | `oxa work <taskfile> \| --issue N \| --pr N --model MODEL` | run tasks in separate git worktrees with external acceptance checks; `oxa work status [--json]` reads its checkpoints ([work.md](../work.md)) |
 | `oxa login chatgpt --experimental [--paste] [--replace]` | explicit owner-only native ChatGPT sign-in |
@@ -150,7 +150,7 @@ Start an interactive owner session with `oxa --share-model ALIAS` to share that 
 
 Metered cloud aliases need `oxa.engine.inProcessCloud`, a configured price, and an entry in the user-only `oxa.share.remoteModels` allowlist. Choose each guest alias with `--model` for foreground serving or `--share-model` for an owner session. Personal subscription routes are excluded. Without `oxa.cloud.daily_budget_usd` there is no USD limit on guest spending (usage is still recorded, and guest request and token quotas apply); `oxa share` and the session status show a warning while that is the case.
 
-`oxa update --self`, `--all` and `--models` report that they are not supported: oxa does not update itself and does not refresh model catalogues. Update oxa by installing a new build.
+Use `oxa update` for the installed executable, `oxa update --check` to check the stable release, and `oxa update --extensions` to update declared packages. `oxa update <source>` selects a package. `oxa update --all` updates the executable and declared packages. See [install and update](install.md#updating-and-removing-oxa).
 
 `oxa report-issue draft` takes `--title <text>` (required), and the notes either inline with `--notes <text>` or from a file with `--notes-file <path>` (relative paths are taken from the current directory). It writes the draft under `issue-drafts/` in the agent directory and prints its path; it posts nothing. `oxa report-issue submit <draft>` posts it after you type `yes` in a terminal. Inside an interactive oxa session, ask for the draft to be published instead: in yolo it posts at once and shows the result; otherwise oxa shows the exact text in an approval dialog (or you type `yes`), and the model can request it but never answer it.
 

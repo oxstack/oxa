@@ -68,7 +68,7 @@ The core uses the shared engine interface. Provider transport and optional OXE p
 
 - `PARITY.md`: oxa’s behavior regression contracts, retaining historical row IDs and pi provenance (P: inherited behavior; A: adapted behavior), with the tests that check them.
 - `docs/fake-script.md`: the script format of the fake engine.
-- [Historical CI definitions](docs/ci-reference) show the checks previously run in the monorepo. `ci/check_net_surface.py` checks where the code connects to the network.
+- [Development and releases](docs/development.md) covers active CI, packaging and updates.
 
 ## Build and test
 

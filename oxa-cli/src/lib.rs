@@ -62,6 +62,7 @@ mod share_cmd;
 mod status;
 mod suite_status;
 mod themes;
+mod update;
 mod usage_cmd;
 mod usage_log;
 mod wait_probe;

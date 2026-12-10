@@ -295,8 +295,8 @@ const COMMANDS: &[(&str, &str)] = &[
         "Remove a package source from settings (alias: uninstall)",
     ),
     (
-        "oxa update [source]",
-        "Update packages from their git or local sources (not oxa itself or model catalogs)",
+        "oxa update [--check|--self|--all|--extensions|source]",
+        "Update the standalone Oxa executable or installed packages",
     ),
     ("oxa list", "List installed packages"),
     (

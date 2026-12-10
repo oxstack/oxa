@@ -66,8 +66,8 @@ const BASE: &[Entry] = &[
     },
     Entry {
         path: &["update"],
-        summary: "Update packages from their git or local sources",
-        usage: &["oxa update [source] [--extensions]"],
+        summary: "Update Oxa or installed packages",
+        usage: &["oxa update [--check|--self|--all|--extensions|source]"],
         example: "oxa update",
     },
     Entry {
