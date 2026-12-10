@@ -148,6 +148,7 @@ mod tests {
             exclude_tools: vec!["bash".into()],
             session_dir: Some("/work/sessions".into()),
             narrowing: super::super::launch::Narrowing {
+                sandbox: true,
                 offline: true,
                 no_context_files: true,
                 tools: Some(vec!["read".into()]),

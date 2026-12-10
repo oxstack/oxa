@@ -236,7 +236,7 @@ mod tests {
             push_approved: false,
             content_scan: None,
             runner_owns_github: true,
-            autonomy: Default::default(),
+            permission_mode: oxa_proto::PermissionMode::Auto,
             worker_github: Default::default(),
             authority_now: None,
             storage: directory.path().into(),

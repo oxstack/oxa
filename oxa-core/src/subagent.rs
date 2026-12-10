@@ -332,6 +332,7 @@ struct Inner {
     /// gets `--standard`, `--auto` or `--yolo` for its level then. Not a global: the process
     /// hands its own switch in (`with_yolo`); `None` = no level flag.
     yolo: Mutex<Option<YoloSwitch>>,
+    explicit_sandbox: AtomicBool,
     /// The parent's `--max-time` deadline (#508): a child gets the time left as its own
     /// `--max-time`, and none starts after it. `None` = no limit.
     deadline: Mutex<Option<Instant>>,
@@ -342,7 +343,7 @@ struct Inner {
 /// Provides one `Direct` tool `subagent` with pi's three shapes: single `{agent, task}`,
 /// `{tasks: [..]}` (parallel = queued on the one engine) and `{chain: [..]}` (`{previous}`
 /// substitution). Each child is the process `<oxa_bin> --mode json -p --no-session --model
-/// <session model> --permission-mode <mode> [--standard|--auto|--yolo] [--tools ..] [--append-system-prompt <agent
+/// <session model> --permission-mode <mode> [--ask|--auto|--standard] [--tools ..] [--append-system-prompt <agent
 /// prompt>] "Task: <task>"` (the parent's autonomy level, when it handed its switch in) in its own
 /// process group, with the environment of the module docs.
 /// A local child forks the session's prefix and wire by default (`HostAction::ForkSeed`); an
@@ -371,6 +372,7 @@ impl SubagentHooks {
             child_pgid: Mutex::new(Vec::new()),
             abort: AtomicBool::new(false),
             yolo: Mutex::new(None),
+            explicit_sandbox: AtomicBool::new(false),
             deadline: Mutex::new(None),
         });
         let tool: Arc<dyn Tool> = Arc::new(SubagentTool {
@@ -400,9 +402,15 @@ impl SubagentHooks {
     pub const MAX_PARALLEL_TASKS: usize = MAX_PARALLEL_TASKS;
 
     /// O-182, #202: the parent's autonomy switch. Each child inherits the level the parent has
-    /// when the child starts (`--standard`, `--auto` or `--yolo`).
+    /// when the child starts (`--ask`, `--auto` or `--standard`).
     pub fn with_yolo(self, switch: YoloSwitch) -> SubagentHooks {
         *lock(&self.inner.yolo) = Some(switch);
+        self
+    }
+
+    /// Children inherit the workspace isolation explicitly selected by their parent.
+    pub fn with_explicit_sandbox(self, enabled: bool) -> Self {
+        self.inner.explicit_sandbox.store(enabled, Ordering::Relaxed);
         self
     }
 
@@ -1499,6 +1507,9 @@ impl Run<'_, '_> {
         // state), always explicit so a child never takes a higher `permissions.defaultMode`.
         if let Some(level) = lock(&self.inner.yolo).as_ref().map(YoloSwitch::level) {
             argv.push(format!("--{}", level.as_str()));
+        }
+        if self.inner.explicit_sandbox.load(Ordering::Relaxed) {
+            argv.push("--sandbox".into());
         }
         if let Some(tools) = agent.tools.as_ref().filter(|t| !t.is_empty()) {
             argv.push("--tools".into());

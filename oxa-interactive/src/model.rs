@@ -378,18 +378,17 @@ impl StatusModel {
         if matches!(self.mode, Some(Mode::Plan)) {
             return None;
         }
-        if self.autonomy == oxa_proto::Autonomy::Yolo {
-            return Some("no sandbox · no prompts");
-        }
         if self.os_sandbox {
             Some("sandbox")
+        } else if self.autonomy == oxa_proto::Autonomy::Yolo {
+            Some("no sandbox · no prompts")
         } else {
             Some("no sandbox")
         }
     }
 
     /// #202: the permission mode as the status bar shows it, with its theme token: `plan` and
-    /// `ask` from the session mode, else the autonomy level (`standard`, `auto`, `yolo`).
+    /// `ask` from the session mode, else the autonomy level (`ask`, `auto`, `standard`).
     pub fn mode_label(&self) -> Option<(&'static str, &'static str)> {
         let (label, token) = self.mode_label_base()?;
         Some((mark_no_os_sandbox(label, oxa_proto::OS_SANDBOX), token))
@@ -401,9 +400,9 @@ impl StatusModel {
             Mode::Plan => ("plan", "modePlan"),
             Mode::Ask => ("ask", "modeAsk"),
             Mode::Workspace => match self.autonomy {
-                Autonomy::Standard => ("standard", "modeWorkspace"),
+                Autonomy::Standard => ("ask", "modeWorkspace"),
                 Autonomy::Auto => ("auto", "modeWorkspace"),
-                Autonomy::Yolo => ("yolo", "error"),
+                Autonomy::Yolo => ("standard", "modeWorkspace"),
             },
         })
     }
@@ -931,12 +930,12 @@ mod guard_tests {
             ..off.clone()
         };
         assert_eq!(plan.guard_label(), None);
-        // A yolo run never reads as a sandbox, whatever the flag says.
+        // Explicit sandboxing applies even in full-access mode.
         let yolo_on = StatusModel {
             os_sandbox: true,
             ..yolo.clone()
         };
-        assert_eq!(yolo_on.guard_label(), Some("no sandbox · no prompts"));
+        assert_eq!(yolo_on.guard_label(), Some("sandbox"));
     }
 }
 

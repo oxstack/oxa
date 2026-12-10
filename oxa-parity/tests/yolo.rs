@@ -1,7 +1,6 @@
 //! O-182, #202: the permission modes end to end with the real binary against the fake engine.
-//! `auto` (the default) removes the prompts and keeps the deny-list and the sandbox; `yolo` is
-//! full access: no prompts, bash without the sandbox, no guard for the file tools;
-//! `standard` asks (and print mode, with nobody to ask, refuses).
+//! Direct sessions default to full-access standard. Auto keeps protected paths, and ask
+//! pauses for actions outside the workspace.
 
 use oxa_fake::{FakeOpts, FakeServer, Recorded, ScriptTurn, TestEnv};
 use oxa_parity::run_oxa;
@@ -36,10 +35,10 @@ fn run(env: &TestEnv, turn: ScriptTurn, args: &[&str]) -> (std::process::Output,
     (out, reqs)
 }
 
-/// A write outside the work tree asks in `standard`; print mode has nobody to ask, so it is
-/// refused. The default (`auto`), `--auto` and `--yolo` approve it without a prompt.
+/// A write outside the work tree asks in `ask`; print mode has nobody to ask, so it is
+/// refused. The default (`standard`), `--auto` and `--yolo` allow the write.
 #[test]
-fn standard_refuses_auto_and_yolo_approve_what_would_have_asked() {
+fn ask_refuses_an_outside_write_that_auto_and_standard_allow() {
     let env = TestEnv::new();
     let outside = env.root().join("elsewhere");
     std::fs::create_dir_all(&outside).expect("dir");
@@ -48,11 +47,11 @@ fn standard_refuses_auto_and_yolo_approve_what_would_have_asked() {
     // still names this host file outside the workspace, which is what this test exercises.
     let tool_path = Path::new("../elsewhere/out.txt");
 
-    let (out, reqs) = run(&env, write_call(tool_path), &["-p", "--standard", "write it"]);
+    let (out, reqs) = run(&env, write_call(tool_path), &["-p", "--ask", "write it"]);
     assert!(out.status.success());
     assert!(
         !target.exists(),
-        "--standard does not approve the write outside the work tree"
+        "--ask does not approve the write outside the work tree"
     );
     assert!(tool_result(&reqs).contains("Permission denied"));
 
@@ -78,7 +77,7 @@ fn the_saved_default_mode_applies_and_a_flag_wins() {
     let env = TestEnv::new();
     env.write(
         "home/.oxa/agent/settings.json",
-        r#"{"permissions": {"defaultMode": "standard"}}"#,
+        r#"{"permissions": {"defaultMode": "ask"}}"#,
     );
     let outside = env.root().join("elsewhere");
     std::fs::create_dir_all(&outside).expect("dir");
@@ -88,13 +87,10 @@ fn the_saved_default_mode_applies_and_a_flag_wins() {
 
     let (out, _) = run(&env, write_call(tool_path), &["-p", "write it"]);
     assert!(out.status.success());
-    assert!(
-        !target.exists(),
-        "the saved standard mode asks, so print mode refuses"
-    );
+    assert!(!target.exists(), "the saved ask mode asks, so print mode refuses");
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains("permission mode standard"),
+        err.contains("permission mode ask"),
         "the mode is logged on stderr: {err}"
     );
 
@@ -102,6 +98,38 @@ fn the_saved_default_mode_applies_and_a_flag_wins() {
     assert!(out.status.success());
     assert!(target.exists(), "--auto wins over the saved default for one run");
     assert!(String::from_utf8_lossy(&out.stderr).contains("permission mode auto"));
+}
+
+#[test]
+fn unattended_entry_point_defaults_to_auto() {
+    let env = TestEnv::new();
+    env.write("home/.ssh/fixture", "protected");
+    let server = FakeServer::start(
+        vec![
+            write_call(Path::new("../home/.ssh/fixture")),
+            ScriptTurn::text("ok"),
+        ],
+        FakeOpts::default(),
+    )
+    .unwrap();
+    let output = std::process::Command::new(oxa_parity::oxa_bin())
+        .args(["-p", "--tools", "write", "write"])
+        .current_dir(env.work())
+        .env_clear()
+        .envs(env.envs(&server.url()))
+        .env("OXA_UNATTENDED", "1")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        std::fs::read_to_string(env.home().join(".ssh/fixture")).unwrap(),
+        "protected"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("permission mode auto"));
 }
 
 /// The deny-list holds at `auto`; `yolo` removes it (owner's decision on #202): the same write
@@ -144,7 +172,14 @@ fn auto_keeps_bash_in_the_sandbox_and_yolo_does_not() {
     assert!(out.status.success());
     assert!(!escaped.exists(), "bash wrote outside the work tree under --auto");
 
-    let (out, _) = run(&env, turn(), &["-p", "--yolo", "run it"]);
+    let (out, _) = run(&env, turn(), &["-p", "--standard", "--sandbox", "run it"]);
+    assert!(out.status.success());
+    assert!(
+        !escaped.exists(),
+        "standard respects an explicitly selected sandbox"
+    );
+
+    let (out, _) = run(&env, turn(), &["-p", "run it"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(
         std::fs::read_to_string(&escaped).ok().as_deref(),
@@ -194,7 +229,12 @@ fn bash_and_file_tools_share_tmp_paths_in_auto_and_yolo() {
             ScriptTurn::text("ok"),
         ];
         let srv = FakeServer::start(turns, FakeOpts::default()).unwrap();
-        let out = run_oxa(&env, &srv.url(), &["-p", flag, "--sandbox", "use the tools"], "");
+        let sandbox_flag = if flag == "--auto" {
+            "--sandbox"
+        } else {
+            "--no-sandbox"
+        };
+        let out = run_oxa(&env, &srv.url(), &["-p", flag, sandbox_flag, "use the tools"], "");
         assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
         let reqs = srv.requests();
         assert_eq!(reqs.len(), 7, "{flag}: the complete tool loop must run");
@@ -235,7 +275,14 @@ fn help_lists_the_modes_and_sandbox_overrides() {
     let env = TestEnv::new();
     let out = run_oxa(&env, "http://127.0.0.1:9", &["--help"], "");
     let help = String::from_utf8_lossy(&out.stdout);
-    for flag in ["--standard", "--auto", "--yolo", "--sandbox", "--no-sandbox"] {
+    for flag in [
+        "--standard",
+        "--auto",
+        "--ask",
+        "--yolo",
+        "--sandbox",
+        "--no-sandbox",
+    ] {
         assert!(help.contains(flag), "{flag}");
     }
 }
@@ -357,7 +404,7 @@ fn child_tool_result(reqs: &[Recorded]) -> String {
 }
 
 /// Subagents inherit the mode: a child of a `--yolo` parent writes outside the project; a
-/// child of a `--standard` parent is refused (print mode has nobody to ask), even though the
+/// child of a `--ask` parent is refused (print mode has nobody to ask), even though the
 /// child's own default would be `auto`.
 #[test]
 fn child_inherits_the_parents_mode() {
@@ -389,13 +436,10 @@ fn child_inherits_the_parents_mode() {
         &env,
         "write",
         write_call(tool_path),
-        &["-p", "--standard", "delegate it"],
+        &["-p", "--ask", "delegate it"],
     );
     assert!(out.status.success());
-    assert!(
-        !target.exists(),
-        "under --standard the child's write is not approved"
-    );
+    assert!(!target.exists(), "under --ask the child's write is not approved");
     assert!(child_tool_result(&reqs).contains("Permission denied"));
 }
 
@@ -420,27 +464,31 @@ fn auto_child_still_asks_for_the_project_oxa_config() {
     assert!(result.contains("Permission denied"), "{result:?}");
 }
 
-/// A child of an `--auto` parent runs bash in the sandbox, so a write outside the project does
-/// not land.
+/// Auto keeps the child sandbox by default. Standard inherits explicit Bash isolation.
 #[test]
-fn auto_child_bash_stays_in_the_sandbox() {
-    let env = TestEnv::new();
-    let escaped = env.root().join("elsewhere-child-escaped.txt");
-    let turn = ScriptTurn::tool(
-        "c1",
-        "bash",
-        &format!("{{\"command\": \"echo leaked > '{}'\"}}", escaped.display()),
-    );
-    let (out, reqs) = subagent_run(&env, "bash", turn, &["-p", "--auto", "delegate it"]);
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert!(
-        !child_tool_result(&reqs).is_empty(),
-        "the child ran its bash call"
-    );
-    assert!(
-        !escaped.exists(),
-        "a child's bash wrote outside the work tree under --auto"
-    );
+fn child_bash_keeps_default_or_explicit_sandbox() {
+    for flags in [
+        &["-p", "--auto", "delegate it"][..],
+        &["-p", "--standard", "--sandbox", "delegate it"][..],
+    ] {
+        let env = TestEnv::new();
+        let escaped = env.root().join("elsewhere-child-escaped.txt");
+        let turn = ScriptTurn::tool(
+            "c1",
+            "bash",
+            &serde_json::json!({"command": format!("echo leaked > '{}'", escaped.display())}).to_string(),
+        );
+        let (out, reqs) = subagent_run(&env, "bash", turn, flags);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(
+            !child_tool_result(&reqs).is_empty(),
+            "the child ran its bash call"
+        );
+        assert!(
+            !escaped.exists(),
+            "child Bash wrote outside its sandbox under {flags:?}"
+        );
+    }
 }
 
 /// The full-access wrapper must use the session's sandbox, not its pre-session template.

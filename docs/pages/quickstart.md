@@ -212,7 +212,9 @@ $ oxa
 
 oxa opens the full-screen interface. Type a request in the editor at the bottom and press Enter. The model reads files with its tools, and the answer appears in the transcript above the editor. Ctrl+C clears the editor, Ctrl+D exits when the editor is empty, and Escape stops a running turn. `/model` switches the model, and the `defaultModel` setting chooses the one to start with.
 
-The default permission mode is `auto`: oxa does not stop to ask, bash runs in the sandbox, and the file tools still refuse credentials and other protected paths. Use `--standard` to be asked before writes outside the project, or `--yolo` for full access without the sandbox. Bash has network access by default, so a command can send what it reads to a host. [modes.md](modes.md) explains each mode.
+Direct sessions default to `standard` and use your account's access. Choose `--ask` to
+approve actions outside the workspace, `--auto` to protect sensitive file paths, or
+`--sandbox` to isolate Bash. See [permission modes](modes.md).
 
 ## Print mode
 

@@ -12,6 +12,13 @@ account controls the installation and its files. Same-account processes already
 have that account's access. An operator may grant commands host access and
 choose a model provider, MCP server, or extension to work with.
 
+Standard is the full-access default for direct sessions. Bash and file tools
+use the operator's account permissions. The operator can choose approval,
+workspace isolation, read-only work, or offline execution independently where
+supported. A child inherits explicit isolation and receives only the authority
+granted by its launcher. Unattended entry points default to auto when the
+operator has not selected a mode.
+
 Other local accounts, unauthenticated remote callers, and services the
 operator has not configured have no access by default. A configured service
 receives only what its integration and the operator's choices grant. Project
@@ -48,10 +55,9 @@ user-only settings, open a network listener, or answer an owner approval.
 
 ## Accepted behavior
 
-Host commands taking actions within the selected access, including writes,
-network use and publication initiated by the operator or their agent, are
-ordinary use. A missing extra warning, approval prompt or restriction aimed
-solely at the model is outside the security threat model. Prompted approval,
+Actions within the selected access are ordinary use, including edits,
+commands, network use, and publication initiated by the operator or their agent.
+Oxa trusts the model within the authority the operator grants. Prompted approval,
 offline mode, and isolation are operator choices. Their documented guarantees
 still count when enabled.
 

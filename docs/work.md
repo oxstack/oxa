@@ -2,10 +2,9 @@
 
 ## Worker mode
 
-`oxa work` workers start in their default mode inside the tool sandbox. When the owner's
-own settings (`permissions.defaultMode` in the user layer) say `yolo`, the runner starts
-every worker with `--yolo`: no prompts and no tool sandbox. Without yolo nothing changes.
-A project's settings are not read for this and cannot raise the worker mode.
+`oxa work` defaults to auto with the Bash sandbox. Set `permissions.defaultMode` to
+`standard` in your user settings to grant full access to workers started by the runner.
+Project settings cannot grant more access.
 
 ## Worker GitHub access
 
@@ -14,9 +13,9 @@ says what the worker keeps. Unset follows the owner's mode:
 
 | Mode | Value | The worker gets |
 |---|---|---|
-| yolo | `worker` | its own GitHub environment and `gh`, MCP, web search and subagents; the packet guidance allows `git` and `gh` |
+| standard | `worker` | its own GitHub environment and `gh`, MCP, web search and subagents; the packet guidance allows `git` and `gh` |
 | auto | `broker` | no token and no `gh`; the runner's packet guidance stays until the host-side GitHub tools land |
-| standard | `runner` | today's behaviour: no GitHub access, the runner's packet only |
+| ask, plan | `runner` | the runner's packet only |
 
 An explicit owner value wins in every mode. A project setting is ignored.
 
@@ -111,7 +110,7 @@ cannot. The acceptance supervisor still uses its own isolated check output.
 A native board task is held for publication, which is not offline: its worker
 runs online with the runner's real `--offline` switch, so provider-backed models
 work. The hold is enforced by runner-owned GitHub isolation (no token, no GitHub
-adapters, no MCP, even for an owner in yolo) and by never pushing; the finished
+adapters, no MCP, even for an owner in standard) and by never pushing; the finished
 record says `local verified; publication held`. A checkpoint saved before this
 change with the offline restriction stays offline.
 
@@ -549,7 +548,7 @@ A branch whose open pull request is already in the merge queue is refused too;
 use a new task branch for follow-up work.
 
 The push is gated. Inside an oxa session, `oxa work` asks through the session's
-owner-confirm broker, so the session dialog or yolo choice is recorded even when
+owner-confirm broker, so the session dialog or standard choice is recorded even when
 an agent child launched the command. Outside a session, the owner can confirm at
 the controlling terminal, or an owner-controlled web/runner surface can set
 `OXA_WORK_OWNER_CONFIRMED=1`; those compatibility paths are ignored when a

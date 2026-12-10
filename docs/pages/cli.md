@@ -309,10 +309,11 @@ See [tools.md](tools.md) for the tool names.
 
 | Option | Meaning |
 |---|---|
-| `--permission-mode <mode>` | `standard`, `auto`, `yolo`, `plan`, or the table modes `workspace` and `ask`; default: the `permissions.defaultMode` setting, else `auto` |
-| `--standard` | permission mode standard: the permission table asks you |
-| `--auto` | permission mode auto: allow routine operations and keep protected paths |
-| `--yolo` | permission mode yolo, full access: no prompts, bash runs without the sandbox, no deny-list or protected paths for file tools ([security.md](security.md#standard-auto-and-yolo)) |
+| `--permission-mode <mode>` | choose standard, auto, ask or plan |
+| `--standard` | full access for direct sessions, the default |
+| `--ask` | ask before actions outside the workspace |
+| `--auto` | allow routine operations with protected file paths |
+| `--yolo` | alias for `--standard` |
 | `--approve`, `-a` | trust the project's configuration and resources for this run |
 | `--no-approve`, `-na` | ignore the project's configuration and resources for this run |
 | `--share-model <alias>` | share one native local model during the interactive owner session in a build with the `share` feature, repeat to select more aliases |

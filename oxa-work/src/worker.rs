@@ -85,31 +85,30 @@ impl Worker {
 }
 
 #[cfg(test)]
-mod autonomy_tests {
+mod permission_tests {
     use super::{mode_args, worker_authority};
     use std::sync::{
         atomic::{AtomicUsize, Ordering},
         Arc, Mutex,
     };
 
-    /// A queue that started in yolo passes `--yolo` only while the owner's level still is yolo:
-    /// the level is read at each launch.
+    /// Read the owner’s mode at each launch, including changes made after the queue starts.
     #[test]
-    fn a_lowered_owner_level_stops_passing_yolo() {
-        let level = Arc::new(Mutex::new(oxa_proto::Autonomy::Yolo));
+    fn workers_follow_changes_to_the_owner_mode() {
+        let level = Arc::new(Mutex::new(oxa_proto::PermissionMode::Standard));
         let reads = Arc::new(AtomicUsize::new(0));
         let now = {
             let level = level.clone();
             let reads = reads.clone();
             Arc::new(move || {
                 reads.fetch_add(1, Ordering::Relaxed);
-                let autonomy = *level.lock().unwrap();
-                let github = match autonomy {
-                    oxa_proto::Autonomy::Yolo => crate::WorkerGithub::Worker,
+                let permission_mode = *level.lock().unwrap();
+                let github = match permission_mode {
+                    oxa_proto::PermissionMode::Standard => crate::WorkerGithub::Worker,
                     _ => crate::WorkerGithub::Runner,
                 };
-                (autonomy, github)
-            }) as Arc<dyn Fn() -> (oxa_proto::Autonomy, crate::WorkerGithub) + Send + Sync>
+                (permission_mode, github)
+            }) as Arc<dyn Fn() -> (oxa_proto::PermissionMode, crate::WorkerGithub) + Send + Sync>
         };
         let mut policy = crate::RunPolicy {
             git_binary: std::path::PathBuf::from("/bin/true"),
@@ -121,48 +120,47 @@ mod autonomy_tests {
             offline: false,
             runner_owns_github: false,
             worker_github: crate::WorkerGithub::default(),
-            autonomy: oxa_proto::Autonomy::Yolo,
+            permission_mode: oxa_proto::PermissionMode::Standard,
             authority_now: Some(now),
             storage: std::path::PathBuf::from("/tmp/storage"),
         };
-        let (autonomy, github) = worker_authority(&policy);
-        assert_eq!(mode_args(autonomy), &["--yolo"]);
+        let (permission_mode, github) = worker_authority(&policy);
+        assert_eq!(mode_args(permission_mode), ["--standard"]);
         assert_eq!(github, crate::WorkerGithub::Worker);
-        *level.lock().unwrap() = oxa_proto::Autonomy::Standard;
-        let (autonomy, github) = worker_authority(&policy);
-        assert!(
-            mode_args(autonomy).is_empty(),
-            "a lowered level must not pass --yolo"
-        );
+        *level.lock().unwrap() = oxa_proto::PermissionMode::Ask;
+        let (permission_mode, github) = worker_authority(&policy);
+        assert_eq!(mode_args(permission_mode), ["--ask"]);
         assert_eq!(github, crate::WorkerGithub::Runner);
         assert_eq!(reads.load(Ordering::Relaxed), 2, "one settings read per launch");
         // Without a resolver the snapshot stands (single-shot callers and tests).
         policy.authority_now = None;
-        let (autonomy, github) = worker_authority(&policy);
-        assert_eq!(mode_args(autonomy), &["--yolo"]);
+        let (permission_mode, github) = worker_authority(&policy);
+        assert_eq!(mode_args(permission_mode), ["--standard"]);
         assert_eq!(github, crate::WorkerGithub::default());
     }
 }
 
-fn worker_authority(policy: &RunPolicy) -> (oxa_proto::Autonomy, crate::WorkerGithub) {
+fn worker_authority(policy: &RunPolicy) -> (oxa_proto::PermissionMode, crate::WorkerGithub) {
     policy
         .authority_now
         .as_ref()
-        .map_or((policy.autonomy, policy.worker_github), |now| now())
+        .map_or((policy.permission_mode, policy.worker_github), |now| now())
 }
 
-/// The mode flags of a worker child. Only an owner in yolo passes yolo on: the worker then
-/// runs without the tool sandbox and without prompts. Every other level keeps the default
-/// worker (auto mode inside the sandbox), exactly as before.
-pub(crate) fn mode_args(autonomy: oxa_proto::Autonomy) -> &'static [&'static str] {
-    match autonomy {
-        oxa_proto::Autonomy::Yolo => &["--yolo"],
-        _ => &[],
-    }
+/// Pass the exact selected permission mode to the worker.
+pub(crate) fn mode_args(permission_mode: oxa_proto::PermissionMode) -> [&'static str; 1] {
+    use oxa_proto::PermissionMode;
+
+    [match permission_mode {
+        PermissionMode::Ask => "--ask",
+        PermissionMode::Auto => "--auto",
+        PermissionMode::Standard => "--standard",
+        PermissionMode::Plan => "--permission-mode=plan",
+    }]
 }
 
 /// GitHub access of a worker child. Without runner ownership nothing changes. With it, only
-/// `Worker` (yolo) keeps its environment, MCP, web search and subagents; the other levels
+/// `Worker` (standard) keeps its environment, MCP, web search and subagents; the other levels
 /// remove every credential and the adapters that could reach GitHub.
 pub(crate) fn github_access(command: &mut Command, runner_owns_github: bool, mode: crate::WorkerGithub) {
     if !runner_owns_github || mode == crate::WorkerGithub::Worker {
@@ -188,10 +186,10 @@ pub(crate) fn run(
     #[cfg(target_os = "linux")] managed_steering: Option<&crate::managed_steering::Launch>,
     on_session: &mut (dyn FnMut(&str) -> Result<()> + Send),
 ) -> Result<Worker> {
-    // The owner's GitHub authority is read at launch, like the autonomy level: lowering
+    // The owner's GitHub authority is read at launch, like the permission_mode level: lowering
     // `permissions.defaultMode` (or pinning `runner`) revokes worker GitHub for the tasks
     // a running queue has not started yet.
-    let (autonomy, worker_github) = worker_authority(policy);
+    let (permission_mode, worker_github) = worker_authority(policy);
     let prompt = &*crate::worker_prompt(prompt, worker_github);
     let terminate = policy
         .terminate_binary
@@ -228,9 +226,7 @@ pub(crate) fn run(
     } else {
         command.arg("-na");
     }
-    // The owner's level is read at launch: a queue that started in yolo stops passing `--yolo`
-    // as soon as the owner lowers `permissions.defaultMode`.
-    command.args(mode_args(autonomy));
+    command.args(mode_args(permission_mode));
     if policy.offline {
         command.arg("--offline");
     }
@@ -500,7 +496,7 @@ pub(crate) fn mark_unattended(command: &mut Command) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxa_proto::Autonomy;
+    use oxa_proto::PermissionMode;
     use serde_json::json;
 
     #[test]
@@ -514,7 +510,7 @@ mod tests {
             content_scan: None,
             offline: true,
             runner_owns_github: false,
-            autonomy: oxa_proto::Autonomy::default(),
+            permission_mode: PermissionMode::Auto,
             worker_github: Default::default(),
             authority_now: None,
             storage: std::env::temp_dir(),
@@ -558,21 +554,11 @@ mod tests {
     }
 
     #[test]
-    fn yolo_runner_starts_yolo_worker() {
-        assert_eq!(mode_args(Autonomy::Yolo), ["--yolo"]);
-    }
-
-    #[test]
-    fn non_yolo_runner_worker_keeps_bwrap() {
-        // No yolo flag means the worker keeps its default sandboxed mode.
-        assert!(mode_args(Autonomy::Auto).is_empty());
-        assert!(mode_args(Autonomy::Standard).is_empty());
-    }
-
-    #[test]
-    fn worker_argv_has_no_yolo_by_default() {
-        assert_eq!(Autonomy::default(), Autonomy::Standard);
-        assert!(mode_args(Autonomy::default()).is_empty());
+    fn worker_argv_preserves_every_permission_mode() {
+        assert_eq!(mode_args(PermissionMode::Standard), ["--standard"]);
+        assert_eq!(mode_args(PermissionMode::Auto), ["--auto"]);
+        assert_eq!(mode_args(PermissionMode::Ask), ["--ask"]);
+        assert_eq!(mode_args(PermissionMode::Plan), ["--permission-mode=plan"]);
     }
 
     fn env_of(command: &Command, name: &str) -> Option<Option<String>> {
@@ -608,8 +594,8 @@ mod tests {
 
     #[test]
     fn a_lowered_owner_level_revokes_worker_github() {
-        // The launch reads the current authority, exactly as it reads the current autonomy
-        // level: a queue that started while the owner was in yolo must not keep handing
+        // The launch reads the current authority, exactly as it reads the current permission_mode
+        // level: a queue that started while the owner was in standard must not keep handing
         // out GitHub credentials after the owner lowered the mode or pinned `runner`.
         let level = std::sync::Arc::new(std::sync::Mutex::new(crate::WorkerGithub::Worker));
         let now = {
@@ -659,7 +645,7 @@ mod tests {
             );
         }
         assert_eq!(
-            crate::WorkerGithub::resolve(None, oxa_proto::PermissionMode::Standard),
+            crate::WorkerGithub::resolve(None, oxa_proto::PermissionMode::Ask),
             Runner
         );
         // A task the runner does not own is untouched in every mode.

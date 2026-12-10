@@ -447,7 +447,7 @@ impl WorkerGithub {
             return chosen;
         }
         match mode {
-            oxa_proto::PermissionMode::Yolo => Self::Worker,
+            oxa_proto::PermissionMode::Standard => Self::Worker,
             oxa_proto::PermissionMode::Auto => Self::Broker,
             _ => Self::Runner,
         }
@@ -926,14 +926,15 @@ pub struct RunPolicy {
     pub offline: bool,
     /// Set by the runner from the immutable packet before launching its children.
     pub runner_owns_github: bool,
-    /// The owner's level for the workers this runner starts. Only `Yolo` changes the worker argv.
-    pub autonomy: oxa_proto::Autonomy,
+    /// The owner-selected permission mode of workers started by this runner.
+    pub permission_mode: oxa_proto::PermissionMode,
     /// How much GitHub access a worker keeps when the runner owns GitHub for its task.
     pub worker_github: WorkerGithub,
     /// Re-read both parts of the owner's authority from one settings snapshot at each launch.
-    /// A queue started while the owner was in yolo must not retain either `--yolo` or worker-owned
+    /// A queue started in standard must not retain full access or worker-owned
     /// GitHub access after the owner lowers the permission level (or pins `runner`).
-    pub authority_now: Option<std::sync::Arc<dyn Fn() -> (oxa_proto::Autonomy, WorkerGithub) + Send + Sync>>,
+    pub authority_now:
+        Option<std::sync::Arc<dyn Fn() -> (oxa_proto::PermissionMode, WorkerGithub) + Send + Sync>>,
     pub storage: PathBuf,
 }
 

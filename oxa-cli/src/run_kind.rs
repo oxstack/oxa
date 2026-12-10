@@ -55,7 +55,7 @@ pub(crate) fn run_kind(env: &Env, child: &ChildIdentity, mode: RunMode) -> RunKi
 /// | unattended, default, bwrap present         | bwrap      | refused (S4)              |
 /// | unattended, default, bwrap missing         | bash disabled (fail closed) | n/a      |
 /// | unattended, `oxa.sandbox.unattended=false` | no         | approval request (S5)     |
-/// | any run, yolo                              | no         | no prompts                |
+/// | standard, without explicit isolation       | no         | no prompts                |
 /// | plan, bwrap present                        | bwrap (read-only policy) | n/a         |
 /// | plan, bwrap missing                        | disabled (fail closed) | n/a |
 ///
@@ -66,6 +66,17 @@ pub(crate) fn os_sandbox_wanted(kind: RunKind, a: &Args, user: &Settings) -> boo
     a.sandbox.unwrap_or_else(|| match kind {
         RunKind::Attended => user.bool(SETTING_INTERACTIVE, false),
         RunKind::Unattended => unattended_os_sandbox(user),
+    })
+}
+
+/// An owner-selected sandbox also applies when file tools have full access.
+pub(crate) fn explicit_sandbox(kind: RunKind, args: &Args, user: &Settings) -> bool {
+    args.sandbox.unwrap_or_else(|| {
+        let key = match kind {
+            RunKind::Attended => SETTING_INTERACTIVE,
+            RunKind::Unattended => SETTING_UNATTENDED,
+        };
+        user.user_bool(key, false)
     })
 }
 
@@ -104,7 +115,7 @@ pub(crate) fn bwrap_missing_notice(os_sandbox: bool, reason: &str) -> Option<Str
 pub(crate) const NO_SANDBOX_NOTICE: &str = "No OS sandbox: bash runs with your rights. \
      --sandbox or oxa.sandbox.interactive turns the sandbox on.";
 
-/// The start notice of an attended run without the OS sandbox (yolo has its own banner).
+/// The start notice of an attended run without the OS sandbox in a restricted permission mode.
 pub(crate) fn no_sandbox_notice(kind: RunKind, os_sandbox: bool, yolo: bool) -> Option<&'static str> {
     (kind == RunKind::Attended && !os_sandbox && !yolo).then_some(NO_SANDBOX_NOTICE)
 }

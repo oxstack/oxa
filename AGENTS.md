@@ -8,13 +8,17 @@ and checks for your change.
 Oxa is a power tool for developers. The model is the user's advisor and the user
 decides. These principles come from [OX's agent guidance](https://github.com/oxstack/ox/blob/b9a6d0e1c79a3d9176e022f83eb5f57a7c79bc0e/AGENTS.md).
 
-- Use stock Claude Code and Codex in a terminal as the baseline for friction.
-  Routine authorized work should run without an extra Oxa prompt or restriction.
+- Standard is the powerful default for direct sessions. Give the agent the
+  operator's ordinary shell and filesystem access. Let it carry out authorized
+  work end to end without routine approval prompts, arbitrary caps, or extra
+  turns inserted by the harness.
 - Trust the model with the access the user chose. Do not add defenses whose only
   purpose is to second-guess a model acting within that access.
 - Make product guardrails user-controlled. Before adding a block, confirmation or
   limit, name the irreversible harm it prevents and ship a user override. Respect
   the boundaries the operator selected and the access a remote caller was granted.
+  A worker inherits the permissions and explicit isolation of the session that
+  launched it. An unattended entry point without that grant keeps narrower defaults.
 - Keep the harness provider-neutral. Put OXE-specific behavior in its adapter and
   enable acceleration through advertised capabilities. Use each provider's supported
   interfaces and respect its technical limits and terms.

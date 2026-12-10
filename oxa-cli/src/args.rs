@@ -234,7 +234,7 @@ pub struct Args {
     /// oxa: `--permission-mode plan|workspace|ask` (the table mode; `standard`, `auto` and
     /// `yolo` set [`Args::level`]).
     pub permission_mode: Option<oxa_proto::Mode>,
-    /// #202: `--standard`, `--auto`, `--yolo` (or `--permission-mode <that>`): the permission
+    /// #202: `--standard`, `--auto`, `--ask` (or `--permission-mode <that>`): the permission
     /// mode for this run, over `permissions.defaultMode`. The last one given wins.
     pub level: Option<oxa_proto::PermissionMode>,
     /// `--verbose`.
@@ -501,19 +501,20 @@ const OPTIONS: &[(&str, &str)] = &[
     ),
     (
         "--standard",
-        "Permission mode standard: prompts before actions outside the workspace",
+        "Permission mode standard: full access by default",
     ),
     (
         "--auto",
         "Permission mode auto: allow routine operations and keep protected paths",
     ),
+    ("--ask", "Ask before actions outside the workspace"),
     (
         "--yolo",
-        "Permission mode yolo, full access: no prompts, bash runs without the sandbox",
+        "Alias for --standard (full access)",
     ),
     (
         "--permission-mode <mode>",
-        "Permission mode: standard, auto, yolo, plan (or workspace, ask); default: permissions.defaultMode, else auto",
+        "Permission mode: standard, auto, ask, or plan; direct sessions default to standard",
     ),
     ("--verbose", "Show verbose startup information"),
     #[cfg(feature = "share")]
@@ -978,9 +979,10 @@ fn parse_flag(
                 // earlier `--yolo` / `--auto`.
                 a.level = Some(match m {
                     Mode::Plan => PermissionMode::Plan,
-                    _ => PermissionMode::Standard,
+                    _ => PermissionMode::Ask,
                 });
             } else if let Some(level) = PermissionMode::parse(&v) {
+                a.permission_mode = None;
                 a.level = Some(level);
             } else {
                 return Err(usage(format!(
@@ -1027,17 +1029,17 @@ fn parse_flag(
             no_value(inline, flag)?;
             a.sandbox = Some(flag == "--sandbox");
         }
-        "--yolo" => {
+        "--standard" | "--yolo" => {
             no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Yolo);
+            a.level = Some(PermissionMode::Standard);
         }
         "--auto" => {
             no_value(inline, flag)?;
             a.level = Some(PermissionMode::Auto);
         }
-        "--standard" => {
+        "--ask" => {
             no_value(inline, flag)?;
-            a.level = Some(PermissionMode::Standard);
+            a.level = Some(PermissionMode::Ask);
         }
         _ => return parse_extension_or_unknown(a, argv, i, flag, inline, ext),
     }

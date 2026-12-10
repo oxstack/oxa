@@ -22,10 +22,10 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         Group::Safety,
         "Permissions",
         "Permission mode at start",
-        "standard, auto, yolo or plan. A project may only lower it.",
+        "Standard is full access for direct sessions. Auto, ask and plan narrow access. A project may only lower it.",
     )
-    .key(Kind::Enum(&["standard", "auto", "yolo", "plan"]), "\"auto\"")
-    .choice(&[("standard", ""), ("auto", ""), ("yolo", ""), ("plan", "")])
+    .key(Kind::Enum(&["standard", "auto", "ask", "plan", "yolo"]), "\"standard\"")
+    .choice(&[("standard", ""), ("auto", ""), ("ask", ""), ("plan", "")])
     .apply(Apply::Reload)
     .web(WebEdit::Confirm)
     .widens("Changes how much oxa does without asking first."),

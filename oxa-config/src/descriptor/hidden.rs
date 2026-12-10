@@ -220,8 +220,8 @@ pub(super) const ENTRIES: &[Descriptor] = &[
         .key(Kind::Bool, "true")
         .hidden()
         .user_only(),
-    // Read from the user layer only. Unset follows the mode: yolo `worker`, auto `broker`,
-    // standard `runner`.
+    // Read from the user layer only. Unset follows the mode: standard `worker`, auto `broker`,
+    // ask and plan `runner`.
     d(
         "oxa.work.workerGithub",
         Group::Advanced,

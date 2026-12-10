@@ -838,13 +838,17 @@ fn slash_027() {
     rig.pty
         .wait_for_named("the ask footer", |s| footer_last(s).contains("ask"), WAIT)
         .unwrap();
-    rig.slash("/mode yolo");
+    rig.slash("/mode standard");
     rig.pty
-        .wait_for_named("the yolo footer", |s| footer_last(s).contains("yolo"), WAIT)
+        .wait_for_named(
+            "the standard footer",
+            |s| footer_last(s).contains("standard"),
+            WAIT,
+        )
         .unwrap();
     rig.slash("/mode root");
     rig.pty
-        .wait_for_text("Usage: /mode [standard|auto|yolo|plan|workspace|ask] [--save]")
+        .wait_for_text("Usage: /mode [standard|auto|ask|plan] [--save]")
         .unwrap();
 }
 

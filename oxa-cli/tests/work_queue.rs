@@ -762,7 +762,7 @@ fn a_monitor_error_drains_admitted_workers_before_returning() {
         push_approved: false,
         content_scan: None,
         runner_owns_github: false,
-        autonomy: Default::default(),
+        permission_mode: oxa_proto::PermissionMode::Auto,
         worker_github: Default::default(),
         authority_now: None,
         storage: env.agent_dir().join("work/monitor-fixture"),

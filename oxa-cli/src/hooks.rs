@@ -72,6 +72,7 @@ pub struct HookInputs<'a> {
     pub resources: &'a Resources,
     pub sandbox: &'a Arc<dyn Sandbox>,
     pub trusted: bool,
+    pub explicit_sandbox: bool,
     /// This process is a subagent child (`OXA_SUBAGENT_DEPTH` / `OXA_SESSION_HINT`, see
     /// `child.rs`): `builtin:subagent` is not built (depth 1).
     pub nested: bool,
@@ -167,6 +168,7 @@ fn build_worker_hooks(
                             session_dir: (sessions_dir != default_sessions).then(|| sessions_dir.clone()),
                             narrowing: crate::workers::launch::Narrowing {
                                 offline: i.args.offline,
+                                sandbox: i.explicit_sandbox,
                                 no_approve: i.args.approve == Some(false),
                                 no_context_files: i.args.no_context_files,
                                 // The live Lead's worker-only allowlist describes the tools exposed
@@ -366,6 +368,7 @@ pub fn build_hooks(i: &HookInputs<'_>, notices: &mut Vec<(Level, String)>) -> Re
                     SubagentHooks::new(bin, agents)
                         .with_settings(i.settings)
                         .with_tool_exclusions(i.args.exclude_tools.clone())
+                        .with_explicit_sandbox(i.explicit_sandbox)
                         .with_yolo(i.yolo.clone()),
                 );
                 sets.hooks.push(subagent.clone());
@@ -536,9 +539,10 @@ mod tests {
             resources,
             sandbox,
             trusted: false,
+            explicit_sandbox: false,
             nested: false,
             env,
-            yolo: oxa_proto::YoloSwitch::new(oxa_proto::PermissionMode::Standard.autonomy()),
+            yolo: oxa_proto::YoloSwitch::new(oxa_proto::PermissionMode::Ask.autonomy()),
         }
     }
 

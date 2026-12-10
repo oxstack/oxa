@@ -1,5 +1,5 @@
 //! #202: `permissions.defaultMode` decides the permission mode at start. A fresh install starts
-//! in `auto`; a project may lower the user's mode but never raise it.
+//! in `standard`; a project may lower the user's mode but never raise it.
 
 use oxa_config::Settings;
 use oxa_proto::PermissionMode;
@@ -14,13 +14,13 @@ fn dm(m: &str) -> Value {
 }
 
 #[test]
-fn a_fresh_install_starts_in_auto() {
-    assert_eq!(mode(json!({}), Value::Null), PermissionMode::Auto);
+fn a_fresh_install_starts_in_standard() {
+    assert_eq!(mode(json!({}), Value::Null), PermissionMode::Standard);
 }
 
 #[test]
 fn the_users_saved_default_is_used() {
-    for m in ["standard", "auto", "yolo", "plan"] {
+    for m in ["standard", "auto", "ask", "plan"] {
         assert_eq!(mode(dm(m), Value::Null).as_str(), m);
     }
 }
@@ -28,18 +28,18 @@ fn the_users_saved_default_is_used() {
 #[test]
 fn a_project_may_lower_but_never_raise() {
     // Lower: taken.
-    assert_eq!(mode(dm("yolo"), dm("standard")), PermissionMode::Standard);
+    assert_eq!(mode(dm("standard"), dm("ask")), PermissionMode::Ask);
     assert_eq!(mode(dm("auto"), dm("plan")), PermissionMode::Plan);
-    assert_eq!(mode(json!({}), dm("standard")), PermissionMode::Standard);
+    assert_eq!(mode(json!({}), dm("ask")), PermissionMode::Ask);
     // Raise: ignored, the user's mode stands.
-    assert_eq!(mode(json!({}), dm("yolo")), PermissionMode::Auto);
-    assert_eq!(mode(dm("standard"), dm("yolo")), PermissionMode::Standard);
-    assert_eq!(mode(dm("standard"), dm("auto")), PermissionMode::Standard);
+    assert_eq!(mode(dm("auto"), dm("standard")), PermissionMode::Auto);
+    assert_eq!(mode(dm("ask"), dm("standard")), PermissionMode::Ask);
+    assert_eq!(mode(dm("ask"), dm("auto")), PermissionMode::Ask);
     assert_eq!(mode(dm("plan"), dm("standard")), PermissionMode::Plan);
 }
 
 #[test]
 fn an_unknown_value_is_reported_and_ignored() {
     let s = Settings::from_values(dm("root"), Value::Null);
-    assert_eq!(s.default_permission_mode(), PermissionMode::Auto);
+    assert_eq!(s.default_permission_mode(), PermissionMode::Standard);
 }

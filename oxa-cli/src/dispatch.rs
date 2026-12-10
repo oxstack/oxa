@@ -1209,22 +1209,17 @@ fn prepare(
     // O-182, #202: one switch for the policy of every session and for the subagent children.
     // The command line wins; else `permissions.defaultMode` (a project may only lower it).
     // `--permission-mode workspace|ask` alone keeps its old meaning: the table asks you.
-    let level = a
-        .level
-        .or(match a.permission_mode {
-            Some(Mode::Workspace | Mode::Ask) => Some(oxa_proto::PermissionMode::Standard),
-            _ => None,
-        })
-        .unwrap_or_else(|| settings.default_permission_mode());
-    let yolo = oxa_proto::YoloSwitch::new(level.autonomy());
-    // #1512 S3: who is at the keyboard decides the OS sandbox (`run_kind.rs`): attended runs
-    // have none by default, unattended runs keep bwrap, yolo has none. bwrap is detected either
-    // way: plan mode and offline/net-off commands need it.
     let kind = crate::run_kind::run_kind(env, &child, mode);
-    let yolo_level = matches!(level, oxa_proto::PermissionMode::Yolo);
+    let level = a.level.unwrap_or_else(|| match kind {
+        crate::run_kind::RunKind::Attended => settings.default_permission_mode(),
+        crate::run_kind::RunKind::Unattended => settings.permission_mode_or(oxa_proto::PermissionMode::Auto),
+    });
+    let yolo = oxa_proto::YoloSwitch::new(level.autonomy());
+    let yolo_level = matches!(level, oxa_proto::PermissionMode::Standard);
     // Keep the configured policy separate from the live yolo override. If the user leaves
     // startup yolo, FullAccess immediately restores this policy.
     let os_sandbox = crate::run_kind::os_sandbox_wanted(kind, a, user_settings);
+    let explicit_sandbox = crate::run_kind::explicit_sandbox(kind, a, user_settings);
     if let Some(text) = crate::run_kind::no_sandbox_notice(kind, os_sandbox, yolo_level) {
         notices.push((Level::Info, text.to_string()));
     }
@@ -1252,7 +1247,7 @@ fn prepare(
         // isolation; unattended runs on Linux disable bash.
         Err(e) => {
             let (sb, notice) = no_bwrap_sandbox(interactive, os_sandbox, &e.message, env, dirs);
-            if !yolo_level {
+            if !yolo_level || explicit_sandbox {
                 if let Some(notice) = notice {
                     notices.push(notice);
                 }
@@ -1321,17 +1316,14 @@ fn prepare(
     if let Some(text) = oxa_proto::no_os_sandbox_notice() {
         notices.push((Level::Warning, text.to_string()));
     }
-    if let Some(text) = crate::netguard::yolo_net_notice(
-        level,
-        settings.string(oxa_sandbox::SETTING_SANDBOX_NET).as_deref(),
-        oxa_proto::offline(),
-    ) {
-        notices.push((Level::Warning, text));
-    }
     if !matches!(mode, RunMode::Interactive) {
         notices.push((
             Level::Info,
-            format!("permission mode {}: {}", level.as_str(), level.describe()),
+            format!(
+                "permission mode {}: {}",
+                level.as_str(),
+                level.describe_with(explicit_sandbox || (os_sandbox && !yolo_level))
+            ),
         ));
     }
     // Only the attended TUI may keep network access when the configured network restriction
@@ -1344,6 +1336,7 @@ fn prepare(
     }
     let bash_sandbox = Arc::new(
         oxa_sandbox::FullAccess::with_policy(sandbox.clone(), yolo.clone(), dirs.home.clone(), policy)
+            .with_explicit_sandbox(explicit_sandbox)
             .with_host_controls(layout, host_net)
             .with_yolo_env(env.pairs()),
     );
@@ -1357,6 +1350,7 @@ fn prepare(
         resources: &resources,
         sandbox: &hook_sandbox,
         trusted: direct_project_trust,
+        explicit_sandbox,
         nested: child.nested(),
         env,
         yolo: yolo.clone(),

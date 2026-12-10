@@ -453,7 +453,7 @@ fn busy_refuses_only_session_changes() {
 /// permission mode (and saves it); `/auto` sets auto; the table modes still work.
 #[test]
 fn mode_and_auto_set_the_permission_mode() {
-    use oxa_proto::{Mode, PermissionMode};
+    use oxa_proto::PermissionMode;
     let fx = Fx::new();
     assert!(matches!(
         fx.run("/mode").unwrap(),
@@ -461,7 +461,8 @@ fn mode_and_auto_set_the_permission_mode() {
     ));
     for (line, want, saved) in [
         ("/mode standard", PermissionMode::Standard, false),
-        ("/mode yolo --save", PermissionMode::Yolo, true),
+        ("/mode ask --save", PermissionMode::Ask, true),
+        ("/mode yolo --save", PermissionMode::Standard, true),
         ("/mode --save plan", PermissionMode::Plan, true),
         ("/auto", PermissionMode::Auto, false),
     ] {
@@ -472,33 +473,19 @@ fn mode_and_auto_set_the_permission_mode() {
             _ => panic!("{line}: not a permission-mode change"),
         }
     }
-    match fx.run("/mode ask").unwrap() {
-        AppAction::Many(actions) => assert!(matches!(
-            actions.as_slice(),
-            [
-                AppAction::SetPermissionMode {
-                    mode: PermissionMode::Standard,
-                    save: false
-                },
-                AppAction::Session(SessionCmd::SetMode(Mode::Ask))
-            ]
-        )),
-        _ => panic!("/mode ask: standard, then the ask table"),
-    }
-    for bad in ["/mode root", "/mode ask --save", "/mode --save", "/auto now"] {
+    for bad in ["/mode root", "/mode --save", "/auto now"] {
         assert_eq!(notice(fx.run(bad).unwrap()).0, Level::Error, "{bad}");
     }
 }
 
-/// #202: the mode key cycles standard -> auto -> yolo -> standard; plan leaves to standard.
 #[test]
-fn the_mode_cycle_is_standard_auto_yolo() {
+fn the_mode_cycle_is_ask_auto_standard() {
     use oxa_proto::PermissionMode as P;
-    assert_eq!(P::Standard.next(), P::Auto);
-    assert_eq!(P::Auto.next(), P::Yolo);
-    assert_eq!(P::Yolo.next(), P::Standard);
-    assert_eq!(P::Plan.next(), P::Standard);
-    assert_eq!(P::DEFAULT, P::Auto);
+    assert_eq!(P::Ask.next(), P::Auto);
+    assert_eq!(P::Auto.next(), P::Standard);
+    assert_eq!(P::Standard.next(), P::Ask);
+    assert_eq!(P::Plan.next(), P::Ask);
+    assert_eq!(P::DEFAULT, P::Standard);
 }
 
 /// G2: `/goal text` is a session command that carries the text unparsed.

@@ -22,6 +22,7 @@ pub struct FullAccess {
     switch: YoloSwitch,
     home: PathBuf,
     policy: ExecPolicy,
+    explicit_sandbox: bool,
     host_layout: Layout,
     yolo_env: Arc<Vec<(String, String)>>,
     host_net: Option<Arc<NetSandbox>>,
@@ -56,6 +57,7 @@ impl FullAccess {
             switch,
             home,
             policy,
+            explicit_sandbox: false,
             host_layout: Layout::default(),
             yolo_env: Arc::default(),
             host_net: None,
@@ -65,6 +67,12 @@ impl FullAccess {
     /// #1512 S3: `false` runs model bash with the user's rights (no OS sandbox).
     pub fn with_os_sandbox(mut self, on: bool) -> FullAccess {
         self.policy.os_sandbox = on;
+        self
+    }
+
+    /// Apply a sandbox explicitly selected by the operator at any permission level.
+    pub fn with_explicit_sandbox(mut self, enabled: bool) -> Self {
+        self.explicit_sandbox = enabled;
         self
     }
 
@@ -92,8 +100,11 @@ impl FullAccess {
 
     /// Where a command of `role` runs now.
     pub fn decide(&self, role: ExecRole) -> ExecDecision {
-        self.policy
-            .decide(role, self.switch.full(), self.policy.os_sandbox)
+        self.policy.decide(
+            role,
+            self.switch.full() && !self.explicit_sandbox,
+            self.policy.os_sandbox,
+        )
     }
 
     fn role_of(s: &ExecSpec) -> ExecRole {
@@ -139,6 +150,7 @@ impl FullAccess {
             switch: self.switch.clone(),
             home: self.home.clone(),
             policy: self.policy.clone(),
+            explicit_sandbox: self.explicit_sandbox,
             host_layout: self.host_layout.clone(),
             yolo_env: self.yolo_env.clone(),
             host_net: self.host_net.clone(),
@@ -161,6 +173,7 @@ impl FullAccess {
             inner,
             switch: self.switch.clone(),
             os_sandbox: self.policy.os_sandbox,
+            explicit_sandbox: self.explicit_sandbox,
         })
     }
 
@@ -362,6 +375,7 @@ struct FileView {
     inner: Arc<dyn Sandbox>,
     switch: YoloSwitch,
     os_sandbox: bool,
+    explicit_sandbox: bool,
 }
 
 impl Sandbox for FileView {
@@ -384,7 +398,9 @@ impl Sandbox for FileView {
         self.inner.scratch_dir()
     }
     fn file_scratch_dir(&self, mode: oxa_proto::Mode) -> Option<&std::path::Path> {
-        if (self.switch.full() || !self.os_sandbox) && mode != oxa_proto::Mode::Plan {
+        if ((self.switch.full() && !self.explicit_sandbox) || !self.os_sandbox)
+            && mode != oxa_proto::Mode::Plan
+        {
             None
         } else {
             self.inner.file_scratch_dir(mode)
@@ -399,6 +415,7 @@ impl Sandbox for FileView {
                 inner,
                 switch: self.switch.clone(),
                 os_sandbox: self.os_sandbox,
+                explicit_sandbox: self.explicit_sandbox,
             }) as Arc<dyn Sandbox>
         })
     }

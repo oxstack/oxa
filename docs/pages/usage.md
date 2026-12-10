@@ -127,7 +127,7 @@ Type a slash command at the start of the editor and press Enter. Commands with a
 | `/model [pattern]` | select a model, or switch directly to a matching one |
 | `/scoped-models` | choose which models Ctrl+P cycles through |
 | `/thinking [level]` | set the thinking level: off, minimal, low, medium, high, xhigh, max |
-| `/mode [standard\|auto\|yolo\|plan\|workspace\|ask] [--save]` | set the permission mode; no argument opens the picker; `--save` makes it the default |
+| `/mode [standard\|auto\|ask\|plan] [--save]` | set the permission mode; no argument opens the picker; `--save` makes it the default |
 | `/auto` | permission mode auto: allow routine operations and keep protected paths |
 | `/yolo [on\|off]` | toggle yolo, full access: no prompts, bash without the sandbox, no deny-list or protected paths for file tools |
 | `/settings` | open the settings selector |
@@ -180,7 +180,7 @@ With the default `oxa` skin the footer is a single-line HUD instead of two lines
 - Decode speed (`tok/s`), only while the engine reports timings.
 - The activity badge, always present; `READY` when idle.
 - `repairs N` and `no summary`, only when they apply.
-- The permission mode (`standard`, `auto`, `yolo`, `plan` or `ask`), always shown, and the profile word when set.
+- The permission mode (`standard`, `auto`, `ask` or `plan`), always shown, and the profile word when set.
 
 Parts with no data are hidden, and on a narrow terminal parts are dropped in this order until the line fits: the profile word, the decode speed, the cache meter, the `used/n_ctx` figures, `repairs N` / `no summary`, then the context meter shrinks to 5 cells, then the thinking note, the whole `CACHE` part, the thinking level, the whole `BUDGET` part. The permission mode, the model name, the `CTX` percentage, the activity badge and `OXA` are kept; the model name is only cut when nothing else is left.
 

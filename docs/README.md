@@ -19,7 +19,10 @@ Type a request in the editor and press Enter. Escape stops a turn, Ctrl+C clears
 $ oxa -p --tools read,ls "List the files"
 ```
 
-The default permission mode is `auto`. Attended bash runs with your user rights unless you enable the OS sandbox. Unattended runs use the sandbox by default, and the file tools in auto mode refuse credentials and other protected paths. `--standard` asks before steps that leave the project, `--yolo` is full access without the sandbox, and `--permission-mode plan` is read-only. [modes.md](pages/modes.md) explains each one. `--offline` refuses oxa's own network connections and takes the network from bash; the programs you start with `!cmd` or as stdio MCP servers run without network, but they are not otherwise sandboxed. See [security.md](pages/security.md#offline-mode).
+Direct sessions start in `standard`, with the operator's filesystem access and ordinary shell
+environment. Choose `--auto` for protected file paths, `--ask` for approvals outside the
+workspace, or `--permission-mode plan` for read-only work. Use `--sandbox` to select Bash
+workspace isolation. See [permission modes](pages/modes.md) and [security](pages/security.md).
 
 User files live in `~/.oxa/agent/`. Project files live in `.oxa/` and load only in a project you trust.
 

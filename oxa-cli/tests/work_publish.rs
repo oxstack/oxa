@@ -127,7 +127,7 @@ fn exercise_save_recovery(test_name: &str, case: SaveRecovery) {
             push_approved: false,
             content_scan: None,
             runner_owns_github: false,
-            autonomy: Default::default(),
+            permission_mode: oxa_proto::PermissionMode::Auto,
             worker_github: Default::default(),
             authority_now: None,
             offline: false,
