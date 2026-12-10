@@ -98,3 +98,15 @@ vs `read_many` token/byte reduction without network access:
 cargo build --release --locked -p oxa-cli -p oxa-host -p oxa-fake --bins
 python3 tools/bench/fast_path_bench.py --release --samples 7
 ```
+
+## Head-to-head real-model harness comparison
+
+Run `harness_compare.py` through a local `ox serve` gateway to compare `oxa-host`
+against installed peer harnesses (`opencode`, `codex`, `claude`) on identical
+verified-fix tasks (10-file bug fix, 45-file ERP feature + bugs, and 4-prompt
+continuous long session):
+
+```sh
+cargo build --release --locked -p oxa-host
+python3 tools/bench/harness_compare.py --task erp --models anthropic/claude-sonnet-5-5
+```

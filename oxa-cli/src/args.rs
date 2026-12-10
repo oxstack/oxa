@@ -1150,6 +1150,14 @@ fn present_flags<'a>(flags: &[(bool, &'a str)]) -> Vec<&'a str> {
         .collect()
 }
 
+fn push_help_row(out: &mut String, left: &str, desc: &str) {
+    if left.len() < 34 {
+        out.push_str(&format!("  {left:<36}{desc}\n"));
+    } else {
+        out.push_str(&format!("  {left}  {desc}\n"));
+    }
+}
+
 /// The `--help` text (cli.md's flag list with `oxa` names), followed by extension flags.
 pub fn usage_text(ext_flags: &[FlagSpec]) -> String {
     let mut out = String::new();
@@ -1157,16 +1165,17 @@ pub fn usage_text(ext_flags: &[FlagSpec]) -> String {
     out.push_str("Usage:\n  oxa [options] [--] [@files...] [messages...]\n  oxa lead --shadow [options] [messages...]\n\n");
     out.push_str("Commands:\n");
     for (left, desc) in COMMANDS {
-        out.push_str(&format!("  {left:<36}{desc}\n"));
+        push_help_row(&mut out, left, desc);
     }
     for entry in oxa_interactive::command_registry::entries(oxa_interactive::command_registry::Surface::Cli)
         .filter(|entry| registry_owned(entry.id))
     {
-        out.push_str(&format!("  oxa {:<32}{}\n", entry.path.join(" "), entry.summary));
+        let left = format!("oxa {}", entry.path.join(" "));
+        push_help_row(&mut out, &left, entry.summary);
     }
     out.push_str("\nOptions:\n");
     for (left, desc) in OPTIONS {
-        out.push_str(&format!("  {left:<36}{desc}\n"));
+        push_help_row(&mut out, left, desc);
     }
     if !ext_flags.is_empty() {
         out.push_str("\nExtension CLI Flags:\n");
