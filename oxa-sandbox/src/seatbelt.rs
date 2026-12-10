@@ -196,3 +196,45 @@ impl Sandbox for SeatbeltWorkspace {
         self.launch(spec, cancel, live, false)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn workspace_shell_starts_and_keeps_state_private() {
+        let temp = Scratch::create(&std::env::temp_dir().join("oxa-seatbelt-tests")).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let project = root.join("project");
+        let home = root.join("home");
+        let state = root.join("state");
+        for path in [&project, &home, &state] {
+            std::fs::create_dir(path).unwrap();
+        }
+        std::fs::write(state.join("private"), "host state").unwrap();
+        let sandbox = SeatbeltWorkspace::detect(&project, &home, &state, "/usr/bin:/bin")
+            .expect("start the packaged Workspace shell");
+        let spec = ExecSpec {
+            command: format!(
+                "set -e; printf checked > result; ! cat '{}' ",
+                state.join("private").display()
+            ),
+            cwd: project.clone(),
+            writable: true,
+            net: false,
+            timeout_s: Some(5),
+            env: Vec::new(),
+        };
+        let result = sandbox.run(&spec, &CancelToken::new(), &mut |_| {});
+        assert_eq!(
+            result.exit,
+            Some(0),
+            "{}",
+            String::from_utf8_lossy(&result.output)
+        );
+        assert_eq!(
+            std::fs::read_to_string(project.join("result")).unwrap(),
+            "checked"
+        );
+    }
+}
