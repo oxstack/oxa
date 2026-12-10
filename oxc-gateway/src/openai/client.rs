@@ -576,18 +576,7 @@ impl Client {
                     if native.failed {
                         return Err(Error::Protocol);
                     }
-                    let withheld = native.native_blocks.iter().any(|item| {
-                        item["type"] == "function_call"
-                            && !native.assistant["tool_calls"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .any(|call| {
-                                    item["call_id"]
-                                        .as_str()
-                                        .is_some_and(|id| call["id"].as_str() == Some(id))
-                                })
-                    });
+                    let withheld = native.has_unemitted_calls();
                     let usage = native.usage.map(|u| Usage {
                         prompt: Some(u.prompt_tokens),
                         output: Some(u.output_tokens),

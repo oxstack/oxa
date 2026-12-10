@@ -200,6 +200,9 @@ impl NativeStream {
                 if turn.failed {
                     return Err(invalid_stream());
                 }
+                if turn.has_unemitted_calls() {
+                    return Ok(Vec::new());
+                }
                 Ok(turn.native_blocks)
             }
         }

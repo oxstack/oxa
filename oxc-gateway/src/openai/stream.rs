@@ -30,6 +30,25 @@ pub struct Completed {
     pub failed: bool,
 }
 
+impl Completed {
+    /// An incomplete reply can retain a partial tool item for diagnostics,
+    /// even though the caller never received a corresponding tool call.
+    pub fn has_unemitted_calls(&self) -> bool {
+        self.native_blocks.iter().any(|item| {
+            item["type"] == "function_call"
+                && !self.assistant["tool_calls"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|call| {
+                        item["call_id"]
+                            .as_str()
+                            .is_some_and(|id| call["id"].as_str() == Some(id))
+                    })
+        })
+    }
+}
+
 impl std::fmt::Debug for Completed {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Completed")
@@ -639,6 +658,7 @@ mod tests {
             assert_eq!(done.finish_reason, "length");
             assert_eq!(done.usage.as_ref().unwrap().output_tokens, 3);
             assert!(done.assistant.get("tool_calls").is_none());
+            assert!(done.has_unemitted_calls());
             assert!(chunks
                 .iter()
                 .all(|c| c.get("error").is_none() && c["choices"][0]["delta"].get("tool_calls").is_none()));
