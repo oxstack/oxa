@@ -33,8 +33,12 @@ pub(crate) struct DoneState {
     dirty: bool,
     rounds: u32,
     pub(crate) observation: Option<CheckObservation>,
-    /// Fingerprint of the work folder at the last look (`None`: too big to look at).
+    /// Whether this run tracks workspace mutations for `done` commands or `proveIt`.
+    tracking: bool,
+    /// Fingerprint of the work folder at the last look (`None`: not captured yet or too big).
     tree: Option<u64>,
+    /// True after a file tool saved changes without re-hashing the whole tree yet.
+    tree_stale: bool,
     /// The "prove it" state of the run (B4a).
     pub(crate) proof: Proof,
     /// Each finish fact gets one nudge turn per run ([`finish_decision`]).
@@ -268,35 +272,165 @@ impl DoneState {
         }
     }
 
-    /// Start of a run: remember the tree, so a later `bash` change can be told apart.
+    /// Start of a run: remember whether tree tracking is needed; capture the baseline lazily
+    /// before the first potentially mutating non-file tool runs so pure read/edit runs pay zero
+    /// `git ls-files` + `lstat` overhead.
     pub(crate) fn begin(&mut self, st: &SessionState) {
-        // Prove-it needs the fingerprint too, so a bash-made edit counts as a change.
-        if !st.settings.done_commands().is_empty() || prove_it(st) {
+        self.tracking = !st.settings.done_commands().is_empty() || prove_it(st);
+    }
+
+    /// Capture or refresh the workspace tree baseline right before a batch that may mutate files
+    /// outside the file tools (`bash`, sub-agent, MCP, extensions). Pure read-only batches and
+    /// file-tool-only batches skip fingerprinting completely.
+    pub(crate) fn before_batch(&mut self, st: &SessionState, calls: &[ToolCall]) {
+        if !self.tracking || !needs_tree_check(calls) {
+            return;
+        }
+        // When already dirty & unproven and nothing in this batch can pass a check, a post-batch
+        // tree comparison cannot change `dirty` or `proof.checked`.
+        if self.dirty && !self.proof.checked && !could_pass_check(calls) {
+            return;
+        }
+        if self.tree.is_none() || self.tree_stale {
             self.tree = tree_fingerprint(&st.cwd);
+            self.tree_stale = false;
         }
     }
 
     /// After a batch with any tool that may change files (`bash`, sub-agent, MCP and extension
-    /// tools; not the read-only built-ins): a changed work folder counts as an edit.
-    pub(crate) fn note_bash(&mut self, st: &SessionState, results: &[CallResult]) {
-        const READ_ONLY: [&str; 5] = ["read", "read_many", "grep", "find", "ls"];
+    /// tools; not the read-only built-ins or provably read-only bash commands): a changed work
+    /// folder counts as an edit.
+    pub(crate) fn note_bash(&mut self, st: &SessionState, calls: &[ToolCall], results: &[CallResult]) {
+        if !self.tracking {
+            return;
+        }
         let file_edit = results.iter().any(saved_files);
+        if !needs_tree_check(calls) {
+            if file_edit {
+                self.tree_stale = true;
+            }
+            return;
+        }
         // Already dirty and unproven: a look at the tree cannot change the answer.
-        if (self.dirty && !self.proof.checked)
-            || self.tree.is_none()
-            || results.iter().all(|r| READ_ONLY.contains(&r.tool_name.as_str()))
-        {
-            // File tools mark the proof directly, but their successful edit must also advance
-            // the fingerprint. Otherwise a passing check in the next batch compares with the
-            // pre-edit tree and incorrectly treats the already-observed edit as a later change.
-            if file_edit && self.tree.is_some() {
-                self.observe_tree(tree_fingerprint(&st.cwd), true);
+        if (self.dirty && !self.proof.checked) || self.tree.is_none() {
+            if file_edit {
+                self.tree_stale = true;
             }
             return;
         }
         let now = tree_fingerprint(&st.cwd);
         self.observe_tree(now, file_edit);
+        self.tree_stale = false;
     }
+}
+
+/// True when any call in `calls` can mutate workspace files outside the built-in file tools.
+fn needs_tree_check(calls: &[ToolCall]) -> bool {
+    calls.iter().any(call_may_mutate_outside_file_tools)
+}
+
+fn could_pass_check(calls: &[ToolCall]) -> bool {
+    calls.iter().any(|call| match call.name.as_str() {
+        "bash" => serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
+            .is_ok_and(|args| crate::think::executed_check("bash", &args).is_some()),
+        "apply_patch" | "edit_many" => has_check_arg(call),
+        _ => false,
+    })
+}
+
+fn has_check_arg(call: &ToolCall) -> bool {
+    serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
+        .ok()
+        .and_then(|v| v.get("check")?.as_str().map(|s| !s.trim().is_empty()))
+        .unwrap_or(false)
+}
+
+fn call_may_mutate_outside_file_tools(call: &ToolCall) -> bool {
+    match call.name.as_str() {
+        "read" | "read_many" | "grep" | "find" | "ls" | "ask" | "wait" | "edit" | "write" => false,
+        "apply_patch" | "edit_many" => has_check_arg(call),
+        "bash" => !serde_json::from_str::<oxa_proto::Value>(&call.args_raw)
+            .ok()
+            .and_then(|v| v.get("command")?.as_str().map(is_readonly_bash))
+            .unwrap_or(false),
+        _ => true,
+    }
+}
+
+/// Conservative allowlist of strictly read-only shell commands that cannot modify workspace files.
+/// Any redirection, subshell, command chaining, or unknown executable returns `false`.
+pub(crate) fn is_readonly_bash(cmd: &str) -> bool {
+    let cmd = cmd.trim();
+    if cmd.is_empty() {
+        return true;
+    }
+    // Reject output redirection, command substitution, chaining, backgrounding, or multi-line scripts.
+    if cmd.contains('>')
+        || cmd.contains('`')
+        || cmd.contains("$(")
+        || cmd.contains(';')
+        || cmd.contains('&')
+        || cmd.contains('\n')
+        || cmd.contains('\r')
+        || cmd.contains("<<")
+    {
+        return false;
+    }
+    for stage in cmd.split('|') {
+        let words: Vec<&str> = stage.split_whitespace().collect();
+        let Some(&first) = words.first() else {
+            return false;
+        };
+        let prog = first.rsplit('/').next().unwrap_or(first);
+        let ok = match prog {
+            "cat" | "head" | "tail" | "wc" | "grep" | "egrep" | "fgrep" | "rg" | "ag" | "ls" | "dir"
+            | "tree" | "pwd" | "which" | "type" | "file" | "stat" | "readlink" | "realpath" | "basename"
+            | "dirname" | "echo" | "printf" | "uname" | "id" | "whoami" | "env" | "printenv" | "true"
+            | "false" | "diff" | "cmp" | "comm" | "uniq" | "cut" | "tr" | "nl" | "od" | "hexdump" | "xxd"
+            | "sha256sum" | "md5sum" | "b2sum" => true,
+            "sort" => !words
+                .iter()
+                .any(|w| *w == "-o" || w.starts_with("-o") || w.starts_with("--output")),
+            "jq" => !words.iter().any(|w| *w == "-i"),
+            "git" => is_readonly_git(&words[1..]),
+            _ => false,
+        };
+        if !ok {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_readonly_git(args: &[&str]) -> bool {
+    let mut i = 0;
+    while i < args.len() {
+        match args[i] {
+            "--no-pager" | "--paginate" | "--bare" => i += 1,
+            "-C" => i += 2,
+            a if a.starts_with('-') => return false,
+            sub => {
+                return matches!(
+                    sub,
+                    "status"
+                        | "diff"
+                        | "log"
+                        | "show"
+                        | "rev-parse"
+                        | "ls-files"
+                        | "ls-tree"
+                        | "cat-file"
+                        | "describe"
+                        | "grep"
+                        | "blame"
+                        | "shortlog"
+                        | "rev-list"
+                        | "merge-base"
+                );
+            }
+        }
+    }
+    false
 }
 
 /// Opt into one extra turn asking for proof after unchecked edits.
@@ -943,5 +1077,21 @@ mod tests {
         state.note_results(&[call], &mut failed);
         assert_eq!(state.proof.revision, 3);
         assert!(state.proof.unproven());
+    }
+
+    #[test]
+    fn readonly_bash_allowlist_is_strictly_conservative() {
+        assert!(is_readonly_bash("git status"));
+        assert!(is_readonly_bash("git diff HEAD~1 | head -n 40"));
+        assert!(is_readonly_bash("rg -n foo src/ | wc -l"));
+        assert!(is_readonly_bash("git -C sub log --oneline -n 5"));
+        assert!(!is_readonly_bash("git status > out.txt"));
+        assert!(!is_readonly_bash("cat a && rm b"));
+        assert!(!is_readonly_bash("echo $(touch pwn)"));
+        assert!(!is_readonly_bash("sed -i 's/a/b/' file.rs"));
+        assert!(!is_readonly_bash("cargo test"));
+        assert!(!is_readonly_bash("git checkout main"));
+        assert!(!is_readonly_bash("sort -o file.txt file.txt"));
+        assert!(!is_readonly_bash("git -c core.fsmonitor=evil status"));
     }
 }

@@ -32,6 +32,7 @@ pub struct SeatbeltWorkspace {
     _scratch: Scratch,
     scratch_path: PathBuf,
     path: String,
+    spill_dirs: std::sync::RwLock<Vec<PathBuf>>,
 }
 
 impl SeatbeltWorkspace {
@@ -70,6 +71,7 @@ impl SeatbeltWorkspace {
             _scratch: scratch,
             scratch_path,
             path: path.to_owned(),
+            spill_dirs: std::sync::RwLock::new(Vec::new()),
         };
         let spec = ExecSpec {
             command: "test -r . && touch \"$TMPDIR/.oxa-probe\" && rm \"$TMPDIR/.oxa-probe\"".into(),
@@ -101,12 +103,12 @@ impl SeatbeltWorkspace {
         let project = self.project.to_string_lossy();
         let scratch = self.scratch_path.to_string_lossy();
         let state = self.state.to_string_lossy();
-        let profile = if spec.writable {
+        let mut profile = if spec.writable {
             format!("{PROFILE}{PROJECT_WRITE}")
         } else {
             PROFILE.into()
         };
-        let argv = vec![
+        let mut argv = vec![
             EXECUTABLE.into(),
             "-D".into(),
             format!("PROJECT={project}"),
@@ -116,6 +118,34 @@ impl SeatbeltWorkspace {
             format!("STATE={state}"),
             "-D".into(),
             format!("GIT={project}/.git"),
+        ];
+        let mut spills: Vec<PathBuf> = self
+            .spill_dirs
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter_map(|dir| {
+                let meta = std::fs::symlink_metadata(dir).ok()?;
+                if !meta.is_dir() {
+                    return None;
+                }
+                let real = dir.canonicalize().ok()?;
+                if real != self.state && real.starts_with(&self.state) && real.to_str().is_some() {
+                    Some(real)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        spills.sort();
+        spills.dedup();
+        for (idx, spill) in spills.iter().enumerate() {
+            let param = format!("SPILL_{idx}");
+            argv.push("-D".into());
+            argv.push(format!("{param}={}", spill.to_string_lossy()));
+            profile.push_str(&format!("(allow file-read* (subpath (param \"{param}\")))\n"));
+        }
+        argv.extend([
             "-p".into(),
             profile,
             "/bin/bash".into(),
@@ -124,7 +154,7 @@ impl SeatbeltWorkspace {
             "oxa".into(),
             project.into_owned(),
             spec.command.clone(),
-        ];
+        ]);
         let mut env = spec.env.clone();
         env.extend([
             ("HOME".into(), scratch.to_string()),
@@ -143,6 +173,10 @@ impl Sandbox for SeatbeltWorkspace {
 
     fn home(&self) -> Option<&Path> {
         Some(&self.home)
+    }
+
+    fn set_spill_dirs(&self, dirs: &[PathBuf]) {
+        *self.spill_dirs.write().unwrap_or_else(|e| e.into_inner()) = dirs.to_vec();
     }
 
     fn bwrap_args(&self, _spec: &ExecSpec) -> Vec<String> {

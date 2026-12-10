@@ -126,6 +126,10 @@ pub trait Sandbox: Send + Sync {
     fn for_session(&self) -> Option<std::sync::Arc<dyn Sandbox>> {
         None
     }
+    /// Expose the active session's read-only spill directories (own + inherited fork spills)
+    /// inside the sandbox so `bash` can inspect truncated or compacted outputs alongside `read`.
+    /// Must never expose parent state/agent directories or sibling sessions. Default: no-op.
+    fn set_spill_dirs(&self, _dirs: &[PathBuf]) {}
     /// Whether the commands of this sandbox run with the user's own rights (no OS sandbox: they
     /// can read the host's credentials), so the output sink must scrub them. Default `false`;
     /// `oxa_sandbox::Unsandboxed` answers `true` and wrappers delegate.

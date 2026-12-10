@@ -80,35 +80,55 @@ impl Tool for ReadManyTool {
     }
 
     fn run(&self, args: &Value, cx: &ToolCtx, _live: &mut dyn FnMut(&str)) -> ToolOutput {
-        let paths = match crate::file_batch(args, "paths") {
+        let raw_paths = match crate::file_batch(args, "paths") {
             Ok(paths) => paths,
             Err(error) => return ToolOutput::error(error),
         };
-        let mut result = ToolOutput::ok(String::new());
-        let mut failed = 0;
-        let file_budget = output_cap(&cx.tune).saturating_div(paths.len()).max(1);
-        let file_context = ToolCtx {
-            tune: ToolTune {
-                image_input: false,
-                output_cap_bytes: file_budget as u32,
-                // A standalone read's first-page shortcut can exceed this batch's per-file cap.
-                read_page_lines: 0,
-                ..cx.tune
-            },
-            hidden: cx.hidden.clone(),
-            ..*cx
-        };
-        for path in paths {
-            if cx.cancel.is_cancelled() {
-                return ToolOutput::error(errors::ABORTED);
-            }
-            let path = match batch_path(path) {
-                Ok(path) => path,
+        let mut paths = Vec::with_capacity(raw_paths.len());
+        for path in raw_paths {
+            match batch_path(path) {
+                Ok(p) => paths.push(p),
                 Err(error) => return ToolOutput::error(error),
-            };
+            }
+        }
+        if cx.cancel.is_cancelled() {
+            return ToolOutput::error(errors::ABORTED);
+        }
+        let total_cap = output_cap(&cx.tune);
+        let header_bytes: usize = paths.iter().map(|p| p.len() + 8).sum();
+        let body_budget = total_cap.saturating_sub(header_bytes).max(paths.len());
+        // Pass 1: read all files in parallel up to the full batch budget so small siblings never
+        // cause artificial truncation of larger files.
+        let full_context = batch_read_ctx(cx, body_budget);
+        let mut entries = read_batch_parallel(&paths, &full_context);
+        if cx.cancel.is_cancelled() {
+            return ToolOutput::error(errors::ABORTED);
+        }
+        let total_bytes: usize = entries.iter().map(|r| batch_entry_len(r)).sum();
+        if total_bytes > body_budget {
+            // Water-filling allocation: files within their fair share keep their full text, and
+            // unused bytes flow to the remaining larger files.
+            let lengths: Vec<usize> = entries.iter().map(batch_entry_len).collect();
+            let budgets = water_fill_budgets(&lengths, body_budget);
+            let mut to_reread: Vec<(usize, &str, usize)> = Vec::new();
+            for (idx, (&path, &limit)) in paths.iter().zip(&budgets).enumerate() {
+                if entries[idx].is_ok() && lengths[idx] > limit {
+                    to_reread.push((idx, path, limit));
+                }
+            }
+            if !to_reread.is_empty() {
+                let reread = reread_capped_parallel(&to_reread, cx);
+                for (idx, updated) in reread {
+                    entries[idx] = updated;
+                }
+            }
+        }
+        let mut result = ToolOutput::ok(String::with_capacity(total_bytes.min(total_cap) + header_bytes));
+        let mut failed = 0;
+        for (path, entry) in paths.iter().zip(entries) {
             use std::fmt::Write;
             let _ = writeln!(result.text, "== {path} ==");
-            match read_file(&serde_json::json!({"path": path}), &file_context) {
+            match entry {
                 Ok(file) => {
                     let _ = writeln!(result.text, "{}", file.text);
                 }
@@ -121,6 +141,118 @@ impl Tool for ReadManyTool {
         result.is_error = failed == paths.len();
         result
     }
+}
+
+fn batch_read_ctx<'a>(cx: &'a ToolCtx<'a>, cap: usize) -> ToolCtx<'a> {
+    ToolCtx {
+        tune: ToolTune {
+            image_input: false,
+            output_cap_bytes: cap.min(u32::MAX as usize).max(1) as u32,
+            // A standalone read's first-page shortcut can exceed this batch's per-file cap.
+            read_page_lines: 0,
+            ..cx.tune
+        },
+        hidden: cx.hidden.clone(),
+        ..*cx
+    }
+}
+
+fn batch_entry_len(entry: &Result<ToolOutput, String>) -> usize {
+    match entry {
+        Ok(file) => file.text.len(),
+        Err(err) => err.len(),
+    }
+}
+
+fn read_batch_parallel(paths: &[&str], cx: &ToolCtx) -> Vec<Result<ToolOutput, String>> {
+    const MAX_THREADS: usize = 8;
+    if paths.len() <= 1 {
+        return paths
+            .iter()
+            .map(|path| read_file(&serde_json::json!({"path": path}), cx))
+            .collect();
+    }
+    let mut results: Vec<Option<Result<ToolOutput, String>>> = (0..paths.len()).map(|_| None).collect();
+    let workers = paths.len().min(MAX_THREADS);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let slots = std::sync::Mutex::new(&mut results);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if cx.cancel.is_cancelled() {
+                    break;
+                }
+                let idx = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&path) = paths.get(idx) else {
+                    break;
+                };
+                let res = read_file(&serde_json::json!({"path": path}), cx);
+                slots.lock().unwrap_or_else(|e| e.into_inner())[idx] = Some(res);
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|slot| slot.unwrap_or_else(|| Err(errors::ABORTED.to_string())))
+        .collect()
+}
+
+fn reread_capped_parallel(
+    items: &[(usize, &str, usize)],
+    cx: &ToolCtx,
+) -> Vec<(usize, Result<ToolOutput, String>)> {
+    const MAX_THREADS: usize = 8;
+    if items.len() <= 1 {
+        return items
+            .iter()
+            .map(|&(idx, path, cap)| {
+                let ctx = batch_read_ctx(cx, cap);
+                (idx, read_file(&serde_json::json!({"path": path}), &ctx))
+            })
+            .collect();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out = std::sync::Mutex::new(Vec::with_capacity(items.len()));
+    let workers = items.len().min(MAX_THREADS);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                if cx.cancel.is_cancelled() {
+                    break;
+                }
+                let pos = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&(idx, path, cap)) = items.get(pos) else {
+                    break;
+                };
+                let ctx = batch_read_ctx(cx, cap);
+                let res = read_file(&serde_json::json!({"path": path}), &ctx);
+                out.lock().unwrap_or_else(|e| e.into_inner()).push((idx, res));
+            });
+        }
+    });
+    out.into_inner().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Water-filling byte allocation across `lengths` summing to at most `total`.
+/// Files smaller than their current equal share keep their full length and donate the surplus
+/// evenly to larger siblings.
+pub(crate) fn water_fill_budgets(lengths: &[usize], total: usize) -> Vec<usize> {
+    let n = lengths.len();
+    if n == 0 {
+        return Vec::new();
+    }
+    let mut budgets = vec![0usize; n];
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by_key(|&i| lengths[i]);
+    let mut remaining = total;
+    for (pos, &idx) in order.iter().enumerate() {
+        let left = n - pos;
+        let share = remaining / left;
+        let give = lengths[idx].min(share.max(1));
+        budgets[idx] = give;
+        remaining = remaining.saturating_sub(give);
+    }
+    budgets
 }
 
 fn batch_path(path: &Value) -> Result<&str, String> {
@@ -729,5 +861,87 @@ mod image_read_tests {
             read_image_bytes(&mut input, 0).unwrap(),
             ImageBytes::Within(bytes) if bytes.len() == 32
         ));
+    }
+
+    #[test]
+    fn water_fill_donates_unused_budget_from_small_files() {
+        // 6 small files (200 bytes) + 2 large files (6000 bytes) under 16000 total: all fit!
+        let lengths = [200, 200, 200, 200, 200, 200, 6000, 6000];
+        let budgets = water_fill_budgets(&lengths, 16_000);
+        assert_eq!(budgets, lengths);
+
+        // When total is tighter (10_000): small files keep 200 each (1200 total),
+        // leaving 8800 split evenly (4400 each) for the 2 large files.
+        let tight = water_fill_budgets(&lengths, 10_000);
+        assert_eq!(tight, [200, 200, 200, 200, 200, 200, 4400, 4400]);
+    }
+
+    #[test]
+    fn read_many_preserves_large_siblings_when_others_are_small() {
+        let env = oxa_fake::TestEnv::new();
+        let mut paths = Vec::new();
+        for i in 0..6 {
+            let name = format!("small_{i}.txt");
+            env.write(&format!("work/{name}"), &format!("tiny content {i}\n"));
+            paths.push(name);
+        }
+        let big_body = (0..120)
+            .map(|i| format!("line-{i:03}-payload-data\n"))
+            .collect::<String>();
+        assert!(big_body.len() > 2500 && big_body.len() < 4000);
+        env.write("work/big_a.txt", &big_body);
+        env.write("work/big_b.txt", &big_body);
+        paths.push("big_a.txt".into());
+        paths.push("big_b.txt".into());
+
+        struct DummySandbox;
+        impl oxa_proto::Sandbox for DummySandbox {
+            fn check(&self) -> Result<(), oxa_proto::OxaError> {
+                Ok(())
+            }
+            fn bwrap_args(&self, _: &oxa_proto::ExecSpec) -> Vec<String> {
+                Vec::new()
+            }
+            fn run(
+                &self,
+                _: &oxa_proto::ExecSpec,
+                _: &oxa_proto::CancelToken,
+                _: &mut dyn FnMut(&[u8]),
+            ) -> oxa_proto::ExecResult {
+                oxa_proto::ExecResult::default()
+            }
+        }
+
+        let tool = ReadManyTool::new();
+        let cancel = oxa_proto::CancelToken::new();
+        let sandbox = DummySandbox;
+        let cwd = env.work();
+        let spill = env.tmp();
+        let cx = ToolCtx {
+            checked: &[],
+            cwd: &cwd,
+            mode: oxa_proto::Mode::Workspace,
+            sandbox: &sandbox,
+            cancel: &cancel,
+            tune: ToolTune {
+                output_cap_bytes: 16 * 1024,
+                ..ToolTune::default()
+            },
+            hidden: None,
+            env: &[],
+            spill_dir: &spill,
+        };
+        let out = tool.run(&serde_json::json!({"paths": paths}), &cx, &mut |_| {});
+        assert!(!out.is_error, "{}", out.text);
+        assert!(
+            out.text.contains("line-119-payload-data"),
+            "large sibling should not be truncated when total fits 16KB: {}",
+            out.text
+        );
+        assert!(
+            !out.text.contains("Use offset="),
+            "nothing should be truncated: {}",
+            out.text
+        );
     }
 }

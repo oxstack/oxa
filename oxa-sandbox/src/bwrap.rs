@@ -431,6 +431,8 @@ pub(crate) fn bwrap_args_pinned(
     }
     masks.sort();
     masks.dedup_by(|x, y| x.0 == y.0);
+    let spills = validated_spill_dirs(layout, &home_c, cwd_path, &homes);
+    let mut mounted_spills: Vec<bool> = vec![false; spills.len()];
     let mut hidden: Vec<PathBuf> = Vec::new();
     for (p, dir) in masks {
         // Inside a directory masked already: hidden, and nothing can be mounted in there.
@@ -439,10 +441,33 @@ pub(crate) fn bwrap_args_pinned(
         }
         let ps = p.to_string_lossy();
         if dir {
-            push(&mut a, &["--tmpfs", &ps, "--remount-ro", &ps]);
+            let mut children = Vec::new();
+            for (idx, spill) in spills.iter().enumerate() {
+                if !mounted_spills[idx] && spill.starts_with(&p) && *spill != p {
+                    mounted_spills[idx] = true;
+                    children.push(spill);
+                }
+            }
+            if children.is_empty() {
+                push(&mut a, &["--tmpfs", &ps, "--remount-ro", &ps]);
+            } else {
+                push(&mut a, &["--tmpfs", &ps]);
+                for spill in children {
+                    let ss = spill.to_string_lossy();
+                    push(&mut a, &["--ro-bind", &ss, &ss]);
+                }
+                push(&mut a, &["--remount-ro", &ps]);
+            }
             hidden.push(p);
         } else {
             push(&mut a, &["--ro-bind", "/dev/null", &ps]);
+        }
+    }
+    // Mount any remaining validated per-session spill directories read-only before sealing home.
+    for (idx, spill) in spills.iter().enumerate() {
+        if !mounted_spills[idx] {
+            let ss = spill.to_string_lossy();
+            push(&mut a, &["--ro-bind", &ss, &ss]);
         }
     }
     // Mount points below the hidden home must be created before sealing its root.
@@ -485,6 +510,79 @@ pub(crate) fn bwrap_args_pinned(
     }
     push(&mut a, &["--", "bash", "-c", &s.command]);
     a
+}
+
+fn validated_spill_dirs(layout: &Layout, home_c: &Path, cwd_path: &Path, homes: &[&Path]) -> Vec<PathBuf> {
+    let raw = layout.spill_dirs.get();
+    if raw.is_empty() {
+        return Vec::new();
+    }
+    let agent_c = layout.agent_dir.as_deref().map(canon);
+    let default_agents: Vec<PathBuf> = homes
+        .iter()
+        .flat_map(|h| {
+            let p = h.join(".oxa/agent");
+            let c = canon(&p);
+            if c != p {
+                vec![p, c]
+            } else {
+                vec![p]
+            }
+        })
+        .collect();
+    let non_agent_sensitive: Vec<PathBuf> = homes
+        .iter()
+        .flat_map(|h| sensitive_paths(h, None))
+        .filter(|p| !default_agents.iter().any(|a| p == a || canon(p) == *a))
+        .flat_map(|p| {
+            let c = canon(&p);
+            if c != p {
+                vec![p, c]
+            } else {
+                vec![p]
+            }
+        })
+        .collect();
+    let mut out = Vec::new();
+    for dir in raw {
+        if !dir.is_absolute() {
+            continue;
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&dir) else {
+            continue;
+        };
+        if !meta.is_dir() {
+            continue;
+        }
+        let Ok(real) = std::fs::canonicalize(&dir) else {
+            continue;
+        };
+        if real == Path::new("/")
+            || real == Path::new("/tmp")
+            || real == Path::new("/dev")
+            || real == Path::new("/proc")
+            || real == Path::new("/run")
+            || real == home_c
+            || homes.iter().any(|h| real == *h || real == canon(h))
+            || real.starts_with(cwd_path)
+            || cwd_path.starts_with(&real)
+        {
+            continue;
+        }
+        if agent_c.as_deref() == Some(real.as_path()) || default_agents.iter().any(|a| real == *a) {
+            continue;
+        }
+        if non_agent_sensitive
+            .iter()
+            .any(|s| real == *s || real.starts_with(s) || s.starts_with(&real))
+        {
+            continue;
+        }
+        out.push(real);
+    }
+    out.sort();
+    out.dedup();
+    out
 }
 
 fn confirm_socket(s: &ExecSpec) -> Option<&Path> {
@@ -2169,5 +2267,89 @@ mod detect_tests {
         assert_eq!(b.bwrap, script);
         assert_eq!(b.home, env.home());
         assert!(check_bwrap(&b).is_ok());
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod spill_mount_tests {
+    use super::*;
+    use oxa_fake::TestEnv;
+    use oxa_proto::{CancelToken, Sandbox};
+
+    #[test]
+    fn session_spill_dir_is_readable_only_for_this_session_and_stays_read_only() {
+        let env = TestEnv::new();
+        let path_var = std::env::var("PATH").unwrap_or_default();
+        let Ok(mut sb) = Bwrap::detect(&path_var, &env.home()) else {
+            return;
+        };
+        let agent = env.home().join(".oxa/agent");
+        let own_spill = agent.join("tmp/sess-a");
+        let other_spill = agent.join("tmp/sess-b");
+        std::fs::create_dir_all(&own_spill).unwrap();
+        std::fs::create_dir_all(&other_spill).unwrap();
+        let own_file = own_spill.join("abc.txt");
+        let other_file = other_spill.join("def.txt");
+        let secret_file = agent.join("auth.json");
+        std::fs::write(&own_file, "SPILL_VALUE_42\n").unwrap();
+        std::fs::write(&other_file, "OTHER_SESSION_SECRET\n").unwrap();
+        std::fs::write(&secret_file, "API_KEY_SECRET\n").unwrap();
+
+        // Also test that a symlinked spill dir pointing to ~/.ssh is rejected.
+        let ssh_dir = env.home().join(".ssh");
+        std::fs::create_dir_all(&ssh_dir).unwrap();
+        std::fs::write(ssh_dir.join("id_ed25519"), "SSH_PRIVATE\n").unwrap();
+        let evil_link = agent.join("tmp/evil");
+        std::os::unix::fs::symlink(&ssh_dir, &evil_link).unwrap();
+
+        sb.layout = Layout::build(&crate::LayoutInputs {
+            home: env.home(),
+            agent_dir: Some(agent.clone()),
+            path_var,
+            ..Default::default()
+        });
+        sb.set_spill_dirs(&[own_spill.clone(), evil_link.clone(), agent.clone()]);
+
+        let cmd = format!(
+            "cat {own}; echo ---; (echo x >> {own} 2>&1 || echo RO_OK); \
+             (test ! -e {other} && echo OTHER_HIDDEN); \
+             (test ! -e {secret} && echo SECRET_HIDDEN); \
+             (test ! -e {ssh} && echo SSH_HIDDEN)",
+            own = oxa_proto::sh_quote(&own_file.to_string_lossy()),
+            other = oxa_proto::sh_quote(&other_file.to_string_lossy()),
+            secret = oxa_proto::sh_quote(&secret_file.to_string_lossy()),
+            ssh = oxa_proto::sh_quote(&ssh_dir.join("id_ed25519").to_string_lossy()),
+        );
+        let res = sb.run(
+            &ExecSpec {
+                command: cmd,
+                cwd: env.work(),
+                writable: true,
+                net: false,
+                timeout_s: Some(10),
+                env: Vec::new(),
+            },
+            &CancelToken::new(),
+            &mut |_| {},
+        );
+        let out = String::from_utf8_lossy(&res.output);
+        assert_eq!(res.exit, Some(0), "unexpected exit: {out}");
+        assert!(
+            out.contains("SPILL_VALUE_42"),
+            "own spill must be readable: {out}"
+        );
+        assert!(out.contains("RO_OK"), "own spill must be read-only: {out}");
+        assert!(
+            out.contains("OTHER_HIDDEN"),
+            "sibling spill must stay hidden: {out}"
+        );
+        assert!(out.contains("SECRET_HIDDEN"), "agent_dir must stay hidden: {out}");
+        assert!(
+            out.contains("SSH_HIDDEN"),
+            "symlinked ssh must stay hidden: {out}"
+        );
+        assert!(!out.contains("OTHER_SESSION_SECRET"), "{out}");
+        assert!(!out.contains("API_KEY_SECRET"), "{out}");
+        assert!(!out.contains("SSH_PRIVATE"), "{out}");
     }
 }

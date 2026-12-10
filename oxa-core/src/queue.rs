@@ -252,6 +252,9 @@ pub struct Gate {
     /// The wake a front end registered for state it cannot poll (see
     /// [`Handle::set_attention_waker`]).
     pub attention: Attention,
+    /// Mid-stream speculative read-only tool executions launched while later tool calls in the
+    /// same assistant turn are still streaming. Consumed once by the following `run_calls`.
+    pub(crate) speculative_reads: Mutex<Option<crate::exec::SpeculativePool>>,
 }
 
 /// The run's time window (`--max-time`) and the notes already pushed into the conversation
