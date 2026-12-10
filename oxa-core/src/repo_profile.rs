@@ -45,10 +45,10 @@ pub(crate) fn summarize(cwd: &Path) -> Vec<String> {
     let stacks = detect_stacks(cwd);
     if !stacks.is_empty() {
         lines.push(format!("Workspace: {}", stacks.join("; ")));
-    }
-    if let Some(files_line) = small_repo_files(cwd) {
-        lines.push(format!("Files: {files_line}"));
-        return lines;
+        if let Some(files_line) = small_repo_files(cwd) {
+            lines.push(format!("Files: {files_line}"));
+            return lines;
+        }
     }
     let layout = top_level_layout(cwd);
     // Only include layout when there is a recognized manifest or at least 2 top-level entries.
