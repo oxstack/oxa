@@ -417,6 +417,9 @@ enum Lang {
     Python,
     Go,
     CFamily,
+    Shell,
+    RubyElixir,
+    Sql,
     Markdown,
     Toml,
     Generic,
@@ -425,13 +428,15 @@ enum Lang {
 fn detect_lang(path: &Path) -> Option<Lang> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
-        "rs" => Some(Lang::Rust),
+        "rs" | "zig" => Some(Lang::Rust),
         "ts" | "tsx" | "js" | "jsx" | "mjs" | "cjs" => Some(Lang::JsTs),
         "py" | "pyi" => Some(Lang::Python),
         "go" => Some(Lang::Go),
-        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "java" | "kt" | "swift" | "cs" => {
-            Some(Lang::CFamily)
-        }
+        "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "java" | "kt" | "swift" | "cs" | "scala"
+        | "php" => Some(Lang::CFamily),
+        "sh" | "bash" | "zsh" => Some(Lang::Shell),
+        "rb" | "ex" | "exs" => Some(Lang::RubyElixir),
+        "sql" => Some(Lang::Sql),
         "md" | "markdown" => Some(Lang::Markdown),
         "toml" => Some(Lang::Toml),
         _ => None,
@@ -449,6 +454,9 @@ struct Symbol {
 fn extract_symbols(text: &str, lang: Lang) -> Vec<Symbol> {
     match lang {
         Lang::Python => extract_python(text),
+        Lang::Shell => extract_shell(text),
+        Lang::RubyElixir => extract_ruby_elixir(text),
+        Lang::Sql => extract_sql(text),
         Lang::Markdown => extract_markdown(text),
         Lang::Toml => extract_toml(text),
         Lang::Rust | Lang::JsTs | Lang::Go | Lang::CFamily | Lang::Generic => extract_brace_lang(text, lang),
@@ -752,6 +760,110 @@ fn extract_toml(text: &str) -> Vec<Symbol> {
     out
 }
 
+fn extract_shell(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    let mut open_idx: Option<usize> = None;
+    let mut depth = 0usize;
+    for (idx, line) in text.lines().enumerate() {
+        let line_no = idx + 1;
+        let t = line.trim();
+        if t.is_empty() || t.starts_with('#') {
+            continue;
+        }
+        if depth == 0 && is_shell_func(t) {
+            let sym_idx = out.len();
+            out.push(Symbol {
+                start_line: line_no,
+                end_line: line_no,
+                depth: 0,
+                sig: clean_sig(line),
+            });
+            open_idx = Some(sym_idx);
+        }
+        for b in t.bytes() {
+            if b == b'{' {
+                depth += 1;
+            } else if b == b'}' {
+                depth = depth.saturating_sub(1);
+                if depth == 0 {
+                    if let Some(i) = open_idx.take() {
+                        out[i].end_line = line_no;
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn is_shell_func(t: &str) -> bool {
+    if let Some(rest) = t.strip_prefix("function ") {
+        return rest
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_');
+    }
+    let Some((name, after)) = t.split_once("()") else {
+        return false;
+    };
+    let name = name.trim();
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+        && (after.trim().is_empty() || after.trim().starts_with('{'))
+}
+
+fn extract_ruby_elixir(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let trimmed = line.trim_start();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = line.len() - trimmed.len();
+        let is_decl = trimmed.starts_with("def ")
+            || trimmed.starts_with("defp ")
+            || trimmed.starts_with("defmacro ")
+            || trimmed.starts_with("defmodule ")
+            || trimmed.starts_with("class ")
+            || trimmed.starts_with("module ");
+        if is_decl && indent <= 4 {
+            out.push(Symbol {
+                start_line: idx + 1,
+                end_line: idx + 1,
+                depth: usize::from(indent > 0),
+                sig: clean_sig(line),
+            });
+        }
+    }
+    out
+}
+
+fn extract_sql(text: &str) -> Vec<Symbol> {
+    let mut out = Vec::new();
+    for (idx, line) in text.lines().enumerate() {
+        let t = line.trim();
+        let upper = t.to_ascii_uppercase();
+        if upper.starts_with("CREATE TABLE ")
+            || upper.starts_with("CREATE OR REPLACE FUNCTION ")
+            || upper.starts_with("CREATE FUNCTION ")
+            || upper.starts_with("CREATE OR REPLACE VIEW ")
+            || upper.starts_with("CREATE VIEW ")
+            || upper.starts_with("CREATE INDEX ")
+            || upper.starts_with("CREATE UNIQUE INDEX ")
+        {
+            out.push(Symbol {
+                start_line: idx + 1,
+                end_line: idx + 1,
+                depth: 0,
+                sig: clean_sig(line),
+            });
+        }
+    }
+    out
+}
+
 /// Strip line comments, block comments, and quoted string contents from one source line so
 /// braces inside comments or strings never corrupt nesting depth.
 fn strip_comments_and_strings(line: &str, mut in_block: bool) -> (String, bool) {
@@ -968,5 +1080,14 @@ def main():
         assert!(!with_body.is_error, "{with_body:?}");
         assert!(with_body.text.contains("calc.rs"), "{}", with_body.text);
         assert!(with_body.text.contains("2 |     x * 2 + 1"), "{}", with_body.text);
+
+        // Shell, Ruby/Elixir, and SQL outlining work cleanly.
+        let sh_syms = extract_symbols("build_all() {\n  echo hi\n}\n", Lang::Shell);
+        assert_eq!(sh_syms.len(), 1);
+        assert_eq!((sh_syms[0].start_line, sh_syms[0].end_line), (1, 3));
+        let sql_syms = extract_symbols("CREATE TABLE users (\n  id INT\n);\n", Lang::Sql);
+        assert_eq!(sql_syms.len(), 1);
+        let rb_syms = extract_symbols("class Invoice\n  def total\n  end\nend\n", Lang::RubyElixir);
+        assert_eq!(rb_syms.len(), 2);
     }
 }
