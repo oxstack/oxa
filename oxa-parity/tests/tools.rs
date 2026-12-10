@@ -538,8 +538,12 @@ fn tools_008() {
         &[],
     );
     assert_eq!(
-        f, "Successfully replaced 1 block(s) in fz.txt.",
-        "pi: fuzzy match fallback"
+        f,
+        concat!(
+            "Successfully replaced 1 block(s) in fz.txt.\n",
+            "Saved diff after fallback matching\n",
+            "-1 say \u{201c}hi\u{201d}   \n-2 end\n+1 ok"
+        )
     );
     assert_eq!(
         std::fs::read_to_string(env.work().join("fz.txt")).unwrap(),

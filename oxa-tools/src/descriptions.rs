@@ -255,7 +255,7 @@ pub mod errors {
     }
     pub fn append_adjusted_edit(text: &mut String, diff: &str, first: usize) {
         const MAX_DIFF_BYTES: usize = 2048;
-        text.push_str("\nA fallback matched the edit. Saved diff:\n");
+        text.push_str("\nSaved diff after fallback matching\n");
         if diff.len() <= MAX_DIFF_BYTES {
             text.push_str(diff);
         } else {

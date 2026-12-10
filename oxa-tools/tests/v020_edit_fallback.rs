@@ -338,7 +338,9 @@ fn inputs_that_succeeded_before_still_succeed() {
         let edits = args["edits"].as_array().map_or(1, Vec::len);
         let receipt = errors::edit_ok(edits, PATH);
         if args["edits"][0]["oldText"] == "let a = 1;   " {
-            assert!(out.text.starts_with(&receipt) && out.text.contains("Saved diff:"));
+            assert!(
+                out.text.starts_with(&receipt) && out.text.contains("Saved diff after fallback matching")
+            );
         } else {
             assert_eq!(out.text, receipt, "{args}");
         }
@@ -357,7 +359,11 @@ fn adjusted_receipt_reports_the_indentation_that_was_saved() {
     let (out, after) = run(before.as_bytes(), &args, ToolTune::default());
     assert!(!out.is_error, "{}", out.text);
     assert_eq!(after, b"fn main() {\r\n\tlet a = 2;\r\n}\r\n");
-    assert!(out.text.contains("Saved diff:"), "{}", out.text);
+    assert!(
+        out.text.contains("Saved diff after fallback matching"),
+        "{}",
+        out.text
+    );
     assert!(
         out.text
             .lines()
