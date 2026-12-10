@@ -507,7 +507,7 @@ const OPTIONS: &[(&str, &str)] = &[
         "--auto",
         "Permission mode auto: allow routine operations and keep protected paths",
     ),
-    ("--ask", "Ask before actions outside the workspace"),
+    ("--ask", "Ask before commands and writes"),
     (
         "--yolo",
         "Alias for --standard (full access)",

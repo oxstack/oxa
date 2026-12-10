@@ -102,6 +102,15 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
             out.extend_from_slice(keys.as_bytes());
         }
     }
+    if dialect != ChatDialect::Oxe {
+        if let Some(schema) = r.output_schema {
+            out.extend_from_slice(b",\"response_format\":");
+            let format = serde_json::json!({"type":"json_schema", "json_schema":{
+                "name":"oxa_output", "schema":schema
+            }});
+            out.extend_from_slice(format.to_string().as_bytes());
+        }
+    }
     if dialect == ChatDialect::Standard {
         out.extend_from_slice(if use_max_completion_tokens {
             b",\"max_completion_tokens\":"
@@ -113,13 +122,6 @@ fn write_body(r: &ChatRequest, dialect: ChatDialect, use_max_completion_tokens: 
         return;
     }
     if dialect == ChatDialect::ControllerRemote {
-        if let Some(schema) = r.output_schema {
-            out.extend_from_slice(b",\"response_format\":");
-            let format = serde_json::json!({"type":"json_schema", "json_schema":{
-                "name":"oxa_output", "schema":schema
-            }});
-            out.extend_from_slice(format.to_string().as_bytes());
-        }
         out.extend_from_slice(b",\"max_tokens\":");
         out.extend_from_slice(r.max_tokens.to_string().as_bytes());
         out.extend_from_slice(b",\"reasoning_effort\":\"");

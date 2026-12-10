@@ -432,6 +432,11 @@ pub(crate) fn compatible_info(
         prefill_only: false,
         caps: EngineCaps {
             remote: !oxa_proto::is_loopback_host(&url.host),
+            response_format: flag(row, "response_format")
+                || row
+                    .pointer("/capabilities/response_format")
+                    .and_then(Value::as_bool)
+                    == Some(true),
             preserve_thinking: Some(false),
             context_window: context,
             ..EngineCaps::default()

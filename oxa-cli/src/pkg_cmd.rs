@@ -25,8 +25,9 @@ pub fn run_pkg(
             [flag] if flag == "--self" => return crate::update::run(false, out),
             [flag] if flag == "--check" => return crate::update::run(true, out),
             [flag] if flag == "--all" => {
-                crate::update::run(false, out)?;
-                return run_pkg(verb, &["--extensions".into()], dirs, cwd, out, err);
+                let executable = crate::update::run(false, out);
+                let packages = run_pkg(verb, &["--extensions".into()], dirs, cwd, out, err);
+                return executable.and(packages);
             }
             _ => {}
         }

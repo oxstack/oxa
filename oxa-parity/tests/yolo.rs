@@ -101,6 +101,21 @@ fn the_saved_default_mode_applies_and_a_flag_wins() {
 }
 
 #[test]
+fn ask_aliases_require_approval_for_host_commands() {
+    for flags in [&["--ask"][..], &["--permission-mode", "ask"][..]] {
+        let env = TestEnv::new();
+        let turn = ScriptTurn::tool("bash", "bash", r#"{"command":"touch command-ran"}"#);
+        let mut args = vec!["-p", "--no-sandbox"];
+        args.extend_from_slice(flags);
+        args.push("run the command");
+        let (out, reqs) = run(&env, turn, &args);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert!(!env.work().join("command-ran").exists());
+        assert!(tool_result(&reqs).contains("Permission denied"));
+    }
+}
+
+#[test]
 fn a_configured_ask_table_restricts_the_new_default() {
     let env = TestEnv::new();
     env.write("home/.oxa/agent/settings.json", r#"{"oxa":{"mode":"ask"}}"#);

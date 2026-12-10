@@ -1226,10 +1226,12 @@ fn prepare(
             }
         }
     };
-    let table_mode = if level == oxa_proto::PermissionMode::Plan {
-        Some(Mode::Plan)
-    } else {
-        a.permission_mode.or_else(|| a.level.map(|_| Mode::Workspace))
+    let table_mode = match level {
+        PermissionMode::Plan => Some(Mode::Plan),
+        PermissionMode::Ask => Some(Mode::Ask),
+        PermissionMode::Standard | PermissionMode::Auto => {
+            a.permission_mode.or_else(|| a.level.map(|_| Mode::Workspace))
+        }
     };
     let yolo = oxa_proto::YoloSwitch::new(level.autonomy());
     let yolo_level = matches!(level, oxa_proto::PermissionMode::Standard);

@@ -259,7 +259,7 @@ Session files are written with mode `0600` in `0700` directories, and the MCP to
 
 ## Next steps
 
-- [modes.md](modes.md): standard, auto, yolo and plan.
+- [modes.md](modes.md): standard, ask, auto and plan.
 - [usage.md](usage.md): the interface, keys and slash commands.
 - [cli.md](cli.md): every flag and subcommand.
 - [security.md](security.md): what the model can reach, and how to limit it.

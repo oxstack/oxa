@@ -279,11 +279,9 @@ impl PermissionMode {
     pub fn describe_with(self, os_sandbox: bool) -> &'static str {
         match (self, os_sandbox) {
             (PermissionMode::Ask, true) => {
-                "prompts before actions outside the workspace; sandbox and deny-list on"
+                "prompts for commands and writes; sandbox and protected paths apply"
             }
-            (PermissionMode::Ask, false) => {
-                "prompts before actions outside the workspace; host Bash with protected file paths"
-            }
+            (PermissionMode::Ask, false) => "prompts for commands and writes; host Bash runs after approval",
             (PermissionMode::Auto, true) => "allow routine operations and keep protected paths",
             (PermissionMode::Auto, false) => "allow routine operations; host Bash with protected file paths",
             (PermissionMode::Standard, true) => {

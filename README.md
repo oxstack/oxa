@@ -17,7 +17,7 @@ $ oxa
 
 Choose a model source in the [quickstart](docs/pages/quickstart.md). Use `OXA_ENGINE_URL` for a local Chat Completions server such as `http://127.0.0.1:8080/v1`, or configure a hosted [HTTPS endpoint](docs/pages/engine-support.md). Oxa can also start an installed OXE server if you add a GGUF with `oxa local add`.
 
-Direct sessions default to standard mode and use your account’s shell and filesystem access. Choose `--sandbox` to isolate Bash or `--ask` to prompt before actions outside the workspace. For one answer from a script, use print mode.
+Direct sessions default to standard mode and use your account’s shell and filesystem access. Choose `--sandbox` to isolate Bash or `--ask` to prompt before commands and writes. For one answer from a script, use print mode.
 
 ```console
 $ oxa -p --tools read,ls "List the files"
@@ -89,7 +89,7 @@ The tests that need `bwrap` are skipped with a message when it is missing, unles
 
 - `!cmd` in the interface and stdio MCP servers run with your rights and outside the bash sandbox. In offline mode they run through `bubblewrap` without network, and they are not otherwise limited.
 - The package caches that the sandbox leaves writable are shared with your own builds.
-- oxa does not update itself. Install a new build to upgrade.
+- Use `oxa update` for a writable standalone install.
 
 ## Licence
 

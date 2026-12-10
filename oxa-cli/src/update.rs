@@ -76,6 +76,18 @@ fn update(
             "Oxa release executable does not match its SHA-256 checksum",
         ));
     }
+    if [
+        "/usr/bin",
+        "/bin",
+        "/opt/homebrew/Cellar",
+        "/usr/local/Cellar",
+        "/nix/store",
+    ]
+    .iter()
+    .any(|root| installed.starts_with(root))
+    {
+        return Err(invalid("use your package manager to update this installation"));
+    }
     replace(installed, &metadata, &binary)?;
     writeln!(out, "Updated Oxa from {current} to {}.", manifest.version)
         .map_err(|e| OxaError::io("write output", &e))?;
@@ -165,6 +177,17 @@ fn replace(installed: &Path, original: &fs::Metadata, binary: &[u8]) -> Result<(
             .and_then(|_| file.set_permissions(fs::Permissions::from_mode(original.mode() & 0o777)))
             .and_then(|_| file.sync_all())
             .map_err(|e| OxaError::io("write the Oxa update", &e))?;
+        drop(file);
+        let status = Command::new(&pending)
+            .arg("--version")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| OxaError::io("start the verified release on this system", &e))?;
+        if !status.success() {
+            return Err(invalid("the verified Oxa release could not run on this system"));
+        }
         let current =
             fs::symlink_metadata(installed).map_err(|e| OxaError::io("recheck installed Oxa", &e))?;
         if (current.dev(), current.ino()) != (original.dev(), original.ino()) {
@@ -192,7 +215,8 @@ mod tests {
     fn verifies_release_before_replacing_the_running_binary() {
         let env = oxa_fake::TestEnv::new();
         let path = env.write("oxa", "installed");
-        let bytes = b"replacement";
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let bytes = b"#!/bin/sh\nexit 0\n";
         let manifest = serde_json::json!({"version":"1.2.3","sha256":format!("{:x}",Sha256::digest(bytes))});
         let mut out = Vec::new();
         for (check, valid) in [(true, true), (false, false), (false, true)] {

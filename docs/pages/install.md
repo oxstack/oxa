@@ -13,7 +13,7 @@ $ install -m 0755 usr/bin/oxa ~/.local/bin/oxa
 $ oxa --version
 ```
 
-The supported platforms are Linux x86-64 and AArch64, and macOS Apple Silicon and Intel. Linux release builds use Ubuntu 22.04. macOS release builds use macOS 15.
+The supported platforms are Linux x86-64 and AArch64, and macOS Apple Silicon and Intel. Linux release builds use Ubuntu 22.04 (glibc 2.35). macOS release builds use macOS 15.
 
 ## From source
 
@@ -48,7 +48,7 @@ The terminal client can use cloud providers or an engine you configure. See [mac
 
 ## Updating and removing Oxa
 
-`oxa update` installs the latest stable standalone release over the running executable. `oxa update --check` reports the available version without installing it. Self-update requires `curl` and permission to write beside the executable. It reads the release manifest over HTTPS and checks the downloaded executable’s SHA-256 before replacing the installed file. The previous executable stays in place if verification or installation fails.
+`oxa update` installs the latest stable standalone release over the running executable. `oxa update --check` reports the available version without installing it. Self-update requires `curl` and permission to write beside the executable. It reads the release manifest over HTTPS and checks the downloaded executable’s SHA-256 before starting the downloaded executable with `--version` and replacing the installed file. GitHub’s release access controls establish who can publish assets. The previous executable stays in place if verification or installation fails.
 
 Use `oxa update --extensions` for declared packages, `oxa update <source>` for one package, or `oxa update --all` for the executable and packages. If your install is managed by a package manager, use that package manager to update it. For a source checkout, build and install the revision you want.
 

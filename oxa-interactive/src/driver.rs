@@ -713,26 +713,23 @@ impl<'a> Loop<'a> {
             );
         };
         let current = self.vm.status.mode.unwrap_or(Mode::Workspace);
-        if mode == PermissionMode::Plan {
-            if current != Mode::Plan {
-                self.send(SessionCmd::SetMode(Mode::Plan));
-            }
-        } else {
+        let table = match mode {
+            PermissionMode::Plan => Mode::Plan,
+            PermissionMode::Ask => Mode::Ask,
+            PermissionMode::Standard | PermissionMode::Auto => Mode::Workspace,
+        };
+        if mode != PermissionMode::Plan {
             let before = switch.level();
             if before != Autonomy::Yolo {
                 self.yolo_prev = before;
             }
             switch.set_level(mode.autonomy());
-            if current != Mode::Workspace {
-                self.send(SessionCmd::SetMode(Mode::Workspace));
-            }
+        }
+        if current != table {
+            self.send(SessionCmd::SetMode(table));
         }
         // The status shows the new mode at once; the session confirms it with its next state.
-        self.vm.status.mode = Some(if mode == PermissionMode::Plan {
-            Mode::Plan
-        } else {
-            Mode::Workspace
-        });
+        self.vm.status.mode = Some(table);
         self.sync_yolo();
         if !(mode == PermissionMode::Standard && self.yolo_noticed && self.yolo_banner_until > now_ms()) {
             self.push_notice(

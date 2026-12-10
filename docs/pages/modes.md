@@ -7,7 +7,7 @@ account's filesystem access and ordinary shell environment. `--yolo` is an alias
 |---|---|---|
 | `standard` | Host filesystem access without routine prompts | Host access by default |
 | `auto` | Routine actions are allowed. Protected file paths and project configuration rules apply | Host access for direct sessions by default. Workspace sandbox for unattended runs by default |
-| `ask` | Prompts before actions outside the workspace. Protected paths still apply | Same sandbox selection as auto |
+| `ask` | Prompts before commands and writes. Protected paths still apply | Same sandbox selection as auto |
 | `plan` | Read-only file tools and read-only commands | Read-only sandbox where supported |
 
 Interactive sessions and direct CLI prompts use host Bash by default.
@@ -18,6 +18,8 @@ Subagents inherit the permissions of their parent.
 Use `--sandbox` or `--no-sandbox` to select the workspace sandbox for one run.
 An explicit sandbox selection applies in standard and follows delegated work.
 The last sandbox flag wins. `--offline` still applies in every mode.
+
+Auto protects built-in file tools. Choose `--auto --sandbox` when you also want Bash confined to the workspace. In ask, commands require approval before they run.
 
 Set `oxa.approval.dangerous` in user settings to enable additional shell approvals
 in auto or ask. Oxa masks known credential values in shell output and passes ordinary
@@ -35,7 +37,6 @@ $ oxa --permission-mode plan
 Use `/mode` to open the picker, `/mode <mode>` to change modes, or
 `/mode <mode> --save` to save your default in `permissions.defaultMode`.
 Project settings can lower the owner's mode. An explicit command-line flag
-sets the mode for that run. Use `--permission-mode ask` to select the stricter
-approval table for commands and workspace writes.
+sets the mode for that run.
 
 See [security](security.md) for project trust, credential handling, and platform behavior.

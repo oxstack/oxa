@@ -309,9 +309,9 @@ See [tools.md](tools.md) for the tool names.
 
 | Option | Meaning |
 |---|---|
-| `--permission-mode <mode>` | choose standard, auto, plan, or the stricter ask table that also prompts for workspace writes and commands |
+| `--permission-mode <mode>` | choose standard, ask, auto or plan |
 | `--standard` | full access for direct sessions, the default |
-| `--ask` | ask before actions outside the workspace |
+| `--ask` | ask before commands and writes |
 | `--auto` | allow routine operations with protected file paths |
 | `--yolo` | alias for `--standard` |
 | `--approve`, `-a` | trust the project's configuration and resources for this run |
@@ -380,7 +380,7 @@ Every boolean variable takes the same eight words, in any case: `1`, `true`, `ye
 | `OXA_TRUST_PROJECT` | `1` or `true` acts as `--approve` for the project trust decision, for unattended runs; an explicit `--no-approve` wins. `oxa work` and lead workers do not pass it on to their children |
 | `OXA_RPC_OWNER_PRESENT` | `1` tells an RPC session that an owner can answer, so the `ask` tool is offered ([tools.md](tools.md#ask)) |
 | `OXA_LEAD_SITUATION` | owner-selected absolute path to the runner's situation document for `oxa lead`, including the Lead loop's worker signals; a relative path is refused and an unreadable or unprotected file stays unavailable |
-| `OXA_SKIP_VERSION_CHECK`, `OXA_SELF_UPDATE_COMMAND`, `OXA_TELEMETRY` | accepted and ignored: oxa has no version check, self-update or telemetry |
+| `OXA_SKIP_VERSION_CHECK`, `OXA_SELF_UPDATE_COMMAND`, `OXA_TELEMETRY` | legacy environment variables, ignored by Oxa |
 | `OXA_CACHE_RETENTION` | accepted and ignored: the engine owns its cache |
 | `OXA_SHARE_VIEWER_URL`, `OXA_RADIUS_GATEWAY` | accepted and ignored: oxa does no uploads |
 | `OXA_CLIPBOARD_OSC52` | `1`, `true`, `yes` or `on` also copies through OSC 52, the escape sequence that terminals relay to the clipboard |
