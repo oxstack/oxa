@@ -22,6 +22,14 @@ const PROFILE: &str = r#"
 (allow file-write-data (literal "/dev/null"))
 (deny file-read* file-write* (subpath (param "STATE")))
 "#;
+const NETWORK: &str = r#"
+(allow network-outbound (remote ip "*:*")
+  (remote unix-socket (path-literal "/private/var/run/mDNSResponder")))
+(allow mach-lookup (global-name "com.apple.dnssd.service")
+  (global-name "com.apple.SystemConfiguration.configd")
+  (global-name "com.apple.trustd") (global-name "com.apple.trustd.agent"))
+(allow file-read* (subpath "/private/etc/ssl") (literal "/private/etc/resolv.conf"))
+"#;
 const PROJECT_WRITE: &str = r#"
 (allow file-write* (subpath (param "PROJECT")))
 (deny file-write* (subpath (param "GIT")) (subpath (param "STATE")))
@@ -119,6 +127,9 @@ impl SeatbeltWorkspace {
         } else {
             PROFILE.into()
         };
+        if spec.net {
+            profile.push_str(NETWORK);
+        }
         let mut argv = vec![
             EXECUTABLE.into(),
             "-D".into(),

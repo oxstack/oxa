@@ -7,9 +7,9 @@ use oxa_proto::{
     codes, Autonomy, EngineCaps, EngineInfo, Mode, OxaError, Sandbox, ThinkingLevel, YoloSwitch,
 };
 use oxa_resources::{discover, DiscoverOpts};
+use oxa_sandbox::{sandbox_net_setting, FullAccess, NetSandbox, NoSandbox, SETTING_SANDBOX_NET};
 #[cfg(target_os = "linux")]
 use oxa_sandbox::{Bwrap, Layout, LayoutInputs};
-use oxa_sandbox::{FullAccess, NoSandbox};
 use oxa_session::{FsStore, SessionStore};
 use serde::Deserialize;
 use serde_json::json;
@@ -232,7 +232,32 @@ fn launch(
     if config.access == Access::Workspace {
         match workspace_sandbox(&cwd, &dirs, &env, path) {
             Ok(workspace) => {
-                sandbox = workspace;
+                let online = sandbox_net_setting(settings.string(SETTING_SANDBOX_NET).as_deref());
+                let offline = oxa_config::EnvFlag::parse(env.get("OXA_OFFLINE")).or(false)
+                    || settings.bool("oxa.offline", false);
+                let github_token = env
+                    .get("GH_TOKEN")
+                    .filter(|value| !value.is_empty())
+                    .or_else(|| env.get("GITHUB_TOKEN"))
+                    .map(str::to_owned);
+                let mut github_env: Vec<_> = env
+                    .pairs()
+                    .iter()
+                    .filter(|(key, _)| matches!(key.as_str(), "GH_CONFIG_DIR" | "XDG_CONFIG_HOME"))
+                    .cloned()
+                    .collect();
+                github_env.extend([
+                    ("HOME".into(), dirs.home.to_string_lossy().into_owned()),
+                    ("PATH".into(), path.to_owned()),
+                ]);
+                let (path, project, home) = (path.to_owned(), cwd.clone(), dirs.home.clone());
+                sandbox = Arc::new(NetSandbox::new(workspace, online, offline).with_gh_token_lazy(
+                    move || {
+                        github_token.clone().or_else(|| {
+                            oxa_sandbox::host_tools::github_token(&path, &project, &home, &github_env)
+                        })
+                    },
+                ));
                 bash = true;
             }
             Err(error) => bash_unavailable = Some(error.to_string()),

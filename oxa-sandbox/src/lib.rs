@@ -17,6 +17,7 @@ mod bwrap;
 mod decision;
 mod full;
 mod gitdirs;
+pub mod host_tools;
 mod layout;
 mod net;
 mod offline;
