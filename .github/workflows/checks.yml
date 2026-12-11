@@ -58,3 +58,4 @@ jobs:
         with:
           persist-credentials: false
       - run: cargo test --locked -p oxa-sandbox --lib workspace_shell_starts_and_keeps_state_private
+      - run: cargo test --locked -p oxa-host --test hosted_fast_path hosted_workspace_shell_honors_network_setting

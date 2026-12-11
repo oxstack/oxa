@@ -262,7 +262,7 @@ fn group_alive(pgid: libc::pid_t) -> bool {
     unsafe { libc::kill(-pgid, 0) == 0 }
 }
 
-fn execute(
+pub(crate) fn execute(
     mut cmd: Command,
     prog: &str,
     stdin: Option<&[u8]>,

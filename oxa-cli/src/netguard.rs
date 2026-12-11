@@ -2,6 +2,10 @@
 //! decision is here; `dispatch.rs` only calls in.
 use oxa_config::{dirs_from_env, Env, Settings};
 use oxa_proto::{Level, OxaError, Sandbox};
+#[cfg(test)]
+use oxa_sandbox::host_tools::trusted_executable;
+pub(crate) use oxa_sandbox::host_tools::trusted_executable_for;
+use oxa_sandbox::host_tools::USER_BIN;
 use oxa_sandbox::{sandbox_net_setting, NetSandbox, SETTING_SANDBOX_NET};
 use std::path::Path;
 use std::sync::Arc;
@@ -303,48 +307,6 @@ fn trusted_gh_for(
     trusted_executable_for("gh", path, cwd, home)
 }
 
-/// Host tools use the same project/PATH checks as the GitHub credential helper.
-pub(crate) fn trusted_executable_for(
-    program: &str,
-    path: Option<&std::ffi::OsStr>,
-    cwd: Option<&Path>,
-    home: Option<&Path>,
-) -> Option<std::path::PathBuf> {
-    let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let Some(h) = home.map(canon) else {
-        return trusted_executable(program, path, cwd);
-    };
-    if cwd.is_none_or(|c| canon(c) != h) {
-        return trusted_executable(program, path, cwd);
-    }
-    let allowed: Vec<std::path::PathBuf> = USER_BIN.iter().map(|d| h.join(d)).collect();
-    // Allowed by where it resolves to, so a symlink from `~/.local/bin` into a project is refused.
-    let ok = |d: &Path| {
-        let dc = canon(d);
-        let under_home = |x: &Path| x.starts_with(&h) || x.starts_with(home.unwrap_or(&h));
-        !(under_home(d) || under_home(&dc)) || allowed.iter().any(|a| dc.starts_with(a))
-    };
-    // The final executable must resolve to an allowed place too; otherwise keep searching.
-    let file_ok = |f: &Path| {
-        let fc = canon(f);
-        let under_home = |x: &Path| x.starts_with(&h) || x.starts_with(home.unwrap_or(&h));
-        !(under_home(f) || under_home(&fc)) || allowed.iter().any(|a| fc.starts_with(a))
-    };
-    std::env::split_paths(path?)
-        .filter(|d| ok(d))
-        .filter_map(|d| trusted_executable(program, Some(d.as_os_str()), None))
-        .find(|f| file_ok(f))
-}
-
-/// The directories below `~` where a user installs their own tools.
-const USER_BIN: &[&str] = &[
-    ".local/bin",
-    "bin",
-    ".cargo/bin",
-    ".local/share/mise/shims",
-    ".local/share/mise/installs",
-];
-
 const GH_DEADLINE: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Run `exe auth token --hostname github.com` under one `deadline` that covers the process and
@@ -358,34 +320,6 @@ fn gh_token_from(exe: &Path, deadline: std::time::Duration) -> Option<String> {
     }
     let t = out.trim();
     (!t.is_empty() && !t.chars().any(char::is_whitespace)).then(|| t.to_string())
-}
-
-/// The host tool to run: the first executable with the requested name in an absolute `PATH` entry that is
-/// not inside the project (`cwd`) and not a group- or world-writable directory. Relative
-/// entries (`.`, `bin`, empty) are ignored, so a project shim never runs outside the sandbox.
-fn trusted_executable(
-    program: &str,
-    path: Option<&std::ffi::OsStr>,
-    cwd: Option<&Path>,
-) -> Option<std::path::PathBuf> {
-    use std::os::unix::fs::PermissionsExt;
-    let cwd_c = cwd.and_then(|c| std::fs::canonicalize(c).ok());
-    std::env::split_paths(path?)
-        .filter(|d| d.is_absolute())
-        .filter(|d| {
-            let dc = std::fs::canonicalize(d).unwrap_or_else(|_| d.clone());
-            !cwd.is_some_and(|c| d.starts_with(c) || dc.starts_with(c))
-                && !cwd_c.as_ref().is_some_and(|c| dc.starts_with(c))
-                && std::fs::metadata(&dc).is_ok_and(|m| m.permissions().mode() & 0o022 == 0)
-        })
-        .map(|d| d.join(program))
-        .find(|p| {
-            // The file's own resolved target must not lie in the project either.
-            let pc = std::fs::canonicalize(p).unwrap_or_else(|_| p.clone());
-            !cwd.is_some_and(|c| pc.starts_with(c))
-                && !cwd_c.as_ref().is_some_and(|c| pc.starts_with(c))
-                && std::fs::metadata(p).is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
-        })
 }
 
 /// Keep repository code out of host lookups in workers and check supervisors,

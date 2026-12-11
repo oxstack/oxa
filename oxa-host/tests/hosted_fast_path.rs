@@ -66,9 +66,12 @@ fn run_hosted_with_path(
         "access": access,
     });
 
+    let home = state_dir.with_file_name("home");
+    std::fs::create_dir_all(&home).unwrap();
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxa-host"));
     cmd.current_dir(cwd)
-        .env("HOME", state_dir)
+        .env("HOME", home)
+        .env_remove("OXA_OFFLINE")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -257,4 +260,49 @@ fn oxa_host_auto_enables_lsp_when_matching_server_is_on_path() {
         tool_names.iter().any(|n| n == "lsp"),
         "expected lsp auto-enabled for go.mod + gopls on PATH, got {tool_names:?}"
     );
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn hosted_workspace_shell_honors_network_setting() {
+    let env = TestEnv::new();
+    let cwd = env.work();
+    let state = env.root().join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let command =
+        format!("if (:</dev/tcp/127.0.0.1/{port}) 2>/dev/null; then echo NET_OK; else echo NET_OFF; fi",);
+    for (session, expected) in [("online", "NET_OK"), ("offline", "NET_OFF")] {
+        if session == "offline" {
+            std::fs::write(
+                state.join("settings.json"),
+                r#"{"oxa":{"sandbox":{"net":"off"}}}"#,
+            )
+            .unwrap();
+        }
+        let (records, requests) = run_hosted(
+            &cwd,
+            &state,
+            session,
+            "workspace",
+            vec![
+                tools_turn(vec![(
+                    "network",
+                    "bash",
+                    json!({"command": command, "timeout": 5}),
+                )]),
+                ScriptTurn::text("done"),
+            ],
+            "Probe the fixture port.",
+        );
+        assert_eq!(records[0]["bash"], true, "{records:?}");
+        assert_eq!(requests.len(), 2, "{records:?}");
+        assert!(
+            records.iter().any(|record| {
+                record["type"] == "tool_execution_end" && record["result"].to_string().contains(expected)
+            }),
+            "{records:?}"
+        );
+    }
 }
