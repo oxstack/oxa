@@ -110,7 +110,7 @@ impl Transport {
             let local_cancel = CancelToken::new();
             // On callback panic, cancel before scope joins a blocked socket or sender.
             let cancel_on_drop = CancelOnDrop(local_cancel.clone());
-            let (send, receive) = mpsc::sync_channel(1);
+            let (send, receive) = mpsc::sync_channel(64);
             let worker_cancel = local_cancel.clone();
             let worker = std::thread::Builder::new()
                 .name("oxc-local-io".into())

@@ -182,7 +182,55 @@ fn request(chat: &Chat<'_>, rules: Option<&crate::model_rules::Rules>) -> Result
             None => json!({"effort":"medium"}),
         },
     };
+    if is_anthropic_openrouter_model(chat.upstream_model) {
+        let cache_control = match chat.payload.get("cache_ttl").and_then(Value::as_str) {
+            Some("1h") => json!({"type":"ephemeral","ttl":"1h"}),
+            _ => json!({"type":"ephemeral"}),
+        };
+        apply_openrouter_cache_control(&mut body, &cache_control);
+    }
     Ok(body)
+}
+
+fn is_anthropic_openrouter_model(upstream_model: &str) -> bool {
+    let lower = upstream_model.to_ascii_lowercase();
+    lower.starts_with("anthropic/") || lower.contains("claude")
+}
+
+fn add_cache_control_to_message(msg: &mut Value, cache_control: &Value) {
+    match msg.get_mut("content") {
+        Some(Value::String(text)) => {
+            let owned = std::mem::take(text);
+            msg["content"] = json!([{
+                "type": "text",
+                "text": owned,
+                "cache_control": cache_control.clone(),
+            }]);
+        }
+        Some(Value::Array(parts)) => {
+            if let Some(last) = parts.iter_mut().rev().find(|p| p.is_object()) {
+                last["cache_control"] = cache_control.clone();
+            }
+        }
+        _ => {}
+    }
+}
+
+fn apply_openrouter_cache_control(body: &mut Value, cache_control: &Value) {
+    if let Some(messages) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        if let Some(system_idx) = messages
+            .iter()
+            .rposition(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+        {
+            add_cache_control_to_message(&mut messages[system_idx], cache_control);
+        }
+        if let Some(last_idx) = messages
+            .iter()
+            .rposition(|m| m.get("role").and_then(Value::as_str) != Some("system"))
+        {
+            add_cache_control_to_message(&mut messages[last_idx], cache_control);
+        }
+    }
 }
 
 struct Stream<'a> {
@@ -317,7 +365,10 @@ impl<'a> Stream<'a> {
                         if path == "/function/name" && target.as_str() == Some(part.as_str()) {
                             continue;
                         }
-                        *target = json!(format!("{}{part}", target.as_str().ok_or(Error::Protocol)?));
+                        match target {
+                            Value::String(existing) => existing.push_str(&part),
+                            _ => return Err(Error::Protocol),
+                        }
                     }
                 }
             }
@@ -440,4 +491,46 @@ fn usage(raw: &Value) -> Result<Usage, Error> {
         cache_read_input_tokens: cached,
         cache_creation_input_tokens: written,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn openrouter_injects_cache_control_for_anthropic_models_only() {
+        let payload = json!({
+            "messages": [
+                {"role": "system", "content": "You are Oxa."},
+                {"role": "user", "content": "Fix the bug."}
+            ],
+            "cache_ttl": "1h",
+        });
+        let chat = Chat {
+            alias: "claude",
+            upstream_model: "anthropic/claude-sonnet-4.5",
+            base_url: "https://openrouter.ai/api/v1",
+            payload: &payload,
+            max_output: Some(1024),
+            created: 1,
+            provider: None,
+        };
+        let body = request(&chat, None).unwrap();
+        assert_eq!(
+            body["messages"][0]["content"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+        assert_eq!(
+            body["messages"][1]["content"][0]["cache_control"],
+            json!({"type": "ephemeral", "ttl": "1h"})
+        );
+
+        let non_anthropic = Chat {
+            upstream_model: "openai/gpt-5",
+            ..chat
+        };
+        let plain = request(&non_anthropic, None).unwrap();
+        assert_eq!(plain["messages"][0]["content"], json!("You are Oxa."));
+        assert_eq!(plain["messages"][1]["content"], json!("Fix the bug."));
+    }
 }

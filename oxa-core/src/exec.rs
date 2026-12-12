@@ -290,7 +290,7 @@ fn request_messages(wire: &Arc<Vec<WireMsg>>, extra: &[WireMsg]) -> Arc<Vec<Wire
 /// so. Otherwise the newest images that fit `oxa.read.maxImageBytes` (`0` = no limit) are sent
 /// and the oldest are replaced by a marker, so a lowered limit bounds every later request. The
 /// stored transcript is never changed.
-fn shape_images(
+pub(crate) fn shape_images(
     messages: Arc<Vec<WireMsg>>,
     model_takes_images: bool,
     owner_blocks: bool,
@@ -1833,6 +1833,7 @@ struct SpeculativeEntry {
     name: String,
     args_raw: String,
     checked: Vec<(std::path::PathBuf, std::path::PathBuf)>,
+    cancel: oxa_proto::CancelToken,
     handle: std::thread::JoinHandle<(ToolOutput, Duration)>,
 }
 
@@ -1840,6 +1841,14 @@ struct SpeculativeEntry {
 pub(crate) struct SpeculativePool {
     seen_mutating: bool,
     entries: Vec<SpeculativeEntry>,
+}
+
+impl Drop for SpeculativePool {
+    fn drop(&mut self) {
+        for entry in &self.entries {
+            entry.cancel.cancel();
+        }
+    }
 }
 
 impl std::fmt::Debug for SpeculativePool {
@@ -1887,7 +1896,9 @@ impl SpeculativePool {
                 checked.push((p.clone(), real));
             }
         }
-        let owned = OwnedCtx::of(st, &call.id, &checked);
+        let mut owned = OwnedCtx::of(st, &call.id, &checked);
+        let entry_cancel = oxa_proto::CancelToken::new();
+        owned.cancel = entry_cancel.clone();
         let name = call.name;
         let args_raw = call.args_raw;
         let handle = std::thread::spawn(move || {
@@ -1900,6 +1911,7 @@ impl SpeculativePool {
             name,
             args_raw,
             checked,
+            cancel: entry_cancel,
             handle,
         });
     }

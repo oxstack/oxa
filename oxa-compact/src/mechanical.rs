@@ -5,6 +5,8 @@ use crate::prompt;
 use crate::skills::without_active_skills;
 use oxa_proto::{Role, WireMsg};
 
+const MAX_MECHANICAL_EARLIER_CHARS: usize = 8_000;
+
 /// The summary text (file lists included) for the messages being summarised (`wire[..cut]`):
 /// [`prompt::MECHANICAL_SUMMARY_HEADER`]; the text of a previous compaction summary at the head
 /// of `summarised` (its own file lists left out: `read` / `modified` carry them); the user
@@ -18,7 +20,8 @@ pub fn mechanical_summary(summarised: &[WireMsg], read: &[String], modified: &[S
         s.push_str("\n\n");
         s.push_str(prompt::MECHANICAL_EARLIER_HEADING);
         s.push('\n');
-        s.push_str(without_file_lists(without_active_skills(prev)));
+        let earlier = without_file_lists(without_active_skills(prev));
+        s.push_str(&cut_chars_to(earlier, MAX_MECHANICAL_EARLIER_CHARS));
     }
     s.push_str("\n\n");
     s.push_str(prompt::MECHANICAL_PROMPTS_HEADING);
@@ -46,7 +49,11 @@ pub fn mechanical_summary(summarised: &[WireMsg], read: &[String], modified: &[S
 /// At most [`prompt::MECHANICAL_PROMPT_MAX_CHARS`] characters (cut at a char boundary), with
 /// [`prompt::MECHANICAL_CUT_MARK`] when cut.
 fn cut_chars(text: &str) -> String {
-    match text.char_indices().nth(prompt::MECHANICAL_PROMPT_MAX_CHARS) {
+    cut_chars_to(text, prompt::MECHANICAL_PROMPT_MAX_CHARS)
+}
+
+fn cut_chars_to(text: &str, max_chars: usize) -> String {
+    match text.char_indices().nth(max_chars) {
         None => text.to_string(),
         Some((at, _)) => format!("{}{}", &text[..at], prompt::MECHANICAL_CUT_MARK),
     }
@@ -101,5 +108,19 @@ mod tests {
         let s = format!("S{}", prompt::file_lists_block(&["a".into()], &["b".into()]));
         assert_eq!(without_file_lists(&s), "S");
         assert_eq!(without_file_lists("plain"), "plain");
+    }
+
+    #[test]
+    fn repeated_mechanical_summaries_bound_earlier_nesting() {
+        let huge_prev = format!(
+            "{}{}{}",
+            prompt::COMPACTION_SUMMARY_PREFIX,
+            "x".repeat(MAX_MECHANICAL_EARLIER_CHARS + 5_000),
+            prompt::COMPACTION_SUMMARY_SUFFIX
+        );
+        let summarised = vec![WireMsg::user(huge_prev), WireMsg::user("next prompt")];
+        let out = mechanical_summary(&summarised, &[], &[]);
+        assert!(out.contains(prompt::MECHANICAL_CUT_MARK));
+        assert!(out.chars().count() < MAX_MECHANICAL_EARLIER_CHARS + 1_000);
     }
 }

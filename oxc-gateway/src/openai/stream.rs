@@ -330,8 +330,8 @@ impl Stream {
                         return Err(());
                     }
                     item.arguments = arguments.to_owned();
+                    item.native["arguments"] = json!(item.arguments);
                 }
-                item.native["arguments"] = json!(item.arguments);
             }
             "response.output_text.delta"
             | "response.output_text.done"
@@ -470,7 +470,16 @@ impl Stream {
         }
         Completed {
             assistant,
-            native_blocks: self.items.into_values().map(|i| i.native).collect(),
+            native_blocks: self
+                .items
+                .into_values()
+                .map(|mut i| {
+                    if i.native["type"] == "function_call" {
+                        i.native["arguments"] = json!(i.arguments);
+                    }
+                    i.native
+                })
+                .collect(),
             usage: self.usage,
             finish_reason: self.reason,
             failed: false,

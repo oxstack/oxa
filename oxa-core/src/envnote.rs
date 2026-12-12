@@ -281,12 +281,12 @@ fn note_now(st: &SessionState) -> Option<String> {
 
 /// The user message `msg` with the note appended when the note is on, and the note appended
 /// (to store as [`Part::EnvNote`]); `(msg, None)` unchanged when it is off.
-pub fn add_note(st: &SessionState, msg: WireMsg) -> (WireMsg, Option<String>) {
+pub fn add_note(st: &SessionState, mut msg: WireMsg) -> (WireMsg, Option<String>) {
     match note_now(st) {
-        Some(note) => (
-            WireMsg::user(append_note(msg.content.as_deref().unwrap_or(""), &note)),
-            Some(note),
-        ),
+        Some(note) => {
+            msg.content = Some(append_note(msg.content.as_deref().unwrap_or(""), &note));
+            (msg, Some(note))
+        }
         None => (msg, None),
     }
 }
