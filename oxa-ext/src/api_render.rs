@@ -51,6 +51,10 @@ pub fn render(
     payload: &Value,
     width: u16,
 ) -> Option<Vec<String>> {
+    // Avoid AB-BA deadlock when the runtime thread is blocked waiting on a UI dialog upcall.
+    if thread.is_waiting_on_upcall() {
+        return None;
+    }
     if kind == RenderKind::Markdown {
         return render_markdown(st, thread, payload);
     }
@@ -74,10 +78,13 @@ pub fn render(
                     Target::Resolver(r) => {
                         let obj = rt.call(&r, &[Value::String(tool.clone())]).map_err(fail)?;
                         let field = resolver_field(kind);
-                        if let Some(fr) = obj.get(field).and_then(FnRef::from_value) {
-                            let out = rt.call(&fr, &args);
-                            rt.release(&fr);
-                            return out.map_err(fail);
+                        let chosen = obj.get(field).and_then(FnRef::from_value);
+                        let out = chosen.map(|fr| rt.call(&fr, &args));
+                        // Release every FnRef returned by the resolver (both the chosen callback
+                        // and any unused sibling callbacks like renderCall/renderResult).
+                        release_all_fn_refs(rt, &obj);
+                        if let Some(res) = out {
+                            return res.map_err(fail);
                         }
                     }
                 }
@@ -99,11 +106,34 @@ pub fn render(
     }
 }
 
+fn release_all_fn_refs(rt: &mut Runtime, v: &Value) {
+    if let Some(fr) = FnRef::from_value(v) {
+        rt.release(&fr);
+        return;
+    }
+    match v {
+        Value::Object(map) => {
+            for val in map.values() {
+                release_all_fn_refs(rt, val);
+            }
+        }
+        Value::Array(items) => {
+            for val in items {
+                release_all_fn_refs(rt, val);
+            }
+        }
+        _ => {}
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Markdown transformers
 // ---------------------------------------------------------------------------------------------
 
 fn render_markdown(st: &Arc<ExtState>, thread: &Arc<RuntimeThread>, payload: &Value) -> Option<Vec<String>> {
+    if thread.is_waiting_on_upcall() {
+        return None;
+    }
     let message_type = text_field(payload, "messageType").to_string();
     let markdown = text_field(payload, "markdown").to_string();
     let chain: Vec<(SlotId, FnRef, String)> = {

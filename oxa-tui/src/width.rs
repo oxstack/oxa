@@ -61,8 +61,16 @@ fn cluster_end(s: &str, start: usize) -> usize {
 
 /// Columns of one grapheme cluster (text only, no escapes). Never more than 2.
 fn cluster_width(cl: &str) -> usize {
-    if cl == "\t" {
-        return 3;
+    let bytes = cl.as_bytes();
+    if bytes.len() == 1 {
+        let b = bytes[0];
+        if (0x20..=0x7e).contains(&b) {
+            return 1;
+        }
+        if b == b'\t' {
+            return 3;
+        }
+        return 0;
     }
     let mut chars = cl.chars();
     let Some(first) = chars.next() else {
@@ -71,18 +79,23 @@ fn cluster_width(cl: &str) -> usize {
     if first.is_control() {
         return 0;
     }
-    let rest: Vec<char> = chars.collect();
-    if rest.is_empty() {
+    let Some(second) = chars.next() else {
         return first.width().unwrap_or(0).min(2);
+    };
+    let mut w = first.width().unwrap_or(0).max(second.width().unwrap_or(0));
+    let mut has_vs16 = second == VS16;
+    let mut has_third = false;
+    for c in chars {
+        has_third = true;
+        w = w.max(c.width().unwrap_or(0));
+        if c == VS16 {
+            has_vs16 = true;
+        }
     }
-    if rest.len() == 1 && is_regional(first) && is_regional(rest[0]) {
+    if !has_third && is_regional(first) && is_regional(second) {
         return 2; // flag
     }
-    let mut w = first.width().unwrap_or(0);
-    for c in &rest {
-        w = w.max(c.width().unwrap_or(0));
-    }
-    if rest.contains(&VS16) {
+    if has_vs16 {
         w = w.max(2); // emoji presentation
     }
     w.min(2)
@@ -226,6 +239,17 @@ impl Style {
 
 /// Visible width of `s` in terminal columns.
 pub fn visible_width(s: &str) -> usize {
+    if s.is_ascii() && !s.as_bytes().contains(&0x1b) {
+        let mut w = 0usize;
+        for &b in s.as_bytes() {
+            if (0x20..=0x7e).contains(&b) {
+                w += 1;
+            } else if b == b'\t' {
+                w += 3;
+            }
+        }
+        return w;
+    }
     tokens(s)
         .map(|t| match t {
             Tok::Text(c) => cluster_width(c),
@@ -236,31 +260,35 @@ pub fn visible_width(s: &str) -> usize {
 
 /// Remove all escape sequences (SGR, OSC 8, cursor, APC).
 pub fn strip_ansi(s: &str) -> String {
-    tokens(s)
-        .filter_map(|t| match t {
-            Tok::Text(c) => Some(c),
-            Tok::Esc(_) => None,
-        })
-        .collect()
+    if !s.as_bytes().contains(&0x1b) {
+        return s.to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    for t in tokens(s) {
+        if let Tok::Text(c) = t {
+            out.push_str(c);
+        }
+    }
+    out
 }
 
-/// One piece of a paragraph while wrapping.
-#[derive(Debug, Clone)]
-enum Piece {
-    Esc(String),
+/// One piece of a paragraph while wrapping (borrows directly from the input slice).
+#[derive(Debug, Clone, Copy)]
+enum Piece<'a> {
+    Esc(&'a str),
     /// Text cluster, its width, and whether it is a space or tab.
-    Text(String, usize, bool),
+    Text(&'a str, usize, bool),
 }
 
 /// A run of spaces or of non-space pieces (escapes attach to the run they follow).
-struct Seg {
-    pieces: Vec<Piece>,
+struct Seg<'a> {
+    pieces: Vec<Piece<'a>>,
     w: usize,
     space: bool,
 }
 
-fn segments(para: &str) -> Vec<Seg> {
-    let mut segs: Vec<Seg> = Vec::new();
+fn segments(para: &str) -> Vec<Seg<'_>> {
+    let mut segs: Vec<Seg<'_>> = Vec::new();
     for tok in tokens(para) {
         match tok {
             Tok::Esc(e) => {
@@ -272,7 +300,7 @@ fn segments(para: &str) -> Vec<Seg> {
                     });
                 }
                 if let Some(s) = segs.last_mut() {
-                    s.pieces.push(Piece::Esc(e.to_string()));
+                    s.pieces.push(Piece::Esc(e));
                 }
             }
             Tok::Text(cl) => {
@@ -287,7 +315,7 @@ fn segments(para: &str) -> Vec<Seg> {
                 }
                 if let Some(s) = segs.last_mut() {
                     s.w += cw;
-                    s.pieces.push(Piece::Text(cl.to_string(), cw, space));
+                    s.pieces.push(Piece::Text(cl, cw, space));
                 }
             }
         }
@@ -334,7 +362,7 @@ impl Wrapper {
         self.w += cw;
     }
 
-    fn emit(&mut self, pieces: &[Piece]) {
+    fn emit(&mut self, pieces: &[Piece<'_>]) {
         for p in pieces {
             match p {
                 Piece::Esc(e) => self.esc(e),

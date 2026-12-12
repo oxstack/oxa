@@ -1,6 +1,6 @@
 //! D3: transcript search in fullscreen mode.
 // ported from pi packages/tui/src/alt-screen-search.ts
-use oxa_tui::{slice_by_column, strip_ansi, visible_width, Theme};
+use oxa_tui::{slice_by_column, strip_ansi, Theme};
 
 use crate::select::{paint_span, tail};
 
@@ -32,6 +32,19 @@ fn is_case_sensitive(query: &str) -> bool {
     query.chars().any(|c| c.is_uppercase())
 }
 
+/// Column width of one plain character (matching `oxa_tui::visible_width` without heap allocs).
+fn char_col_width(c: char) -> usize {
+    if c == '\t' {
+        3
+    } else if c.is_ascii() {
+        usize::from((0x20..=0x7e).contains(&(c as u32)))
+    } else if c.is_control() {
+        0
+    } else {
+        oxa_tui::visible_width(c.encode_utf8(&mut [0u8; 4]))
+    }
+}
+
 /// All non-overlapping matches of `query` in `content`, in reading order.
 fn find_matches(query: &str, content: &[String]) -> Vec<SearchMatch> {
     if query.is_empty() {
@@ -41,16 +54,17 @@ fn find_matches(query: &str, content: &[String]) -> Vec<SearchMatch> {
     let norm = |c: char| if sensitive { c } else { fold(c) };
     let q: Vec<char> = query.chars().map(norm).collect();
     let mut out = Vec::new();
+    let mut chars = Vec::new();
+    let mut cols = Vec::new();
     for (line, text) in content.iter().enumerate() {
         let plain = strip_ansi(text);
-        // `cols[i]` is the column where character `i` starts; the last entry is the line width.
-        let mut chars = Vec::new();
-        let mut cols = Vec::new();
+        chars.clear();
+        cols.clear();
         let mut col = 0usize;
         for c in plain.chars() {
             chars.push(norm(c));
             cols.push(col);
-            col += visible_width(c.encode_utf8(&mut [0u8; 4]));
+            col += char_col_width(c);
         }
         cols.push(col);
         if chars.len() < q.len() {

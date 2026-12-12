@@ -228,56 +228,77 @@ fn match_class(body: &[u8], c: char) -> bool {
 }
 
 /// Gitignore glob: `*` and `?` do not cross `/`, `**` does (`**/` also matches zero
-/// directories), `[...]` classes, `\x` escapes.
+/// directories), `[...]` classes, `\x` escapes. Memoized over `(pi, ti)` so pathological
+/// multi-wildcard patterns execute in polynomial time instead of exponential backtracking.
 fn glob_match(p: &[u8], t: &[u8]) -> bool {
-    if p.is_empty() {
-        return t.is_empty();
-    }
-    if p.starts_with(b"**") {
-        let rest = &p[2..];
-        if rest.first() == Some(&b'/') && glob_match(&rest[1..], t) {
-            return true;
+    let cols = t.len() + 1;
+    let mut memo = vec![0u8; (p.len() + 1) * cols];
+    fn go(p: &[u8], pi: usize, t: &[u8], ti: usize, cols: usize, memo: &mut [u8]) -> bool {
+        let slot = pi * cols + ti;
+        match memo[slot] {
+            1 => return false,
+            2 => return true,
+            _ => {}
         }
-        let mut i = 0;
-        loop {
-            if glob_match(rest, &t[i..]) {
-                return true;
+        let pr = &p[pi..];
+        let tr = &t[ti..];
+        let matched = if pr.is_empty() {
+            tr.is_empty()
+        } else if pr.starts_with(b"**") {
+            let rest_pi = pi + 2;
+            let mut ok = p.get(rest_pi) == Some(&b'/') && go(p, rest_pi + 1, t, ti, cols, memo);
+            if !ok {
+                let mut i = ti;
+                loop {
+                    if go(p, rest_pi, t, i, cols, memo) {
+                        ok = true;
+                        break;
+                    }
+                    if i >= t.len() {
+                        break;
+                    }
+                    i = (i + char_len(t[i])).min(t.len());
+                }
             }
-            if i >= t.len() {
-                return false;
+            ok
+        } else {
+            match pr[0] {
+                b'*' => {
+                    let mut i = ti;
+                    let mut ok = false;
+                    loop {
+                        if go(p, pi + 1, t, i, cols, memo) {
+                            ok = true;
+                            break;
+                        }
+                        if i >= t.len() || t[i] == b'/' {
+                            break;
+                        }
+                        i = (i + char_len(t[i])).min(t.len());
+                    }
+                    ok
+                }
+                b'?' => match first_char(tr) {
+                    Some((c, n)) if c != '/' => go(p, pi + 1, t, ti + n, cols, memo),
+                    _ => false,
+                },
+                b'[' => match class_end(pr) {
+                    Some(close) => match first_char(tr) {
+                        Some((c, n)) if c != '/' && match_class(&pr[1..close], c) => {
+                            go(p, pi + close + 1, t, ti + n, cols, memo)
+                        }
+                        _ => false,
+                    },
+                    None => tr.first() == Some(&b'[') && go(p, pi + 1, t, ti + 1, cols, memo),
+                },
+                b'\\' if pr.len() >= 2 => tr.first() == Some(&pr[1]) && go(p, pi + 2, t, ti + 1, cols, memo),
+                c => tr.first() == Some(&c) && go(p, pi + 1, t, ti + 1, cols, memo),
             }
-            i = (i + char_len(t[i])).min(t.len());
-        }
+        };
+        memo[slot] = if matched { 2 } else { 1 };
+        matched
     }
-    match p[0] {
-        b'*' => {
-            let mut i = 0;
-            loop {
-                if glob_match(&p[1..], &t[i..]) {
-                    return true;
-                }
-                if i >= t.len() || t[i] == b'/' {
-                    return false;
-                }
-                i = (i + char_len(t[i])).min(t.len());
-            }
-        }
-        b'?' => match first_char(t) {
-            Some((c, n)) if c != '/' => glob_match(&p[1..], &t[n..]),
-            _ => false,
-        },
-        b'[' => match class_end(p) {
-            Some(close) => match first_char(t) {
-                Some((c, n)) if c != '/' && match_class(&p[1..close], c) => {
-                    glob_match(&p[close + 1..], &t[n..])
-                }
-                _ => false,
-            },
-            None => t.first() == Some(&b'[') && glob_match(&p[1..], &t[1..]),
-        },
-        b'\\' if p.len() >= 2 => t.first() == Some(&p[1]) && glob_match(&p[2..], &t[1..]),
-        c => t.first() == Some(&c) && glob_match(&p[1..], &t[1..]),
-    }
+    go(p, 0, t, 0, cols, &mut memo)
 }
 
 /// Recursive walk in sorted order. Returns `false` when the walk must stop (cap reached).
@@ -1015,4 +1036,22 @@ fn dirname(p: &str) -> &str {
 
 fn basename(p: &str) -> &str {
     p.rsplit('/').next().unwrap_or(p)
+}
+
+#[cfg(test)]
+mod glob_dp_tests {
+    use super::glob_match;
+
+    #[test]
+    fn pathological_multi_wildcard_does_not_backtrack_exponentially() {
+        let pat = b"**/**/**/**/**/**/**/*a*a*a*a*a*a*a*b";
+        let text = b"a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/c";
+        let started = std::time::Instant::now();
+        assert!(!glob_match(pat, text));
+        assert!(
+            started.elapsed() < std::time::Duration::from_millis(200),
+            "glob_match took {:?}",
+            started.elapsed()
+        );
+    }
 }

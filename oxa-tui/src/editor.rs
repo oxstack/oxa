@@ -1315,7 +1315,8 @@ impl Editor {
             String::new()
         };
         s = truncate_to_width(&s, w, "");
-        while visible_width(&s) < w {
+        let pad = w.saturating_sub(visible_width(&s));
+        for _ in 0..pad {
             s.push('─');
         }
         theme.fg(&self.opts.border_token, &s)

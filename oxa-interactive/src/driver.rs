@@ -3288,10 +3288,7 @@ impl<'a> Loop<'a> {
                     visible = highlight_selection(&visible, 0, count, &shifted, &self.theme);
                 }
             }
-            let mut shown: Vec<String> = Vec::with_capacity(first + count);
-            shown.resize(first, String::new());
-            shown.extend(visible);
-            self.viewport.render(&shown, &self.theme)
+            self.viewport.render_window(&visible, &self.theme)
         } else {
             self.viewport.render(&self.cache.content, &self.theme)
         };
@@ -3311,6 +3308,16 @@ impl<'a> Loop<'a> {
             self.gfx_out.clear();
         }
         self.renderer.draw(&Frame { lines: frame, cursor }, term);
+        // Warm syntect's bundled syntax set once off the UI thread after the first rendered frame
+        // so the first highlighted code block renders with zero stall.
+        static SYNTAX_WARM_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SYNTAX_WARM_STARTED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+            let _ = std::thread::Builder::new()
+                .name("oxa-syntax-warm".into())
+                .spawn(|| {
+                    oxa_tui::warm_syntaxes();
+                });
+        }
     }
 
     /// Leave the screen as the caller expects it: dialogs answered, a run aborted and the
