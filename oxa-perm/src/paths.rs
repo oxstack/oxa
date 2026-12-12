@@ -85,6 +85,54 @@ fn absolute(path: &Path) -> Option<PathBuf> {
     }
 }
 
+/// Resolve `rel` (a relative path) starting from an already-resolved absolute `base`,
+/// avoiding redundant `lstat` walks over the shared prefix.
+pub(crate) fn resolve_real_from(base: &Path, rel: &Path) -> Option<PathBuf> {
+    let mut stack: VecDeque<OsString> = VecDeque::new();
+    for c in rel.components() {
+        match c {
+            Component::Prefix(_) | Component::RootDir => return resolve_real(rel),
+            Component::CurDir => {}
+            Component::ParentDir => stack.push_back(OsString::from("..")),
+            Component::Normal(s) => stack.push_back(s.to_os_string()),
+        }
+    }
+    let mut resolved = base.to_path_buf();
+    let mut hops = 0usize;
+    while let Some(seg) = stack.pop_front() {
+        if seg == ".." {
+            resolved.pop();
+            continue;
+        }
+        let candidate = resolved.join(&seg);
+        match std::fs::symlink_metadata(&candidate) {
+            Ok(md) if md.file_type().is_symlink() => {
+                hops += 1;
+                if hops > MAX_SYMLINK_HOPS {
+                    return None;
+                }
+                let target = std::fs::read_link(&candidate).ok()?;
+                let mut expanded: Vec<OsString> = Vec::new();
+                if target.is_absolute() {
+                    resolved = PathBuf::from(std::path::MAIN_SEPARATOR_STR);
+                }
+                for c in target.components() {
+                    match c {
+                        Component::Prefix(_) | Component::RootDir | Component::CurDir => {}
+                        Component::ParentDir => expanded.push(OsString::from("..")),
+                        Component::Normal(s) => expanded.push(s.to_os_string()),
+                    }
+                }
+                for s in expanded.into_iter().rev() {
+                    stack.push_front(s);
+                }
+            }
+            _ => resolved = candidate,
+        }
+    }
+    Some(resolved)
+}
+
 /// The path with every symlink and `..` resolved the way the kernel resolves it, for the
 /// components that exist; the non-existing tail is kept as written (lexically normalised).
 /// `None` on a symlink loop or an unreadable link.

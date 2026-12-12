@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -53,7 +53,9 @@ impl Action {
 
 pub(crate) struct LspTool {
     spec: ToolSpec,
-    clients: Mutex<HashMap<(PathBuf, String), Arc<LspClient>>>,
+    /// Per-(root, language) startup slot so concurrent calls share one server cold start
+    /// instead of spawning duplicate multi-GB language servers.
+    clients: Mutex<HashMap<(PathBuf, String), Arc<Mutex<Option<Arc<LspClient>>>>>>,
     override_server: Option<ServerSpec>,
 }
 
@@ -103,17 +105,21 @@ impl LspTool {
         cancel: &oxa_proto::CancelToken,
     ) -> Result<Arc<LspClient>, String> {
         let key = (root.to_path_buf(), spec.language_id.to_string());
-        {
-            let guard = self.clients.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(client) = guard.get(&key) {
-                if client.is_alive() {
-                    return Ok(client.clone());
-                }
+        let slot = {
+            let mut guard = self.clients.lock().unwrap_or_else(|p| p.into_inner());
+            guard
+                .entry(key)
+                .or_insert_with(|| Arc::new(Mutex::new(None)))
+                .clone()
+        };
+        let mut cell = slot.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(client) = cell.as_ref() {
+            if client.is_alive() {
+                return Ok(client.clone());
             }
         }
         let client = Arc::new(LspClient::start(root, spec, env, cancel)?);
-        let mut guard = self.clients.lock().unwrap_or_else(|p| p.into_inner());
-        guard.insert(key, client.clone());
+        *cell = Some(client.clone());
         Ok(client)
     }
 }
@@ -575,8 +581,10 @@ struct DiagEntry {
 }
 
 struct LspClient {
-    stdin: Arc<Mutex<ChildStdin>>,
+    writer_tx: Mutex<Option<mpsc::Sender<Value>>>,
     child: Mutex<Child>,
+    #[cfg(unix)]
+    pgid: libc::pid_t,
     next_id: AtomicU64,
     pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>>,
     docs: Mutex<HashMap<String, OpenDoc>>,
@@ -597,13 +605,20 @@ impl LspClient {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt as _;
+            cmd.process_group(0);
+        }
         for (k, v) in env {
             cmd.env(k, v);
         }
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to launch language server {}: {e}", spec.program))?;
-        let stdin = child
+        #[cfg(unix)]
+        let pgid = child.id() as libc::pid_t;
+        let mut stdin = child
             .stdin
             .take()
             .ok_or_else(|| "language server stdin unavailable".to_string())?;
@@ -636,12 +651,25 @@ impl LspClient {
                 });
         }
 
-        let stdin = Arc::new(Mutex::new(stdin));
+        // Dedicated stdin writer thread so the stdout reader never blocks writing server-request
+        // replies (prevents bidirectional stdio pipe deadlock when both pipes fill).
+        let (writer_tx, writer_rx) = mpsc::channel::<Value>();
+        std::thread::Builder::new()
+            .name(format!("oxa-lsp-wr-{}", spec.language_id))
+            .spawn(move || {
+                while let Ok(msg) = writer_rx.recv() {
+                    if write_rpc_message(&mut stdin, &msg).is_err() {
+                        break;
+                    }
+                }
+            })
+            .map_err(|e| format!("failed to spawn LSP writer thread: {e}"))?;
+
         let pending: Arc<Mutex<HashMap<u64, mpsc::Sender<Value>>>> = Arc::new(Mutex::new(HashMap::new()));
         let diagnostics = Arc::new((Mutex::new(HashMap::<String, DiagEntry>::new()), Condvar::new()));
         let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
 
-        let reader_stdin = stdin.clone();
+        let reader_tx = writer_tx.clone();
         let reader_pending = pending.clone();
         let reader_diags = diagnostics.clone();
         let reader_alive = alive.clone();
@@ -652,7 +680,7 @@ impl LspClient {
                 while let Some(msg) = read_rpc_message(&mut reader) {
                     if let Some(method) = msg.get("method").and_then(Value::as_str) {
                         if let Some(id) = msg.get("id") {
-                            // Server-to-client request: reply cleanly so servers never stall.
+                            // Server-to-client request: enqueue reply off the reader thread.
                             let result = match method {
                                 "workspace/configuration" => {
                                     let count = msg
@@ -664,9 +692,7 @@ impl LspClient {
                                 _ => Value::Null,
                             };
                             let reply = json!({ "jsonrpc": "2.0", "id": id, "result": result });
-                            if let Ok(mut w) = reader_stdin.lock() {
-                                let _ = write_rpc_message(&mut *w, &reply);
-                            }
+                            let _ = reader_tx.send(reply);
                         } else if method == "textDocument/publishDiagnostics" {
                             if let Some(uri) = msg.pointer("/params/uri").and_then(Value::as_str) {
                                 let items = msg
@@ -706,8 +732,10 @@ impl LspClient {
             .map_err(|e| format!("failed to spawn LSP reader thread: {e}"))?;
 
         let client = Self {
-            stdin,
+            writer_tx: Mutex::new(Some(writer_tx)),
             child: Mutex::new(child),
+            #[cfg(unix)]
+            pgid,
             next_id: AtomicU64::new(1),
             pending,
             docs: Mutex::new(HashMap::new()),
@@ -842,10 +870,18 @@ impl LspClient {
         Ok(true)
     }
 
+    fn send_msg(&self, msg: Value) -> Result<(), String> {
+        let guard = self.writer_tx.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(tx) = guard.as_ref() else {
+            return Err("LSP write failed: server writer closed".to_string());
+        };
+        tx.send(msg)
+            .map_err(|_| "LSP write failed: server stdin closed".to_string())
+    }
+
     fn notify(&self, method: &str, params: Value) -> Result<(), String> {
         let msg = json!({ "jsonrpc": "2.0", "method": method, "params": params });
-        let mut w = self.stdin.lock().unwrap_or_else(|p| p.into_inner());
-        write_rpc_message(&mut *w, &msg).map_err(|e| format!("LSP write failed: {e}"))
+        self.send_msg(msg)
     }
 
     fn request(
@@ -862,12 +898,9 @@ impl LspClient {
             .unwrap_or_else(|p| p.into_inner())
             .insert(id, tx);
         let msg = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        {
-            let mut w = self.stdin.lock().unwrap_or_else(|p| p.into_inner());
-            if let Err(e) = write_rpc_message(&mut *w, &msg) {
-                self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
-                return Err(format!("LSP write failed: {e}"));
-            }
+        if let Err(e) = self.send_msg(msg) {
+            self.pending.lock().unwrap_or_else(|p| p.into_inner()).remove(&id);
+            return Err(e);
         }
         let deadline = Instant::now() + timeout;
         loop {
@@ -903,11 +936,19 @@ impl LspClient {
 
 impl Drop for LspClient {
     fn drop(&mut self) {
-        let shutdown = json!({ "jsonrpc": "2.0", "id": 999_999, "method": "shutdown", "params": null });
-        let exit = json!({ "jsonrpc": "2.0", "method": "exit", "params": null });
-        if let Ok(mut w) = self.stdin.lock() {
-            let _ = write_rpc_message(&mut *w, &shutdown);
-            let _ = write_rpc_message(&mut *w, &exit);
+        if let Ok(mut tx_slot) = self.writer_tx.lock() {
+            if let Some(tx) = tx_slot.take() {
+                let _ =
+                    tx.send(json!({ "jsonrpc": "2.0", "id": 999_999, "method": "shutdown", "params": null }));
+                let _ = tx.send(json!({ "jsonrpc": "2.0", "method": "exit", "params": null }));
+            }
+        }
+        #[cfg(unix)]
+        {
+            // SAFETY: kill(-pgid, SIGKILL) targets the dedicated process group we created.
+            unsafe {
+                libc::kill(-self.pgid, libc::SIGKILL);
+            }
         }
         if let Ok(mut child) = self.child.lock() {
             let _ = child.kill();

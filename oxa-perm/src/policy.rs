@@ -1,7 +1,7 @@
 //! A10: the mode x access policy table.
 use crate::danger::{has_dynamic, has_mutable_input, DangerHit, DangerRules};
 use crate::desk::{ApprovalDesk, UnattendedMode};
-use crate::paths::{is_inside, is_read_only_command, resolve_real};
+use crate::paths::{is_inside, is_read_only_command, resolve_real, resolve_real_from};
 use oxa_proto::guard::{
     home_protected_paths, is_home_or_above, sensitive_paths, GIT_PROTECTED_IN_CWD, PROTECTED_IN_CWD,
 };
@@ -132,8 +132,11 @@ impl PathGuard {
     }
 
     /// `p` (absolute) is inside the session's scratch directory.
-    fn is_scratch(&self, p: &Path) -> bool {
-        self.scratch.as_ref().is_some_and(|s| is_inside(p, s))
+    fn is_scratch_resolved(&self, real_p: &Path) -> bool {
+        self.scratch
+            .as_ref()
+            .and_then(|s| resolve_real(s))
+            .is_some_and(|real_s| real_p.starts_with(&real_s))
     }
 
     /// Point the exception at the spill directory of the session now running. Switching
@@ -148,16 +151,57 @@ impl PathGuard {
         self.spill.as_ref().is_some_and(|s| is_inside(p, s))
     }
 
+    fn is_spill_resolved(&self, real_p: &Path) -> bool {
+        self.spill
+            .as_ref()
+            .and_then(|s| resolve_real(s))
+            .is_some_and(|real_s| real_p.starts_with(&real_s))
+    }
+
     /// `p` is output of this session or a fork/clone ancestor, not an unrelated session.
-    fn is_readable_spill(&self, p: &Path) -> bool {
-        self.is_spill(p) || self.inherited_spills.iter().any(|s| is_inside(p, s))
+    fn is_readable_spill_resolved(&self, real_p: &Path) -> bool {
+        self.is_spill_resolved(real_p)
+            || self
+                .inherited_spills
+                .iter()
+                .filter_map(|s| resolve_real(s))
+                .any(|real_s| real_p.starts_with(&real_s))
+    }
+
+    /// Resolve a guard entry `entry` without re-walking `self.home` from `/` on every item.
+    fn resolve_guard_entry(&self, entry: &Path, real_home: Option<&Path>) -> Option<PathBuf> {
+        if let (Some(rh), Ok(rel)) = (real_home, entry.strip_prefix(&self.home)) {
+            if !self.home.as_os_str().is_empty() {
+                return resolve_real_from(rh, rel);
+            }
+        }
+        resolve_real(entry)
+    }
+
+    fn denies_resolved(&self, real_p: &Path) -> bool {
+        let real_home = (!self.home.as_os_str().is_empty())
+            .then(|| resolve_real(&self.home))
+            .flatten();
+        let denied = self.deny.iter().any(|d| {
+            self.resolve_guard_entry(d, real_home.as_deref())
+                .is_some_and(|real_d| real_p.starts_with(&real_d))
+        });
+        if !denied {
+            return false;
+        }
+        let allowed = self.allow.iter().any(|a| {
+            self.resolve_guard_entry(a, real_home.as_deref())
+                .is_some_and(|real_a| real_p.starts_with(&real_a))
+        });
+        !allowed && !self.is_spill_resolved(real_p)
     }
 
     /// `p` (absolute) is on the deny-list, after resolving `..` and symlinks.
     pub fn denies(&self, p: &Path) -> bool {
-        self.deny.iter().any(|d| is_inside(p, d))
-            && !self.allow.iter().any(|a| is_inside(p, a))
-            && !self.is_spill(p)
+        let Some(real_p) = resolve_real(p) else {
+            return false;
+        };
+        self.denies_resolved(&real_p)
     }
 
     /// `dir` (absolute) holds a deny-list entry or the agent directory: removing it recursively
@@ -167,34 +211,64 @@ impl PathGuard {
             || (!self.agent_dir.as_os_str().is_empty() && is_inside(&self.agent_dir, dir))
     }
 
-    /// Like [`PathGuard::denies`] for a read, with skills, inherited output and pasted images
-    /// excepted. Images still go through the ordinary outside-project approval table.
-    pub fn denies_read(&self, p: &Path) -> bool {
+    fn denies_read_resolved(&self, real_p: &Path) -> bool {
+        if !self.denies_resolved(real_p) {
+            return false;
+        }
+        if self.is_builtin_skill_resolved(real_p) || self.is_readable_spill_resolved(real_p) {
+            return false;
+        }
         let pasted = self
             .paste_dir
             .as_ref()
-            .is_some_and(|dir| match (resolve_real(p), resolve_real(dir)) {
-                (Some(real), Some(root)) => {
-                    is_pasted_image(&real, &root) && !self.paste_deny.iter().any(|d| is_inside(&real, d))
-                }
-                _ => false,
+            .and_then(|dir| resolve_real(dir))
+            .is_some_and(|root| {
+                is_pasted_image(real_p, &root)
+                    && !self
+                        .paste_deny
+                        .iter()
+                        .filter_map(|d| resolve_real(d))
+                        .any(|real_d| real_p.starts_with(&real_d))
             });
-        self.denies(p) && !self.is_builtin_skill(p) && !self.is_readable_spill(p) && !pasted
+        !pasted
+    }
+
+    /// Like [`PathGuard::denies`] for a read, with skills, inherited output and pasted images
+    /// excepted. Images still go through the ordinary outside-project approval table.
+    pub fn denies_read(&self, p: &Path) -> bool {
+        let Some(real_p) = resolve_real(p) else {
+            return false;
+        };
+        self.denies_read_resolved(&real_p)
     }
 
     /// `p` (absolute) is inside the built-in skills directory the agent instructions advertise.
     pub fn is_builtin_skill(&self, p: &Path) -> bool {
-        self.read_allow.iter().any(|a| is_inside(p, a))
+        let Some(real_p) = resolve_real(p) else {
+            return false;
+        };
+        self.is_builtin_skill_resolved(&real_p)
+    }
+
+    fn is_builtin_skill_resolved(&self, real_p: &Path) -> bool {
+        self.read_allow
+            .iter()
+            .filter_map(|a| resolve_real(a))
+            .any(|real_a| real_p.starts_with(&real_a))
     }
 
     /// An exact Cargo config, not its directory or siblings. Resolve both sides so symlinked
     /// homes/configs work; the caller must check the deny-list first, including the real path.
-    fn is_cargo_config(&self, p: &Path) -> bool {
-        resolve_real(p).is_some_and(|real| {
-            self.cargo_configs
-                .iter()
-                .any(|config| resolve_real(config).as_ref() == Some(&real))
-        })
+    fn is_cargo_config_resolved(&self, real_p: &Path) -> bool {
+        let Some(name) = real_p.file_name().and_then(|n| n.to_str()) else {
+            return false;
+        };
+        if name != "config.toml" && name != "config" {
+            return false;
+        }
+        self.cargo_configs
+            .iter()
+            .any(|config| resolve_real(config).as_deref() == Some(real_p))
     }
 
     /// #517: [`PathGuard::denies_read`] for the entries of a directory walk, with every list
@@ -592,13 +666,22 @@ enum Verdict {
 
 impl ModePolicy {
     /// The verdict for `a` with the grants, before YOLO.
-    fn verdict(&self, mode: Mode, a: &Access, cwd: &Path) -> Verdict {
+    fn verdict(&self, mode: Mode, a: &Access, cwd: &Path, pre_resolved: Option<&Path>) -> Verdict {
         if let Access::Read(p) | Access::Write(p) = a {
             let abs = crate::paths::normalize(p, cwd);
+            let owned_real;
+            let real_p = match pre_resolved {
+                Some(r) => Some(r),
+                None => {
+                    owned_real = resolve_real(&abs);
+                    owned_real.as_deref()
+                }
+            };
             // B3: the deny-list beats the mode, the cwd and every grant.
-            let denied = match a {
-                Access::Read(_) => self.guard.denies_read(&abs),
-                _ => self.guard.denies(&abs),
+            let denied = match (a, real_p) {
+                (Access::Read(_), Some(rp)) => self.guard.denies_read_resolved(rp),
+                (_, Some(rp)) => self.guard.denies_resolved(rp),
+                (_, None) => false,
             };
             if denied {
                 return Verdict::Is(Decision::Deny(deny_reasons::SENSITIVE));
@@ -606,13 +689,14 @@ impl ModePolicy {
             // #492, #522, #531, #597, #611: advertised built-in skills, this session's
             // output (including fork/clone ancestry), scratch directory and Cargo configs
             // are read without asking. The deny-list above still applies.
-            if matches!(a, Access::Read(_))
-                && (self.guard.is_builtin_skill(&abs)
-                    || self.guard.is_readable_spill(&abs)
-                    || self.guard.is_scratch(&abs)
-                    || self.guard.is_cargo_config(&abs))
-            {
-                return Verdict::Is(Decision::Allow);
+            if let (Access::Read(_), Some(rp)) = (a, real_p) {
+                if self.guard.is_builtin_skill_resolved(rp)
+                    || self.guard.is_readable_spill_resolved(rp)
+                    || self.guard.is_scratch_resolved(rp)
+                    || self.guard.is_cargo_config_resolved(rp)
+                {
+                    return Verdict::Is(Decision::Allow);
+                }
             }
             // B4: files that run outside the sandbox later: never (git) or ask, no grant.
             if let Access::Write(_) = a {
@@ -656,14 +740,16 @@ impl Policy for ModePolicy {
     /// #518: the path is resolved once; the verdict covers both the path as named and that real
     /// location (the stricter one wins), and the real location is what the tool may open.
     fn decide_pinned(&self, mode: Mode, a: &Access, cwd: &Path) -> (Decision, Option<PathBuf>) {
-        let pin = match a {
+        let (resolved_real, pin) = match a {
             Access::Read(path) | Access::Write(path) => {
                 let abs = crate::paths::normalize(path, cwd);
                 // Keep the real location pinned in every mode. If it cannot be resolved,
                 // the eventual open must still use the lexical path we checked.
-                Some(resolve_real(&abs).unwrap_or(abs))
+                let real = resolve_real(&abs);
+                let pinned = real.clone().unwrap_or(abs);
+                (real, Some(pinned))
             }
-            _ => None,
+            _ => (None, None),
         };
         let level = self.yolo.as_ref().map_or(Autonomy::Standard, YoloSwitch::level);
         // Standard acts with the operator's authority. Leave approval grants available for
@@ -671,13 +757,22 @@ impl Policy for ModePolicy {
         if mode == Mode::Workspace && level == Autonomy::Yolo {
             return (Decision::Allow, pin);
         }
-        let mut verdict = self.verdict(mode, a, cwd);
+        let mut verdict = self.verdict(mode, a, cwd, resolved_real.as_deref());
         if let Some(path) = &pin {
-            let at_real = match a {
-                Access::Read(_) => Access::Read(path.clone()),
-                _ => Access::Write(path.clone()),
+            let same_as_input = match a {
+                Access::Read(orig) | Access::Write(orig) => orig == path,
+                _ => false,
             };
-            verdict = stricter(verdict, self.verdict(mode, &at_real, cwd));
+            if !same_as_input {
+                let at_real = match a {
+                    Access::Read(_) => Access::Read(path.clone()),
+                    _ => Access::Write(path.clone()),
+                };
+                verdict = stricter(
+                    verdict,
+                    self.verdict(mode, &at_real, cwd, resolved_real.as_deref()),
+                );
+            }
         }
         // The danger floor applies to execs the table would consider. Keep the grant used
         // for this decision so another retry cannot make it disappear before consumption.

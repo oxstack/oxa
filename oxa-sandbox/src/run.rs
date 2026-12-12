@@ -305,7 +305,7 @@ pub(crate) fn execute(
         });
     }
 
-    let (tx, rx) = mpsc::channel::<Vec<u8>>();
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(256);
     std::thread::spawn(move || {
         let mut reader = reader;
         let mut buf = vec![0u8; 8192];
@@ -370,12 +370,19 @@ pub(crate) fn execute(
         if let Some(at) = exited_at {
             let settled = term_at.is_none() || hard_killed;
             if settled && (eof || at.elapsed() >= DRAIN) {
+                while let Ok(chunk) = rx.try_recv() {
+                    live(&chunk);
+                    if capture {
+                        out.push(&chunk);
+                    }
+                }
                 break;
             }
         }
-        if eof && status.is_none() {
-            // The pipe often closes microseconds before waitpid reaps the child: back off
-            // quickly from 200 µs up to POLL so fast commands finish immediately without spinning.
+        if eof && (status.is_none() || (term_at.is_some() && !hard_killed)) {
+            // The pipe often closes microseconds before waitpid reaps the child or while
+            // waiting out KILL_GRACE for a surviving process group: back off quickly from
+            // 200 µs up to POLL so fast commands finish immediately without busy-spinning.
             std::thread::sleep(eof_poll);
             eof_poll = (eof_poll * 2).min(POLL);
         }

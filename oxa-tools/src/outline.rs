@@ -228,13 +228,31 @@ fn collect_dir_files(dir: &Path, cx: &ToolCtx) -> Vec<PathBuf> {
     let threads = std::thread::available_parallelism()
         .map(|n| n.get().clamp(2, 8))
         .unwrap_or(4);
+    let hidden = cx.hidden.clone();
+    let given = dir.to_path_buf();
+    let real_root = std::fs::canonicalize(dir).unwrap_or_else(|_| given.clone());
     let mut builder = ignore::WalkBuilder::new(dir);
     builder
         .hidden(true)
         .git_ignore(true)
         .git_global(true)
         .git_exclude(true)
-        .threads(threads);
+        .threads(threads)
+        .filter_entry(move |e| {
+            if e.depth() == 0 {
+                return true;
+            }
+            if e.file_name().to_str() == Some(".git") {
+                return false;
+            }
+            match &hidden {
+                Some(h) => {
+                    let rel = e.path().strip_prefix(&given).unwrap_or(e.path());
+                    !h.hides(&real_root.join(rel))
+                }
+                None => true,
+            }
+        });
     let files = std::sync::Mutex::new(Vec::new());
     builder.build_parallel().run(|| {
         let mut flush = Flush {
@@ -347,12 +365,17 @@ pub fn outline_file_compact(path: &Path, max_bytes: usize) -> Option<String> {
     (!out.is_empty()).then_some(out)
 }
 
-#[derive(Clone)]
 struct CachedSymbols {
     len: u64,
     mtime: Option<SystemTime>,
     total_lines: usize,
     symbols: Arc<Vec<Symbol>>,
+    last_used: std::sync::atomic::AtomicU64,
+}
+
+fn cache_clock() -> &'static std::sync::atomic::AtomicU64 {
+    static CLOCK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    &CLOCK
 }
 
 fn symbol_cache() -> &'static RwLock<HashMap<PathBuf, CachedSymbols>> {
@@ -368,6 +391,8 @@ fn lookup_cached_symbols(
     let guard = symbol_cache().read().ok()?;
     let entry = guard.get(path)?;
     if entry.len == len && entry.mtime == mtime && entry.mtime.is_some() {
+        let tick = cache_clock().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        entry.last_used.store(tick, std::sync::atomic::Ordering::Relaxed);
         Some((entry.total_lines, Arc::clone(&entry.symbols)))
     } else {
         None
@@ -386,8 +411,19 @@ fn store_cached_symbols(
     }
     if let Ok(mut guard) = symbol_cache().write() {
         if guard.len() >= MAX_SYMBOL_CACHE_ENTRIES && !guard.contains_key(&path) {
-            guard.clear();
+            // Evict the least-recently-used 25% of entries instead of clearing the entire cache.
+            let evict_n = (guard.len() / 4).max(1);
+            let mut order: Vec<(u64, PathBuf)> = guard
+                .iter()
+                .map(|(k, v)| (v.last_used.load(std::sync::atomic::Ordering::Relaxed), k.clone()))
+                .collect();
+            let pivot = evict_n.min(order.len().saturating_sub(1));
+            order.select_nth_unstable_by_key(pivot, |(t, _)| *t);
+            for (_, k) in order.into_iter().take(evict_n) {
+                guard.remove(&k);
+            }
         }
+        let tick = cache_clock().fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         guard.insert(
             path,
             CachedSymbols {
@@ -395,6 +431,7 @@ fn store_cached_symbols(
                 mtime,
                 total_lines,
                 symbols,
+                last_used: std::sync::atomic::AtomicU64::new(tick),
             },
         );
     }
@@ -1010,8 +1047,15 @@ fn strip_comments_and_strings(line: &str, mut in_block: bool) -> (String, bool) 
                 continue;
             }
         }
-        out.push(bytes[i] as char);
-        i += 1;
+        if bytes[i] < 0x80 {
+            out.push(bytes[i] as char);
+            i += 1;
+        } else if let Some(ch) = line[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
     }
     (out, in_block)
 }
@@ -1204,5 +1248,12 @@ def main():
         assert!(!updated.is_error, "{updated:?}");
         assert!(updated.text.contains("compute_v2"), "{}", updated.text);
         assert!(updated.text.contains("x * 3 + 7"), "{}", updated.text);
+    }
+
+    #[test]
+    fn strip_comments_preserves_multibyte_utf8() {
+        let (clean, in_block) = strip_comments_and_strings("pub fn café_λ() { /* ignored */ }", false);
+        assert!(!in_block);
+        assert!(clean.contains("café_λ"), "corrupted UTF-8: {clean:?}");
     }
 }

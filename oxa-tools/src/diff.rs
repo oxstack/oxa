@@ -6,7 +6,6 @@
 // canonical composition (`e` + U+0301 against `é`) does not match.
 use crate::descriptions::{default_edit, errors};
 use similar::{ChangeTag, TextDiff};
-use std::borrow::Cow;
 
 /// Context lines shown around each change (pi's `generateDiffString` default).
 const CONTEXT: usize = 4;
@@ -91,6 +90,7 @@ pub fn apply_edits_tolerant(content: &str, edits: &[Edit], path: &str) -> Result
     let normalized = normalize_to_lf(text);
     let total = edits.len();
 
+    let fuzzy_normalized = normalize_for_fuzzy_match(&normalized);
     let mut placed: Vec<Placed> = Vec::with_capacity(total);
     for (i, edit) in edits.iter().enumerate() {
         let old = normalize_to_lf(&edit.old_text);
@@ -98,7 +98,7 @@ pub fn apply_edits_tolerant(content: &str, edits: &[Edit], path: &str) -> Result
             return Err(err);
         }
         let new = normalize_to_lf(&edit.new_text);
-        let occurrences = count_occurrences(&normalized, &old);
+        let occurrences = count_occurrences_fuzzy(&fuzzy_normalized, &old);
         if occurrences > 1 {
             // The text is in the file more than once: it stays a duplicate. The tolerant
             // line match never picks one of the places (a text inside a longer line has no
@@ -382,7 +382,6 @@ struct Applied {
 struct FuzzyHit {
     index: usize,
     len: usize,
-    fuzzy: bool,
 }
 
 fn apply_to_normalized(normalized: &str, edits: &[Edit], path: &str) -> Result<Applied, String> {
@@ -397,19 +396,29 @@ fn apply_to_normalized(normalized: &str, edits: &[Edit], path: &str) -> Result<A
         }
     }
 
-    let used_fuzzy = norm_edits
-        .iter()
-        .any(|(old, _)| fuzzy_find(normalized, old).is_some_and(|h| h.fuzzy));
-    let base: Cow<str> = if used_fuzzy {
-        Cow::Owned(normalize_for_fuzzy_match(normalized))
-    } else {
-        Cow::Borrowed(normalized)
-    };
+    // Compute fuzzy-normalised text lazily at most once per call (used both for fuzzy fallback
+    // matching and for pi's fuzzy duplicate-occurrence counting).
+    let mut fuzzy_cache: Option<String> = None;
+    let mut used_fuzzy = false;
+    for (old, _) in &norm_edits {
+        if normalized.contains(old.as_str()) {
+            continue;
+        }
+        let fc = fuzzy_cache.get_or_insert_with(|| normalize_for_fuzzy_match(normalized));
+        let fo = normalize_for_fuzzy_match(old);
+        if fc.contains(fo.as_str()) {
+            used_fuzzy = true;
+            break;
+        }
+    }
+    let fuzzy_text: &str = fuzzy_cache.get_or_insert_with(|| normalize_for_fuzzy_match(normalized));
+    let base: &str = if used_fuzzy { fuzzy_text } else { normalized };
 
     let mut matched = Vec::with_capacity(total);
     for (i, (old, new)) in norm_edits.iter().enumerate() {
-        let hit = fuzzy_find(&base, old).ok_or_else(|| errors::edit_not_found(path, i, total))?;
-        let occurrences = count_occurrences(&base, old);
+        let hit =
+            fuzzy_find_with(base, fuzzy_text, old).ok_or_else(|| errors::edit_not_found(path, i, total))?;
+        let occurrences = count_occurrences_fuzzy(fuzzy_text, old);
         if occurrences > 1 {
             return Err(errors::edit_duplicate(path, i, total, occurrences));
         }
@@ -430,7 +439,7 @@ fn apply_to_normalized(normalized: &str, edits: &[Edit], path: &str) -> Result<A
     }
 
     let replacements: Vec<TextReplacement> = if used_fuzzy {
-        widen_replacements_to_lines(normalized, &base, &matched)?
+        widen_replacements_to_lines(normalized, base, &matched)?
     } else {
         matched
             .iter()
@@ -452,34 +461,27 @@ fn apply_to_normalized(normalized: &str, edits: &[Edit], path: &str) -> Result<A
     })
 }
 
-/// Exact match first; otherwise the match in fuzzy-normalised space.
-fn fuzzy_find(content: &str, old: &str) -> Option<FuzzyHit> {
+/// Exact match first; otherwise match in pre-computed fuzzy-normalised space.
+fn fuzzy_find_with(content: &str, fuzzy_content: &str, old: &str) -> Option<FuzzyHit> {
     if let Some(index) = content.find(old) {
         return Some(FuzzyHit {
             index,
             len: old.len(),
-            fuzzy: false,
         });
     }
-    let fc = normalize_for_fuzzy_match(content);
     let fo = normalize_for_fuzzy_match(old);
-    let index = fc.find(&fo)?;
-    Some(FuzzyHit {
-        index,
-        len: fo.len(),
-        fuzzy: true,
-    })
+    let index = fuzzy_content.find(&fo)?;
+    Some(FuzzyHit { index, len: fo.len() })
 }
 
 /// pi counts occurrences after fuzzy normalisation of both sides (non-overlapping, as `split`).
-fn count_occurrences(content: &str, old: &str) -> usize {
-    let fc = normalize_for_fuzzy_match(content);
+fn count_occurrences_fuzzy(fuzzy_content: &str, old: &str) -> usize {
     let fo = normalize_for_fuzzy_match(old);
     if fo.is_empty() {
         // JS `"abc".split("")` has length 3, so the count is one less than the UTF-16 length.
-        return fc.encode_utf16().count().saturating_sub(1);
+        return fuzzy_content.encode_utf16().count().saturating_sub(1);
     }
-    fc.matches(fo.as_str()).count()
+    fuzzy_content.matches(fo.as_str()).count()
 }
 
 fn line_spans(text: &str) -> Vec<(usize, usize)> {
@@ -557,16 +559,26 @@ fn widen_replacements_to_lines(
         .collect())
 }
 
-/// Splice sorted, disjoint replacements into `content`. `offset` maps replacement indices onto
-/// `content` (0 for the whole text, the group start for a slice). Applied last to first so the
-/// earlier indices stay valid.
+/// Splice sorted, disjoint replacements into `content` in a single pre-sized forward pass.
+/// `offset` maps replacement indices onto `content` (0 for the whole text, the group start for a slice).
 fn apply_replacements(content: &str, replacements: &[TextReplacement], offset: usize) -> String {
-    let mut result = content.to_string();
-    for r in replacements.iter().rev() {
-        let at = r.match_index - offset;
-        result = format!("{}{}{}", &result[..at], r.new_text, &result[at + r.match_len..]);
+    if replacements.is_empty() {
+        return content.to_string();
     }
-    result
+    let mut cap = content.len();
+    for r in replacements {
+        cap = cap.saturating_sub(r.match_len).saturating_add(r.new_text.len());
+    }
+    let mut out = String::with_capacity(cap);
+    let mut cursor = 0;
+    for r in replacements {
+        let at = r.match_index - offset;
+        out.push_str(&content[cursor..at]);
+        out.push_str(&r.new_text);
+        cursor = at + r.match_len;
+    }
+    out.push_str(&content[cursor..]);
+    out
 }
 
 // ---------------------------------------------------------------------------------------------
