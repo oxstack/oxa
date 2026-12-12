@@ -13,6 +13,12 @@ use std::time::{Duration, Instant};
 
 /// Stderr lines kept for `stderr_tail`.
 const STDERR_KEEP: usize = 20;
+/// Maximum size of one JSON-RPC line on stdout (16 MiB) to bound memory on runaway servers.
+const MAX_STDOUT_LINE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum bytes kept per stderr line (64 KiB).
+const MAX_STDERR_LINE_BYTES: usize = 64 * 1024;
+/// Maximum queued incoming JSON-RPC frames before back-pressuring the reader thread.
+const INCOMING_QUEUE_CAP: usize = 256;
 /// Each stop stage waits this long before the next signal.
 const STOP_STEP: Duration = Duration::from_secs(2);
 
@@ -109,6 +115,66 @@ fn signal_group(pid: libc::pid_t, sig: libc::c_int) {
     }
 }
 
+/// `true` while any process in process group `pid` still exists.
+fn group_alive(pid: libc::pid_t) -> bool {
+    // SAFETY: signal 0 probes for process group existence only.
+    unsafe { libc::kill(-pid, 0) == 0 }
+}
+
+fn wait_group_gone(pid: libc::pid_t, window: Duration) -> bool {
+    let deadline = Instant::now() + window;
+    loop {
+        if !group_alive(pid) {
+            return true;
+        }
+        if Instant::now() >= deadline {
+            return false;
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Read one `\n`-terminated line into `buf`, capping allocation at `max_bytes`.
+/// Returns `Ok(None)` on EOF, `Ok(Some(truncated))` when a line was read.
+fn read_bounded_line(
+    r: &mut impl BufRead,
+    buf: &mut Vec<u8>,
+    max_bytes: usize,
+) -> std::io::Result<Option<bool>> {
+    buf.clear();
+    let mut saw_any = false;
+    let mut truncated = false;
+    loop {
+        let avail = match r.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
+        if avail.is_empty() {
+            return Ok(saw_any.then_some(truncated));
+        }
+        saw_any = true;
+        let (consume, done) = match avail.iter().position(|&b| b == b'\n') {
+            Some(pos) => (pos + 1, true),
+            None => (avail.len(), false),
+        };
+        let slice = &avail[..consume];
+        if !truncated {
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if slice.len() <= remaining {
+                buf.extend_from_slice(slice);
+            } else {
+                buf.extend_from_slice(&slice[..remaining]);
+                truncated = true;
+            }
+        }
+        r.consume(consume);
+        if done {
+            return Ok(Some(truncated));
+        }
+    }
+}
+
 impl StdioTransport {
     /// Start the server. The caller has already asked the permission gate.
     ///
@@ -166,27 +232,41 @@ impl StdioTransport {
         let stderr_pipe = child.stderr.take();
         let stdin = child.stdin.take();
 
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(INCOMING_QUEUE_CAP);
         if let Some(stdout) = stdout {
             thread::spawn(move || {
-                for line in BufReader::new(stdout).lines() {
-                    let line = match line {
-                        Ok(l) => l,
+                let mut reader = BufReader::new(stdout);
+                let mut raw = Vec::new();
+                loop {
+                    match read_bounded_line(&mut reader, &mut raw, MAX_STDOUT_LINE_BYTES) {
+                        Ok(None) => break,
+                        Ok(Some(true)) => {
+                            let _ = tx.send(Err(OxaError::new(
+                                codes::MCP,
+                                format!("MCP server stdout line exceeded {MAX_STDOUT_LINE_BYTES} bytes"),
+                            )));
+                            break;
+                        }
+                        Ok(Some(false)) => {
+                            let Ok(line) = std::str::from_utf8(&raw) else {
+                                continue;
+                            };
+                            let text = line.trim();
+                            if text.is_empty() {
+                                continue;
+                            }
+                            // Non-JSON lines (a server's stray prints) are dropped.
+                            if let Ok(value) = serde_json::from_str::<Value>(text) {
+                                if tx.send(Ok(value)).is_err() {
+                                    break;
+                                }
+                            }
+                        }
                         Err(e) => {
                             let _ = tx.send(Err(OxaError::new(
                                 codes::MCP,
                                 format!("reading from MCP server failed: {e}"),
                             )));
-                            break;
-                        }
-                    };
-                    let text = line.trim();
-                    if text.is_empty() {
-                        continue;
-                    }
-                    // Non-JSON lines (a server's stray prints) are dropped.
-                    if let Ok(value) = serde_json::from_str::<Value>(text) {
-                        if tx.send(Ok(value)).is_err() {
                             break;
                         }
                     }
@@ -198,8 +278,13 @@ impl StdioTransport {
         if let Some(pipe) = stderr_pipe {
             let buf = stderr.clone();
             thread::spawn(move || {
-                for line in BufReader::new(pipe).lines() {
-                    let Ok(line) = line else { break };
+                let mut reader = BufReader::new(pipe);
+                let mut raw = Vec::new();
+                while let Ok(Some(_)) = read_bounded_line(&mut reader, &mut raw, MAX_STDERR_LINE_BYTES) {
+                    while matches!(raw.last(), Some(b'\n' | b'\r')) {
+                        raw.pop();
+                    }
+                    let line = String::from_utf8_lossy(&raw).into_owned();
                     let mut lines = buf.lock().unwrap_or_else(|p| p.into_inner());
                     lines.push(line);
                     if lines.len() > STDERR_KEEP {
@@ -269,7 +354,14 @@ impl Transport for StdioTransport {
         let pid = child.id() as libc::pid_t;
         if wait_leader_exit(pid, STOP_STEP) {
             // The server left; end anything it started and still runs.
+            // Reap the exited leader first so its zombie does not make `kill(-pid, 0)`
+            // report the process group as still alive; any surviving grandchild keeps
+            // PGID `pid` reserved until it exits.
             signal_group(pid, libc::SIGTERM);
+            let _ = child.wait();
+            if !wait_group_gone(pid, STOP_STEP) {
+                signal_group(pid, libc::SIGKILL);
+            }
         } else {
             // Stage 1: SIGTERM to the group, then wait.
             signal_group(pid, libc::SIGTERM);
@@ -277,8 +369,8 @@ impl Transport for StdioTransport {
                 // Stage 2: SIGKILL to the group.
                 signal_group(pid, libc::SIGKILL);
             }
+            let _ = child.wait();
         }
-        let _ = child.wait();
     }
 
     fn stderr_tail(&self) -> String {

@@ -104,15 +104,11 @@ impl WorkerPool {
             Some(t) if t < wait_limit => (t, DEADLINE_WAIT_TEXT),
             _ => (wait_limit, WORKER_WAIT_TEXT),
         };
-        let (slot, ticket) = match self.acquire(shared, limit) {
+        let (slot, ticket) = match self.acquire(shared, limit, cancel) {
             Ok(v) => v,
-            Err(()) => {
-                return failed(if self.is_closed() {
-                    SHUT_DOWN_TEXT
-                } else {
-                    limit_text
-                });
-            }
+            Err(AcquireError::Cancelled) => return failed("Script aborted"),
+            Err(AcquireError::Closed) => return failed(SHUT_DOWN_TEXT),
+            Err(AcquireError::TimedOut) => return failed(limit_text),
         };
         // Time already spent waiting counts against the script's own deadline.
         let remaining_ms = timeout.map(|t| {
@@ -173,23 +169,38 @@ impl WorkerPool {
         lock(&self.state).closed
     }
 
-    /// Wait for a free slot, in ticket order. `Err(())` when the wait passed `limit` or the pool
-    /// is shut down.
-    fn acquire(&self, shared: &Arc<Shared>, limit: Duration) -> Result<(Slot, u64), ()> {
+    /// Wait for a free slot, in ticket order. Aborts promptly when `cancel` is triggered.
+    fn acquire(
+        &self,
+        shared: &Arc<Shared>,
+        limit: Duration,
+        cancel: &CancelToken,
+    ) -> Result<(Slot, u64), AcquireError> {
         let started = Instant::now();
         let mut st = lock(&self.state);
+        if cancel.is_cancelled() {
+            return Err(AcquireError::Cancelled);
+        }
         if st.closed {
-            return Err(());
+            return Err(AcquireError::Closed);
         }
         let ticket = st.next;
         st.next += 1;
         loop {
             skip_abandoned(&mut st);
+            if cancel.is_cancelled() {
+                st.abandoned.insert(ticket);
+                skip_abandoned(&mut st);
+                drop(st);
+                self.freed.notify_all();
+                return Err(AcquireError::Cancelled);
+            }
             if st.closed {
                 st.abandoned.insert(ticket);
                 skip_abandoned(&mut st);
+                drop(st);
                 self.freed.notify_all();
-                return Err(());
+                return Err(AcquireError::Closed);
             }
             if st.serve == ticket && st.alive < self.max {
                 st.serve += 1;
@@ -210,9 +221,10 @@ impl WorkerPool {
                 skip_abandoned(&mut st);
                 drop(st);
                 self.freed.notify_all();
-                return Err(());
+                return Err(AcquireError::TimedOut);
             }
-            let (guard, _) = match self.freed.wait_timeout(st, limit - elapsed) {
+            let wait_slice = (limit - elapsed).min(Duration::from_millis(25));
+            let (guard, _) = match self.freed.wait_timeout(st, wait_slice) {
                 Ok(pair) => pair,
                 Err(poisoned) => poisoned.into_inner(),
             };
@@ -248,6 +260,24 @@ impl WorkerPool {
     }
 }
 
+enum AcquireError {
+    Cancelled,
+    Closed,
+    TimedOut,
+}
+
+/// Ensures `leave_run(ticket)` runs even on early error returns or worker panics.
+struct RunGuard<'a> {
+    pool: &'a WorkerPool,
+    ticket: u64,
+}
+
+impl Drop for RunGuard<'_> {
+    fn drop(&mut self) {
+        self.pool.leave_run(self.ticket);
+    }
+}
+
 /// Drop abandoned tickets from the head of the queue.
 fn skip_abandoned(st: &mut PoolState) {
     while st.abandoned.remove(&st.serve) {
@@ -274,12 +304,16 @@ fn execute(
     if !shared.pool.enter_run(ticket, handle) {
         return failed(SHUT_DOWN_TEXT);
     }
+    let _run_guard = RunGuard {
+        pool: &shared.pool,
+        ticket,
+    };
     let sink = Arc::new(Mutex::new(ScriptSink::default()));
     if let Err(e) = install_globals(&mut rt, shared, &sink) {
         return failed(e.message);
     }
     let result = rt.eval_async_body("codemode", source);
-    shared.pool.leave_run(ticket);
+    drop(_run_guard);
 
     let (texts, console, store_writes, exited, limit) = {
         let s = sink.lock().unwrap_or_else(|p| p.into_inner());

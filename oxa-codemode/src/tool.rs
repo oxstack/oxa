@@ -188,35 +188,54 @@ fn cap_output(body: &str, max_tokens: u32, spill_dir: &Path, count: &dyn Fn(&str
     let _ = std::fs::create_dir_all(spill_dir);
     let _ = std::fs::write(&path, body);
 
-    // Character boundaries, including the end of the text.
-    let mut bounds: Vec<usize> = body.char_indices().map(|(i, _)| i).collect();
-    bounds.push(body.len());
     let half = max_tokens / 2;
     let rest = max_tokens - half;
 
-    // Largest head whose count fits `half`.
-    let (mut lo, mut hi) = (0usize, bounds.len() - 1);
+    // Largest UTF-8 boundary in [0, body.len()] whose prefix count fits `half` (zero allocations).
+    let (mut lo, mut hi) = (0usize, body.len());
     while lo < hi {
-        let mid = (lo + hi).div_ceil(2);
-        if count(&body[..bounds[mid]]) <= half {
+        let raw_mid = lo + (hi - lo).div_ceil(2);
+        let mid = body.ceil_char_boundary(raw_mid);
+        if mid > hi {
+            let prev = body.floor_char_boundary(raw_mid);
+            if prev <= lo {
+                break;
+            }
+            if count(&body[..prev]) <= half {
+                lo = prev;
+            } else {
+                hi = body.floor_char_boundary(prev.saturating_sub(1));
+            }
+        } else if count(&body[..mid]) <= half {
             lo = mid;
         } else {
-            hi = mid - 1;
+            hi = body.floor_char_boundary(mid.saturating_sub(1));
         }
     }
-    let head_end = bounds[lo];
+    let head_end = body.floor_char_boundary(lo);
 
-    // Smallest tail start whose count fits `rest`.
-    let (mut lo, mut hi) = (0usize, bounds.len() - 1);
+    // Smallest UTF-8 boundary in [head_end, body.len()] whose suffix count fits `rest`.
+    let (mut lo, mut hi) = (head_end, body.len());
     while lo < hi {
-        let mid = (lo + hi) / 2;
-        if count(&body[bounds[mid]..]) <= rest {
+        let raw_mid = lo + (hi - lo) / 2;
+        let mid = body.floor_char_boundary(raw_mid);
+        if mid < lo {
+            let next = body.ceil_char_boundary(raw_mid);
+            if next >= hi {
+                break;
+            }
+            if count(&body[next..]) <= rest {
+                hi = next;
+            } else {
+                lo = body.ceil_char_boundary(next.saturating_add(1).min(body.len()));
+            }
+        } else if count(&body[mid..]) <= rest {
             hi = mid;
         } else {
-            lo = mid + 1;
+            lo = body.ceil_char_boundary(mid.saturating_add(1).min(body.len()));
         }
     }
-    let tail_start = bounds[lo].max(head_end);
+    let tail_start = body.ceil_char_boundary(lo).max(head_end);
 
     format!(
         "{}\n... output truncated: {} tokens in total, showing the start and end; the full output is in {}\n{}",
@@ -346,4 +365,20 @@ pub(crate) fn output_limit_error(sink: &ScriptSink) -> Option<String> {
         ));
     }
     None
+}
+
+#[cfg(test)]
+mod cap_output_tests {
+    use super::*;
+
+    #[test]
+    fn cap_output_handles_multibyte_utf8_without_allocating_char_index_vec() {
+        let dir = std::env::temp_dir().join(format!("oxa-cm-cap-{}", std::process::id()));
+        let body = "αβγδεζηθικλμνξοπρστυφχψω漢字テスト🦀".repeat(50);
+        let capped = cap_output(&body, 20, &dir, &|s| s.chars().count() as u32);
+        assert!(capped.contains("output truncated"));
+        assert!(capped.starts_with("αβγδεζηθικ"));
+        assert!(capped.ends_with("テスト🦀"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

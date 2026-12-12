@@ -946,7 +946,44 @@ fn common_of(dir: &Path) -> PathBuf {
 }
 
 /// [`run_git_config`] for a config file of the repository `repo`, through [`git_gate`].
+/// Successful parses are cached by file path, file metadata, and `PATH` so repeated `bash`
+/// calls in the same unchanged repository do not spawn `git config` subprocesses every time.
 fn git_include_values(p: &Path, repo: &Path) -> Option<Result<Vec<Vec<u8>>, String>> {
+    use std::collections::HashMap;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Clone, Hash, PartialEq, Eq)]
+    struct CacheKey {
+        path: PathBuf,
+        dev: u64,
+        ino: u64,
+        size: u64,
+        mtime: i64,
+        mtime_nsec: i64,
+        path_env: Option<OsString>,
+    }
+
+    const CACHE_MAX: usize = 512;
+    static CACHE: OnceLock<Mutex<HashMap<CacheKey, Vec<Vec<u8>>>>> = OnceLock::new();
+
+    let key = fs::metadata(p).ok().map(|m| CacheKey {
+        path: p.to_path_buf(),
+        dev: m.dev(),
+        ino: m.ino(),
+        size: m.size(),
+        mtime: m.mtime(),
+        mtime_nsec: m.mtime_nsec(),
+        path_env: std::env::var_os("PATH"),
+    });
+    if let Some(ref k) = key {
+        if let Some(cache) = CACHE.get() {
+            if let Some(cached) = cache.lock().unwrap_or_else(|e| e.into_inner()).get(k).cloned() {
+                return Some(Ok(cached));
+            }
+        }
+    }
+
     let gate = git_gate();
     if let Err(why) = gate.begin_waiting(repo, GIT_CHECK_TIMEOUT * 2) {
         return Some(Err(why));
@@ -954,6 +991,14 @@ fn git_include_values(p: &Path, repo: &Path) -> Option<Result<Vec<Vec<u8>>, Stri
     let r = run_git_config(p);
     let timed_out = matches!(r, Some(Err((_, true))));
     gate.end(repo, std::time::Instant::now(), timed_out);
+    if let (Some(k), Some(Ok(ref vals))) = (key, &r) {
+        let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+        let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.len() >= CACHE_MAX && !guard.contains_key(&k) {
+            guard.clear();
+        }
+        guard.insert(k, vals.clone());
+    }
     r.map(|r| r.map_err(|(why, _)| why))
 }
 

@@ -1449,10 +1449,50 @@ pub(crate) fn find_bwrap(path_var: &str, home: &Path) -> Result<Bwrap, OxaError>
 }
 
 /// The body of `Sandbox::check` for [`Bwrap`] (lib.rs, architect-owned, must delegate here):
-/// re-run the probe for `b.bwrap`.
+/// probe `b.bwrap`, caching successful probes keyed by binary path and file metadata so
+/// subsequent `bash` invocations do not spawn an extra `bwrap ... true` process on every call.
 #[cfg(target_os = "linux")]
 pub(crate) fn check_bwrap(b: &Bwrap) -> Result<(), OxaError> {
-    probe(&b.bwrap)
+    use std::collections::HashSet;
+    use std::os::unix::fs::MetadataExt as _;
+    use std::sync::{Mutex, OnceLock};
+
+    #[derive(Clone, Hash, PartialEq, Eq)]
+    struct BwrapKey {
+        path: PathBuf,
+        dev: u64,
+        ino: u64,
+        size: u64,
+        mtime: i64,
+        mtime_nsec: i64,
+    }
+
+    static OK_PROBES: OnceLock<Mutex<HashSet<BwrapKey>>> = OnceLock::new();
+    let key = std::fs::metadata(&b.bwrap).ok().map(|m| BwrapKey {
+        path: b.bwrap.clone(),
+        dev: m.dev(),
+        ino: m.ino(),
+        size: m.size(),
+        mtime: m.mtime(),
+        mtime_nsec: m.mtime_nsec(),
+    });
+    if let Some(ref k) = key {
+        if let Some(cache) = OK_PROBES.get() {
+            if cache.lock().unwrap_or_else(|p| p.into_inner()).contains(k) {
+                return Ok(());
+            }
+        }
+    }
+    probe(&b.bwrap)?;
+    if let Some(k) = key {
+        let cache = OK_PROBES.get_or_init(|| Mutex::new(HashSet::new()));
+        let mut guard = cache.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.len() >= 64 {
+            guard.clear();
+        }
+        guard.insert(k);
+    }
+    Ok(())
 }
 
 /// Off Linux there is no bubblewrap: `Bwrap` cannot be detected. The front end uses

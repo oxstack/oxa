@@ -525,6 +525,14 @@ impl McpClient {
                 ));
             }
             let Some(msg) = self.transport.recv((deadline - now).min(POLL))? else {
+                // Streamable HTTP enqueues the entire response inside `send()` (no standing
+                // GET stream): once the queue is empty, no further frames can arrive, so fail
+                // immediately instead of spinning at 100% CPU until the 60s timeout expires.
+                if self.transport.kind() == "http" {
+                    return Err(mcp_err(format!(
+                        "{method}: HTTP response contained no matching JSON-RPC result"
+                    )));
+                }
                 continue;
             };
             match rpc_decode(&msg)? {
@@ -555,5 +563,45 @@ impl McpClient {
                 } => self.answer(sid, &m)?,
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod http_empty_reply_tests {
+    use super::*;
+    use crate::Transport;
+
+    struct EmptyHttpTransport;
+
+    impl Transport for EmptyHttpTransport {
+        fn send(&mut self, _msg: &Value) -> Result<(), OxaError> {
+            Ok(())
+        }
+        fn recv(&mut self, _timeout: Duration) -> Result<Option<Value>, OxaError> {
+            Ok(None)
+        }
+        fn close(&mut self) {}
+        fn kind(&self) -> &'static str {
+            "http"
+        }
+    }
+
+    #[test]
+    fn http_request_fails_immediately_when_queue_empty_instead_of_spinning() {
+        let started = Instant::now();
+        let err = match McpClient::connect(Box::new(EmptyHttpTransport), "0.1.0", Duration::from_secs(30)) {
+            Ok(_) => panic!("empty HTTP reply must error"),
+            Err(e) => e,
+        };
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "HTTP request spun for {:?}",
+            started.elapsed()
+        );
+        assert!(
+            err.message.contains("no matching JSON-RPC result"),
+            "{}",
+            err.message
+        );
     }
 }
