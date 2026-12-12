@@ -147,7 +147,12 @@ impl ResponseBudget {
                 Err(actual) => remaining = actual,
             }
         };
-        let result = socket.read(&mut buffer[..reserved]);
+        let result = loop {
+            match socket.read(&mut buffer[..reserved]) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => break other,
+            }
+        };
         let used = result.as_ref().copied().unwrap_or(0);
         self.0.used.fetch_add(used, Ordering::AcqRel);
         self.0.remaining.fetch_add(reserved - used, Ordering::AcqRel);
@@ -298,14 +303,23 @@ impl Client {
             .checked_add(self.limits.timeout)
             .ok_or_else(|| invalid("invalid deadline"))?;
         let socket = TcpStream::connect_timeout(&self.address, self.limits.timeout)?;
+        let _ = socket.set_nodelay(true);
         socket.set_write_timeout(Some(self.limits.timeout))?;
         let mut stream = DeadlineStream {
             socket,
             deadline,
             budget: Some(self.budget.clone()),
         };
-        write!(stream, "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", self.address, self.capability.0, body.len())?;
-        stream.write_all(body)?;
+        let mut req = Vec::with_capacity(256 + body.len());
+        let _ = write!(
+            req,
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nAccept: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            self.address,
+            self.capability.0,
+            body.len()
+        );
+        req.extend_from_slice(body);
+        stream.write_all(&req)?;
         let mut reader = BufReader::new(stream);
         let head = read_head(&mut reader)?;
         if head.first != "HTTP/1.1 200 OK" && head.first != "HTTP/1.0 200 OK" {
@@ -456,18 +470,30 @@ impl DeadlineStream {
 
 impl Read for DeadlineStream {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.socket.set_read_timeout(Some(self.remaining()?))?;
-        if let Some(budget) = &self.budget {
-            return budget.read(&mut self.socket, buf);
+        loop {
+            self.socket.set_read_timeout(Some(self.remaining()?))?;
+            let res = if let Some(budget) = &self.budget {
+                budget.read(&mut self.socket, buf)
+            } else {
+                self.socket.read(buf)
+            };
+            match res {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
         }
-        self.socket.read(buf)
     }
 }
 
 impl Write for DeadlineStream {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.socket.set_write_timeout(Some(self.remaining()?))?;
-        self.socket.write(buf)
+        loop {
+            self.socket.set_write_timeout(Some(self.remaining()?))?;
+            match self.socket.write(buf) {
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                other => return other,
+            }
+        }
     }
     fn flush(&mut self) -> io::Result<()> {
         self.socket.flush()
@@ -518,7 +544,11 @@ impl Head {
 fn read_head(reader: &mut impl BufRead) -> io::Result<Head> {
     let mut bytes = Vec::new();
     loop {
-        let buf = reader.fill_buf()?;
+        let buf = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        };
         if buf.is_empty() {
             return Err(invalid("truncated HTTP headers"));
         }

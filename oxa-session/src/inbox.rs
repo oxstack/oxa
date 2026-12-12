@@ -494,7 +494,14 @@ impl Notify {
         self.0.as_raw_fd()
     }
     fn drain(&mut self, buffer: &mut [u8]) -> bool {
-        self.0.read(buffer).is_ok()
+        loop {
+            match self.0.read(buffer) {
+                Ok(_) => return true,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => return true,
+                Err(_) => return false,
+            }
+        }
     }
 }
 #[cfg(not(target_os = "linux"))]

@@ -113,6 +113,14 @@ pub trait SessionStore: Send + Sync {
     fn header(&self, s: &SessionRef) -> Result<SessionHeader, OxaError>;
     /// Sessions of `cwd`, or of every directory when `None`; unreadable files are skipped.
     fn list(&self, cwd: Option<&Path>) -> Vec<SessionMeta>;
+    /// The most recently modified session of `cwd`, if any. File stores implement this without
+    /// deserializing full message bodies or running full-file compaction hashing.
+    fn latest(&self, cwd: &Path) -> Option<SessionRef> {
+        self.list(Some(cwd))
+            .into_iter()
+            .max_by_key(|m| m.modified_ms)
+            .map(|m| m.sref)
+    }
     /// Whether `list(None)` covers a session path, even after that session was deleted.
     /// Resolving an explicit path need not imply coverage: file stores can open sessions
     /// outside their root. Cleanup must retain spills whose live references it cannot check.

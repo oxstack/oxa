@@ -48,9 +48,40 @@ impl Collector {
     }
 
     // The retained state stays within its bound even after a rejected update.
-    // Staging temporarily duplicates only the previously bounded state; the
-    // incoming event and candidate result are each checked before publication.
+    // Common streaming updates (append artifact chunks and status updates) validate and
+    // apply in place with O(1) rollback instead of deep-cloning the entire Task per chunk.
     fn stage(&mut self, event: Event, reconnect: bool) -> io::Result<()> {
+        if !reconnect && self.task.is_some() && self.message.is_none() {
+            match event {
+                Event::Artifact(update) if update.append => {
+                    let res = self.apply_append_in_place(update);
+                    if res.is_err() {
+                        self.failed = true;
+                    }
+                    return res;
+                }
+                Event::Status(update) => {
+                    let res = self.apply_status_in_place(update);
+                    if res.is_err() {
+                        self.failed = true;
+                    }
+                    return res;
+                }
+                other => {
+                    let mut candidate = self.clone();
+                    match candidate.apply_inner(other) {
+                        Ok(()) => {
+                            *self = candidate;
+                            return Ok(());
+                        }
+                        Err(error) => {
+                            self.failed = true;
+                            return Err(error);
+                        }
+                    }
+                }
+            }
+        }
         let mut candidate = self.clone();
         if reconnect {
             candidate.stream_final = false;
@@ -65,6 +96,68 @@ impl Collector {
                 Err(error)
             }
         }
+    }
+
+    fn apply_status_in_place(&mut self, update: StatusUpdate) -> io::Result<()> {
+        if self.stream_final {
+            return Err(invalid("event after stream completion"));
+        }
+        bounded_size(&EventRef::Status(&update), self.max_bytes)?;
+        if update.task_id.is_empty() || update.context_id.is_empty() {
+            return Err(invalid("empty task identity"));
+        }
+        let task = self.task.as_mut().unwrap();
+        if task.id != update.task_id || task.context_id != update.context_id {
+            return Err(invalid("task identity changed"));
+        }
+        if update.status.state.is_terminal() && !update.final_event {
+            return Err(invalid("terminal status without final flag"));
+        }
+        let prev_status = std::mem::replace(&mut task.status, update.status);
+        let prev_final = self.stream_final;
+        self.stream_final = update.final_event;
+        if let Err(err) = bounded_size(&EventRef::Task(task), self.max_bytes) {
+            task.status = prev_status;
+            self.stream_final = prev_final;
+            return Err(err);
+        }
+        Ok(())
+    }
+
+    fn apply_append_in_place(&mut self, update: ArtifactUpdate) -> io::Result<()> {
+        if self.stream_final {
+            return Err(invalid("event after stream completion"));
+        }
+        bounded_size(&EventRef::Artifact(&update), self.max_bytes)?;
+        if update.task_id.is_empty() || update.context_id.is_empty() {
+            return Err(invalid("empty task identity"));
+        }
+        let id = update.artifact.artifact_id;
+        if id.is_empty() {
+            return Err(invalid("empty artifact identity"));
+        }
+        if self.closed.contains(&id) {
+            return Err(invalid("append after final artifact chunk"));
+        }
+        let task = self.task.as_mut().unwrap();
+        if task.id != update.task_id || task.context_id != update.context_id {
+            return Err(invalid("task identity changed"));
+        }
+        let idx = task
+            .artifacts
+            .iter()
+            .position(|a| a.artifact_id == id)
+            .ok_or_else(|| invalid("append without initial artifact"))?;
+        let old_len = task.artifacts[idx].parts.len();
+        task.artifacts[idx].parts.extend(update.artifact.parts);
+        if let Err(err) = bounded_size(&EventRef::Task(task), self.max_bytes) {
+            task.artifacts[idx].parts.truncate(old_len);
+            return Err(err);
+        }
+        if update.last_chunk {
+            self.closed.insert(id);
+        }
+        Ok(())
     }
 
     /// A query snapshot reconciles a disconnected stream; it does not resend
@@ -193,8 +286,20 @@ impl Collector {
             }
             _ => unreachable!(),
         }
-        bounded_size(&Event::Task(task.clone()), self.max_bytes)
+        bounded_size(&EventRef::Task(task), self.max_bytes)
     }
+}
+
+/// Borrowed counterpart of [`Event`] so size checks never deep-clone the accumulated [`Task`].
+#[derive(Serialize)]
+#[serde(tag = "kind")]
+enum EventRef<'a> {
+    #[serde(rename = "task")]
+    Task(&'a Task),
+    #[serde(rename = "status-update")]
+    Status(&'a StatusUpdate),
+    #[serde(rename = "artifact-update")]
+    Artifact(&'a ArtifactUpdate),
 }
 
 fn replace(artifacts: &mut Vec<Artifact>, artifact: Artifact) {

@@ -1910,11 +1910,7 @@ fn apply_branch_counts(stats: &mut Stats, branch: &[Entry]) {
 
 /// The most recently modified session of `cwd`, if any.
 fn latest_of(store: &dyn SessionStore, cwd: &std::path::Path) -> Option<SessionRef> {
-    store
-        .list(Some(cwd))
-        .into_iter()
-        .max_by_key(|m| m.modified_ms)
-        .map(|m| m.sref)
+    store.latest(cwd)
 }
 
 /// W4: apply `oxa.jobs.wakeOnFinish` (user settings only) to the live session. Called at open and

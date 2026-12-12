@@ -110,4 +110,21 @@ impl Tree {
             })
             .flatten()
     }
+    /// All active labels in a single O(N) pass (last `Label` entry per target wins).
+    pub fn labels(&self) -> HashMap<&str, &str> {
+        let mut out = HashMap::new();
+        for e in &self.entries {
+            if let EntryBody::Label { target, label } = &e.body {
+                match label.as_deref() {
+                    Some(l) => {
+                        out.insert(target.as_str(), l);
+                    }
+                    None => {
+                        out.remove(target.as_str());
+                    }
+                }
+            }
+        }
+        out
+    }
 }

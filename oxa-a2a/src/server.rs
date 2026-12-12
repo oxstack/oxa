@@ -127,6 +127,7 @@ impl<B: Backend> Server<B> {
                                 .lock()
                                 .unwrap_or_else(|e| e.into_inner())
                                 .insert(id, owned);
+                            let _ = socket.set_nodelay(true);
                             let lease = Connection {
                                 id,
                                 sockets: connections.clone(),
@@ -144,6 +145,7 @@ impl<B: Backend> Server<B> {
                                 }
                             }
                         }
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             thread::park_timeout(Duration::from_millis(2))
                         }
@@ -472,9 +474,11 @@ impl Events<'_> {
         if n > self.limits.body_bytes.saturating_sub(self.bytes) {
             return Err(invalid("stream output limit exceeded"));
         }
-        self.stream.write_all(b"data: ")?;
-        self.stream.write_all(&bytes)?;
-        self.stream.write_all(b"\n\n")?;
+        let mut frame = Vec::with_capacity(n);
+        frame.extend_from_slice(b"data: ");
+        frame.extend_from_slice(&bytes);
+        frame.extend_from_slice(b"\n\n");
+        self.stream.write_all(&frame)?;
         self.stream.flush()?;
         self.bytes += n;
         Ok(())

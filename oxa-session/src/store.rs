@@ -340,11 +340,15 @@ impl SessionStore for FsStore {
         // An advisory lock over the check-and-write below, so that no other appender is mid-write
         // while the last byte is read (a half-written line would look torn).
         // SAFETY: `flock` only reads the descriptor, which `f` keeps open for the whole call.
-        if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } != 0 {
-            return Err(OxaError::io(
-                &format!("cannot lock {}", s.path.display()),
-                &io::Error::last_os_error(),
-            ));
+        loop {
+            if unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX) } == 0 {
+                break;
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            return Err(OxaError::io(&format!("cannot lock {}", s.path.display()), &err));
         }
         let revision = JournalRevision::from(
             &f.metadata()
@@ -475,6 +479,24 @@ impl SessionStore for FsStore {
             }
         }
         out
+    }
+
+    fn latest(&self, cwd: &Path) -> Option<SessionRef> {
+        let mut best: Option<(u64, SessionRef)> = None;
+        for path in session_files(&self.root, Some(cwd)) {
+            let Ok((header, modified_ms)) = read_session_modified_ms(&path) else {
+                continue;
+            };
+            let replace = match &best {
+                None => true,
+                // Match `Iterator::max_by_key`: later equal elements win.
+                Some((best_ms, _)) => modified_ms >= *best_ms,
+            };
+            if replace {
+                best = Some((modified_ms, SessionRef { path, id: header.id }));
+            }
+        }
+        best.map(|(_, sref)| sref)
     }
 
     fn lists_path(&self, path: &Path) -> bool {
@@ -1598,6 +1620,118 @@ fn read_header(path: &Path) -> Result<SessionHeader, OxaError> {
 /// separated with a newline, an unknown entry type) are skipped. The file is never repaired.
 type LoadedSession = (SessionHeader, Vec<Entry>, crate::transcript::CompactionValidation);
 
+/// Zero-allocation scanner for the top-level `"timestamp"` string of one JSONL entry line.
+/// Ignores nested objects/arrays so `"timestamp"` inside tool output or message payloads is
+/// never mistaken for the entry timestamp.
+fn extract_top_level_timestamp_ms(line: &[u8]) -> Option<u64> {
+    let mut i = 0usize;
+    let n = line.len();
+    while i < n && line[i].is_ascii_whitespace() {
+        i += 1;
+    }
+    if i >= n || line[i] != b'{' {
+        return None;
+    }
+    i += 1;
+    let mut depth = 1usize;
+    while i < n && depth > 0 {
+        while i < n && line[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= n {
+            break;
+        }
+        match line[i] {
+            b'"' => {
+                let start = i + 1;
+                i += 1;
+                while i < n {
+                    if line[i] == b'\\' {
+                        i += 2;
+                        continue;
+                    }
+                    if line[i] == b'"' {
+                        break;
+                    }
+                    i += 1;
+                }
+                if i >= n {
+                    return None;
+                }
+                let key = &line[start..i];
+                i += 1; // closing '"'
+                if depth == 1 && key == b"timestamp" {
+                    let mut j = i;
+                    while j < n && line[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    if j < n && line[j] == b':' {
+                        j += 1;
+                        while j < n && line[j].is_ascii_whitespace() {
+                            j += 1;
+                        }
+                        if j < n && line[j] == b'"' {
+                            let val_start = j + 1;
+                            j += 1;
+                            while j < n && line[j] != b'"' && line[j] != b'\\' {
+                                j += 1;
+                            }
+                            if j < n && line[j] == b'"' {
+                                if let Ok(s) = std::str::from_utf8(&line[val_start..j]) {
+                                    if let Some(ms) = ms_from_iso(s) {
+                                        return Some(ms);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            b'{' | b'[' => {
+                depth += 1;
+                i += 1;
+            }
+            b'}' | b']' => {
+                depth -= 1;
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    None
+}
+
+/// Lightweight metadata scan for `FsStore::latest`: parses only the header and the top-level
+/// `"timestamp"` field of each complete JSONL line without building full `Value`/`Entry` trees
+/// or running SHA-256 compaction validation.
+fn read_session_modified_ms(path: &Path) -> Result<(SessionHeader, u64), OxaError> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|error| open_err(path, &error))?;
+    let mut reader = BufReader::new(file);
+    let read_error = |error: io::Error| OxaError::io(&format!("cannot read {}", path.display()), &error);
+    let mut line = Vec::new();
+    reader.read_until(b'\n', &mut line).map_err(read_error)?;
+    if line.pop() != Some(b'\n') {
+        return Err(invalid(format!("{} has no header line", path.display())));
+    }
+    let header = decode_header(&line)?;
+    let mut modified_ms = header.ts_ms;
+    loop {
+        line.clear();
+        reader.read_until(b'\n', &mut line).map_err(read_error)?;
+        if line.pop() != Some(b'\n') {
+            break;
+        }
+        if let Some(ms) = extract_top_level_timestamp_ms(&line) {
+            modified_ms = modified_ms.max(ms);
+        }
+    }
+    Ok((header, modified_ms))
+}
+
 fn read_session(path: &Path) -> Result<LoadedSession, OxaError> {
     let file = OpenOptions::new()
         .read(true)
@@ -1861,5 +1995,11 @@ mod unit {
     fn dir_name_maps_separators() {
         assert_eq!(session_dir_name(Path::new("/home/u/proj")), "--home-u-proj--");
         assert_eq!(session_dir_name(Path::new("/")), "----");
+    }
+
+    #[test]
+    fn top_level_timestamp_ignores_nested_payload_timestamps() {
+        let line = br#"{"id":"a1","message":{"content":"{\"timestamp\":\"2099-01-01T00:00:00.000Z\"}","timestamp":"2099-01-01T00:00:00.000Z"},"timestamp":"2024-12-03T14:00:00.123Z","type":"message"}"#;
+        assert_eq!(extract_top_level_timestamp_ms(line), Some(1_733_234_400_123));
     }
 }

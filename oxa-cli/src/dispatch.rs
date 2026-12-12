@@ -1768,11 +1768,7 @@ fn continued_go_model(
         return Ok(None);
     }
     let session = match open {
-        Open::Continue => store
-            .list(Some(cwd))
-            .into_iter()
-            .max_by_key(|meta| meta.modified_ms)
-            .map(|meta| meta.sref),
+        Open::Continue => store.latest(cwd),
         Open::Resume(session) => Some(session.clone()),
         _ => None,
     };

@@ -188,7 +188,33 @@ fn busy(storage: &Path, id: &str) -> Result<bool> {
         Err(error) => Err(error.to_string()),
     }
 }
+fn statvfs_available(path: &Path) -> Option<u64> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt as _;
+    let cpath = CString::new(path.as_os_str().as_bytes()).ok()?;
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: `cpath` is NUL-terminated and `stat` is a writable `libc::statvfs` buffer.
+    if unsafe { libc::statvfs(cpath.as_ptr(), &mut stat) } != 0 {
+        return None;
+    }
+    let frsize = if stat.f_frsize > 0 {
+        stat.f_frsize as u64
+    } else {
+        stat.f_bsize as u64
+    };
+    Some((stat.f_bavail as u64).saturating_mul(frsize))
+}
+
+fn is_system_df(df: &Path) -> bool {
+    df == Path::new("/usr/bin/df") || df == Path::new("/bin/df") || df == Path::new("df")
+}
+
 fn available(path: &Path, df: &Path, policy: &RunPolicy) -> Result<u64> {
+    if is_system_df(df) {
+        if let Some(bytes) = statvfs_available(path) {
+            return Ok(bytes);
+        }
+    }
     let mut command = Command::new(df);
     super::isolate_git_environment(&mut command);
     command.env("PATH", &policy.host_path);
@@ -735,7 +761,7 @@ fn run_queue_inner(
         vec![]
     };
     let (mut external, mut inputs) = (vec![], Inputs::default());
-    let (mut finished, mut failed, mut last) = (0, 0, None);
+    let (mut finished, mut failed, mut last): (usize, usize, Option<QueueStatus>) = (0, 0, None);
     loop {
         if read_directory {
             scan(
@@ -842,7 +868,19 @@ fn run_queue_inner(
             disk_blocked: disk_blocked && !pending.is_empty(),
             disk_error,
         };
-        if last.as_ref() != Some(&status) {
+        let changed = match &last {
+            None => true,
+            Some(prev) => {
+                prev.active != status.active
+                    || prev.pending != status.pending
+                    || prev.finished != status.finished
+                    || prev.failed != status.failed
+                    || prev.free_bytes != status.free_bytes
+                    || prev.disk_blocked != status.disk_blocked
+                    || prev.disk_error != status.disk_error
+            }
+        };
+        if changed {
             let mut bytes = serde_json::to_vec(&QueueEvent::State {
                 status: status.clone(),
             })
