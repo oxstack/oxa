@@ -836,26 +836,35 @@ pub(crate) fn request_thinking_plan(
         TurnKind::Compaction | TurnKind::BranchSummary => ReplyKind::Summary,
         TurnKind::Prefill => ReplyKind::Background,
     };
+    let anthropic = is_anthropic_engine(st);
     if st.info.caps.remote
-        && reply == ReplyKind::ToolFollowUp
         && policy(st) == ThinkingPolicy::Auto
-        && tool_followups(st) == ToolFollowups::Auto
         && st.thinking.enabled()
         && !st.stats.escalation.overrun
     {
         let profile = &st.stats.cloud_profile;
         let same_model = profile.matches_model(&st.model);
-        if is_anthropic_model(&st.model) || (same_model && profile.effort_pins_cache) {
+        let pinned_cache = anthropic || (same_model && profile.effort_pins_cache);
+        if pinned_cache && matches!(reply, ReplyKind::Instruction) {
             return (true, Some(st.thinking));
         }
-        let heavy = same_model && profile.heavy_reasoner;
-        let routine_ok =
-            st.stats.escalation.on.is_none() || (heavy && st.stats.escalation.on == Some(Reason::Failure));
-        if routine_ok {
-            return (true, Some(cloud_routine_level(st.thinking)));
+        if reply == ReplyKind::ToolFollowUp && tool_followups(st) == ToolFollowups::Auto {
+            if pinned_cache {
+                return (true, Some(st.thinking));
+            }
+            let heavy = same_model && profile.heavy_reasoner;
+            let routine_ok = st.stats.escalation.on.is_none()
+                || (heavy && st.stats.escalation.on == Some(Reason::Failure));
+            if routine_ok {
+                return (true, Some(cloud_routine_level(st.thinking)));
+            }
         }
     }
     (thinking_for(st, reply), Some(st.thinking))
+}
+
+fn is_anthropic_engine(st: &SessionState) -> bool {
+    st.info.caps.remote_provider.as_deref() == Some("anthropic") || is_anthropic_model(&st.model)
 }
 
 fn is_anthropic_model(model: &str) -> bool {

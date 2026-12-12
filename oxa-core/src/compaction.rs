@@ -908,7 +908,11 @@ fn run_compaction(st: &mut SessionState, spec: &Spec, sink: &mut dyn EventSink, 
     }
     match inner {
         Ok(Some(a)) => {
-            st.compact_memo = CompactMemo::default();
+            let verified_state = std::mem::take(&mut st.compact_memo.verified_state);
+            st.compact_memo = CompactMemo {
+                verified_state,
+                ..CompactMemo::default()
+            };
             let mut payload = json!({
                 "reason": reason.as_str(),
                 "summary": a.summary,
@@ -1736,7 +1740,13 @@ pub(crate) fn start_speculative_summary(st: &mut SessionState) -> Option<Specula
     } else {
         prompt::SummaryKind::Initial
     };
-    let mut msgs = wire[..covered].to_vec();
+    let shaped = crate::exec::shape_images(
+        std::sync::Arc::new(wire[..covered].to_vec()),
+        st.info.images == Some(true),
+        !st.tune.image_input,
+        st.tune.max_image_bytes,
+    );
+    let mut msgs = (*shaped).clone();
     msgs.push(WireMsg::user(prompt::summary_instruction_with_target(
         kind, None, words,
     )));
@@ -1809,7 +1819,23 @@ pub(crate) fn start_speculative_summary(st: &mut SessionState) -> Option<Specula
                     snapshot_keep: false,
                 },
             };
-            let res = engine.chat(&req, &cancel_t, &mut |_| {});
+            let chat_done = std::sync::atomic::AtomicBool::new(false);
+            let res = std::thread::scope(|scope| {
+                let _watcher = std::thread::Builder::new()
+                    .name("oxa-speculative-compact-watch".to_string())
+                    .spawn_scoped(scope, || {
+                        while !chat_done.load(std::sync::atomic::Ordering::Acquire) {
+                            if user_abort.is_cancelled() || bg_abort.is_cancelled() {
+                                cancel_t.cancel();
+                                return;
+                            }
+                            std::thread::sleep(std::time::Duration::from_millis(10));
+                        }
+                    });
+                let res = engine.chat(&req, &cancel_t, &mut |_| {});
+                chat_done.store(true, std::sync::atomic::Ordering::Release);
+                res
+            });
             done_t.store(true, std::sync::atomic::Ordering::Release);
             let turn = res.ok()?;
             let text = summary_text(&turn).ok()?;
@@ -1948,13 +1974,14 @@ fn summary_head(st: &SessionState) -> bool {
     })
 }
 
-/// Token counts through the engine's tokenizer; a failed count falls back to the byte length.
+/// Token counts through the engine's tokenizer; a failed count falls back to the
+/// same ~3 bytes/token heuristic used by [`estimate_of`] instead of raw byte length.
 fn counter(st: &SessionState) -> impl Fn(&str) -> u32 {
     let engine = st.engine.clone();
     move |s: &str| {
         engine
             .count_tokens(s)
-            .unwrap_or_else(|_| u32::try_from(s.len()).unwrap_or(u32::MAX))
+            .unwrap_or_else(|_| u32::try_from(s.len().div_ceil(3)).unwrap_or(u32::MAX))
     }
 }
 

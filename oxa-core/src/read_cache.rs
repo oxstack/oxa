@@ -14,7 +14,8 @@
 //!   always print verbatim.
 
 use crate::SessionState;
-use oxa_proto::{Role, Value, WireMsg};
+use oxa_proto::{Role, ToolCall, Value, WireMsg};
+use std::collections::HashMap;
 use std::path::Path;
 
 /// Minimum payload size (bytes) eligible for unchanged-read deduplication.
@@ -97,10 +98,28 @@ fn dedup_whole(
         }
     }
 
-    // 2. Walk the active wire newest-first.
+    // 2. Walk the active wire newest-first with O(1) call-id lookup, parsing args
+    // only for matching tool names.
     if !found_exact {
-        for (prev_name, prev_args, prev_text) in iter_wire_calls_rev(wire) {
-            if prev_name != tool_name || prev_args != *args {
+        let calls = build_call_index(wire);
+        for msg in wire.iter().rev() {
+            if msg.role != Role::Tool {
+                continue;
+            }
+            let Some(call_id) = msg.tool_call_id.as_deref() else {
+                continue;
+            };
+            let Some(prev_text) = msg.content.as_deref() else {
+                continue;
+            };
+            let Some(call) = calls.get(call_id) else {
+                continue;
+            };
+            if call.name != tool_name {
+                continue;
+            }
+            let prev_args = serde_json::from_str::<Value>(&call.args_raw).unwrap_or(Value::Null);
+            if prev_args != *args {
                 continue;
             }
             if !saw_same_call {
@@ -142,7 +161,7 @@ fn strip_read_footer(text: &str) -> &str {
 fn is_readonly_wire_tool(name: &str) -> bool {
     matches!(
         name,
-        "read" | "read_many" | "outline" | "grep" | "find" | "ls" | "web_search" | "subagent" | "tool_search"
+        "read" | "read_many" | "outline" | "grep" | "find" | "ls" | "web_search" | "tool_search"
     )
 }
 
@@ -226,7 +245,28 @@ fn dedup_read(
     }
 
     if !matched {
-        for (prev_name, prev_args, prev_text) in iter_all_wire_calls_rev(wire) {
+        let calls = build_call_index(wire);
+        for msg in wire.iter().rev() {
+            if msg.role != Role::Tool {
+                continue;
+            }
+            let Some(call_id) = msg.tool_call_id.as_deref() else {
+                continue;
+            };
+            let Some(prev_text) = msg.content.as_deref() else {
+                continue;
+            };
+            let Some(call) = calls.get(call_id) else {
+                continue;
+            };
+            let prev_name = call.name.as_str();
+            let prev_args = if !is_readonly_wire_tool(prev_name) || prev_name == "read_many" {
+                Value::Null
+            } else if prev_name == "read" {
+                serde_json::from_str::<Value>(&call.args_raw).unwrap_or(Value::Null)
+            } else {
+                continue;
+            };
             if let Some(decision) = inspect(prev_name, &prev_args, prev_text) {
                 if !decision {
                     return None;
@@ -266,6 +306,7 @@ fn dedup_read_many(
     if sections.is_empty() {
         return None;
     }
+    let wire_reads = collect_wire_read_calls_rev(wire);
     let mut any_deduped = false;
     let mut out = String::with_capacity(text.len());
     for (idx, (header, path, body)) in sections.iter().enumerate() {
@@ -274,7 +315,9 @@ fn dedup_read_many(
         }
         out.push_str(header);
         out.push('\n');
-        if body.len() >= MIN_DEDUP_BYTES && section_is_live_and_not_stubbed(cwd, wire, in_batch, path, body) {
+        if body.len() >= MIN_DEDUP_BYTES
+            && section_is_live_and_not_stubbed(cwd, &wire_reads, in_batch, path, body)
+        {
             any_deduped = true;
             let lines = body.lines().count();
             let bytes = body.len();
@@ -290,7 +333,7 @@ fn dedup_read_many(
 
 fn section_is_live_and_not_stubbed(
     cwd: &Path,
-    wire: &[WireMsg],
+    wire_reads: &[(&str, Value, &str)],
     in_batch: &[(&str, &Value, &str)],
     path: &str,
     body: &str,
@@ -337,8 +380,8 @@ fn section_is_live_and_not_stubbed(
             return decision;
         }
     }
-    for (name, args, prev_text) in iter_wire_calls_rev(wire) {
-        if let Some(decision) = check_entry(name, &args, prev_text, &mut saw_path) {
+    for (name, args, prev_text) in wire_reads {
+        if let Some(decision) = check_entry(name, args, prev_text, &mut saw_path) {
             return decision;
         }
     }
@@ -388,13 +431,26 @@ fn target_label(tool_name: &str, args: &Value) -> String {
     tool_name.to_string()
 }
 
-/// Iterate `(tool_name, parsed_args, result_text)` for completed tool results in `wire`, newest first.
-fn iter_all_wire_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a str)> {
+/// Index assistant `ToolCall`s by call id in a single O(N) pass so wire scans never do
+/// quadratic backward searches.
+fn build_call_index<'a>(wire: &'a [WireMsg]) -> HashMap<&'a str, &'a ToolCall> {
+    let mut index = HashMap::new();
+    for msg in wire {
+        if msg.role == Role::Assistant {
+            for call in &msg.tool_calls {
+                index.insert(call.id.as_str(), call);
+            }
+        }
+    }
+    index
+}
+
+/// Collect `read`/`read_many` tool results in `wire`, newest first, parsing `args_raw`
+/// only for `read` calls (skipping all non-read tools such as large `write`/`edit` calls).
+fn collect_wire_read_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a str)> {
+    let calls = build_call_index(wire);
     let mut out = Vec::new();
-    let mut i = wire.len();
-    while i > 0 {
-        i -= 1;
-        let msg = &wire[i];
+    for msg in wire.iter().rev() {
         if msg.role != Role::Tool {
             continue;
         }
@@ -404,27 +460,20 @@ fn iter_all_wire_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a 
         let Some(text) = msg.content.as_deref() else {
             continue;
         };
-        // Find the nearest preceding assistant message that issued `call_id`.
-        if let Some(call) = wire[..i].iter().rev().find_map(|m| {
-            if m.role == Role::Assistant {
-                m.tool_calls.iter().find(|c| c.id == call_id)
-            } else {
-                None
-            }
-        }) {
-            let args = serde_json::from_str::<Value>(&call.args_raw).unwrap_or(Value::Null);
-            out.push((call.name.as_str(), args, text));
-        }
+        let Some(call) = calls.get(call_id) else {
+            continue;
+        };
+        let name = call.name.as_str();
+        let args = if name == "read" {
+            serde_json::from_str::<Value>(&call.args_raw).unwrap_or(Value::Null)
+        } else if name == "read_many" {
+            Value::Null
+        } else {
+            continue;
+        };
+        out.push((name, args, text));
     }
     out
-}
-
-/// Iterate read/outline tool results in `wire`, newest first.
-fn iter_wire_calls_rev<'a>(wire: &'a [WireMsg]) -> Vec<(&'a str, Value, &'a str)> {
-    iter_all_wire_calls_rev(wire)
-        .into_iter()
-        .filter(|(name, _, _)| matches!(*name, "read" | "read_many" | "outline"))
-        .collect()
 }
 
 #[cfg(test)]
@@ -557,12 +606,26 @@ mod tests {
         assert!(stub_slice.contains("contained verbatim"), "{stub_slice}");
 
         // 3. After any mutating tool (`edit`), sub-range dedup does not fire (line numbers may have shifted).
-        let mut wire_after_edit = wire;
+        let mut wire_after_edit = wire.clone();
         wire_after_edit.push(assistant_call("c2", "edit", &json!({"path": "src/helpers.rs"})));
         wire_after_edit.push(WireMsg::tool_result("c2", "Edited src/helpers.rs"));
         assert!(dedup_whole(
             cwd,
             &wire_after_edit,
+            "read",
+            &json!({"path": "src/helpers.rs", "offset": 21, "limit": 50}),
+            &slice,
+            &[],
+        )
+        .is_none());
+
+        // 4. `subagent` can modify workspace files and must also block sub-range dedup.
+        let mut wire_after_subagent = wire;
+        wire_after_subagent.push(assistant_call("c3", "subagent", &json!({"task": "edit helpers"})));
+        wire_after_subagent.push(WireMsg::tool_result("c3", "done"));
+        assert!(dedup_whole(
+            cwd,
+            &wire_after_subagent,
             "read",
             &json!({"path": "src/helpers.rs", "offset": 21, "limit": 50}),
             &slice,
