@@ -309,31 +309,104 @@ impl BinId {
 /// Copy the running executable into owner-private storage before any model-controlled command can
 /// replace a workspace-built binary. Worker launches use only this copy, never reopen the original
 /// pathname. Comparing the source identity around the copy rejects a concurrent replacement.
+/// Copies are keyed by the source binary's full `BinId` (dev, ino, len, mtime, ctime) so repeat
+/// CLI invocations of the same unchanged binary reuse the existing owner-private mode-0500 copy
+/// without re-copying or fsyncing tens of megabytes on every startup, and stale copies are pruned.
 fn pin_executable(source: &Path, agent_dir: &Path) -> Result<PathBuf, String> {
     let before = BinId::of(source).map_err(|e| format!("cannot pin the oxa executable: {e}"))?;
-    let mut input = fs::File::open(source).map_err(|e| format!("cannot pin the oxa executable: {e}"))?;
     let dir = agent_dir.join("workers").join("launchers");
     fs::create_dir_all(&dir).map_err(|e| format!("cannot create the worker launcher directory: {e}"))?;
     fs::set_permissions(&dir, fs::Permissions::from_mode(0o700))
         .map_err(|e| format!("cannot protect the worker launcher directory: {e}"))?;
-    let path = dir.join(format!("oxa-{}-{}", std::process::id(), now_ms()));
+    let path = dir.join(format!(
+        "oxa-{}-{}-{}-{}-{}-{}-{}",
+        before.dev, before.ino, before.len, before.mtime.0, before.mtime.1, before.ctime.0, before.ctime.1
+    ));
+    if let Ok(meta) = fs::symlink_metadata(&path) {
+        if meta.file_type().is_file()
+            && meta.len() == before.len
+            && (meta.mode() & 0o777) == 0o500
+            && BinId::of(source).ok().as_ref() == Some(&before)
+        {
+            return Ok(path);
+        }
+    }
+    let mut input = fs::File::open(source).map_err(|e| format!("cannot pin the oxa executable: {e}"))?;
+    let tmp = dir.join(format!(".oxa-pin-{}-{}.tmp", std::process::id(), now_ms()));
     let mut output = OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o500)
-        .open(&path)
+        .open(&tmp)
         .map_err(|e| format!("cannot create the pinned worker executable: {e}"))?;
-    let copied =
-        io::copy(&mut input, &mut output).map_err(|e| format!("cannot copy the worker executable: {e}"))?;
-    output
-        .sync_all()
-        .map_err(|e| format!("cannot sync the pinned worker executable: {e}"))?;
+    let copied = io::copy(&mut input, &mut output)
+        .map_err(|e| format!("cannot copy the worker executable: {e}"))
+        .and_then(|n| {
+            output
+                .sync_all()
+                .map_err(|e| format!("cannot sync the pinned worker executable: {e}"))?;
+            Ok(n)
+        });
+    drop(output);
+    let copied = match copied {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
     let after = BinId::of(source).map_err(|e| format!("cannot verify the oxa executable: {e}"))?;
     if before != after || copied != before.len {
-        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(&tmp);
         return Err("the oxa executable changed while it was being pinned; restart oxa".into());
     }
+    if let Err(e) = fs::rename(&tmp, &path) {
+        let _ = fs::remove_file(&tmp);
+        // Another concurrent startup may have just atomically published the identical pinned binary.
+        if let Ok(meta) = fs::symlink_metadata(&path) {
+            if meta.file_type().is_file() && meta.len() == before.len && (meta.mode() & 0o777) == 0o500 {
+                return Ok(path);
+            }
+        }
+        return Err(format!("cannot publish the pinned worker executable: {e}"));
+    }
+    prune_stale_launchers(&dir, &path);
     Ok(path)
+}
+
+/// Keep the active pinned launcher and at most 4 recent predecessors so `~/.oxa/agent/workers/launchers/`
+/// does not grow unboundedly across rebuilds and upgrades.
+fn prune_stale_launchers(dir: &Path, keep: &Path) {
+    const KEEP_EXTRA: usize = 4;
+    let Ok(rd) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut others: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if p == keep {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&p) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        let name = entry.file_name();
+        if name.to_string_lossy().starts_with(".oxa-pin-") {
+            continue;
+        }
+        let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+        others.push((mtime, p));
+    }
+    if others.len() <= KEEP_EXTRA {
+        return;
+    }
+    others.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, stale) in others.into_iter().skip(KEEP_EXTRA) {
+        let _ = fs::remove_file(stale);
+    }
 }
 
 /// Writes `text` to `path`, creating `dir` first: a fresh mode-0600 file beside it, renamed over

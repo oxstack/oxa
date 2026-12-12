@@ -713,15 +713,21 @@ fn on_handler(api: &Api, _cx: &mut CallCx<'_>, args: &[Value]) -> Result<Value, 
     Ok(Value::from(f.0))
 }
 
-/// `__oxa_off(event, token)`: remove the handler registered with that token.
-fn off_handler(api: &Api, _cx: &mut CallCx<'_>, args: &[Value]) -> Result<Value, OxaError> {
+/// `__oxa_off(event, token)`: remove the handler registered with that token and release its FnRef.
+fn off_handler(api: &Api, cx: &mut CallCx<'_>, args: &[Value]) -> Result<Value, OxaError> {
     let event = text_arg(&arg(args, 0), "event name")?;
     let token = arg(args, 1).as_u64().unwrap_or(u64::MAX);
+    let mut removed = false;
     if let Some(point) = HookPoint::parse(&event) {
         let mut reg = api.registry();
         if let Some(list) = reg.handlers.get_mut(&point) {
+            let before = list.len();
             list.retain(|h| !(h.ext == api.ext && h.f.0 == token));
+            removed = list.len() < before;
         }
+    }
+    if removed {
+        cx.release(&FnRef(token));
     }
     Ok(Value::Null)
 }
@@ -743,13 +749,20 @@ fn bus_on(api: &Api, _cx: &mut CallCx<'_>, args: &[Value]) -> Result<Value, OxaE
     Ok(Value::from(f.0))
 }
 
-/// `__oxa_bus_off(name, token)`.
-fn bus_off(api: &Api, _cx: &mut CallCx<'_>, args: &[Value]) -> Result<Value, OxaError> {
+/// `__oxa_bus_off(name, token)`: remove the bus listener and release its FnRef.
+fn bus_off(api: &Api, cx: &mut CallCx<'_>, args: &[Value]) -> Result<Value, OxaError> {
     let name = text_arg(&arg(args, 0), "bus event name")?;
     let token = arg(args, 1).as_u64().unwrap_or(u64::MAX);
-    let mut reg = api.registry();
-    reg.bus_listeners
-        .retain(|(n, h)| !(*n == name && h.ext == api.ext && h.f.0 == token));
+    let removed = {
+        let mut reg = api.registry();
+        let before = reg.bus_listeners.len();
+        reg.bus_listeners
+            .retain(|(n, h)| !(*n == name && h.ext == api.ext && h.f.0 == token));
+        reg.bus_listeners.len() < before
+    };
+    if removed {
+        cx.release(&FnRef(token));
+    }
     Ok(Value::Null)
 }
 

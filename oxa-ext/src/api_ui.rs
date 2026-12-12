@@ -142,6 +142,10 @@ pub fn serve(request: &Value, ui: &mut dyn Ui) -> Option<Value> {
 /// error is recorded as an extension error). A provider answers an array of strings (a promise
 /// is awaited); other items are ignored.
 pub fn complete(st: &Arc<ExtState>, thread: &Arc<RuntimeThread>, prefix: &str) -> Vec<String> {
+    // Avoid AB-BA deadlock when the runtime thread is blocked waiting on a UI dialog upcall.
+    if thread.is_waiting_on_upcall() {
+        return Vec::new();
+    }
     // Snapshot the providers with their extension paths, then release the lock before any
     // script runs.
     let providers: Vec<(RegisteredCompleter, String)> = {

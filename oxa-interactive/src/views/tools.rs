@@ -129,6 +129,7 @@ pub(crate) fn tool_parts(t: &ToolBlock, cx: &ViewCx, inner: usize) -> ToolParts 
     // Result body: extension renderer, then the built-in view, then live output, then a hint.
     let mut from_end = false;
     let mut body: Vec<String> = Vec::new();
+    let mut pre_collapsed = false;
     match &t.result {
         Some(r) => {
             let hooked_result = cx.hooks.iter().find_map(|h| {
@@ -145,10 +146,36 @@ pub(crate) fn tool_parts(t: &ToolBlock, cx: &ViewCx, inner: usize) -> ToolParts 
                     cx.width,
                 )
             });
-            body = match hooked_result {
-                Some(l) => l,
-                None => tool_result_lines(&t.name, &args, &r.text, r.is_error, &r.ui, &inner_cx),
-            };
+            if let Some(l) = hooked_result {
+                body = l;
+            } else if !expanded && t.name == "read" && !r.is_error {
+                // Collapsed `read`: highlight only the first `max` source lines (which already
+                // produce at least `max` visual lines) and count the wrapped lines of the rest
+                // without running syntect across thousands of hidden lines.
+                let clean = sanitize_display(&r.text);
+                let mut src_lines = clean.split('\n');
+                let head_src: Vec<&str> = src_lines.by_ref().take(max).collect();
+                let tail_visual: usize = src_lines.map(|l| wrap_ansi(l, inner).len()).sum();
+                let path = args.get("path").and_then(Value::as_str).unwrap_or("");
+                let head_hl = highlight_code(&head_src.join("\n"), language_from_path(path), theme);
+                let head_wrapped: Vec<String> = head_hl.iter().flat_map(|l| wrap_ansi(l, inner)).collect();
+                let total_visual = head_wrapped.len() + tail_visual;
+                if total_visual <= max {
+                    body = head_wrapped;
+                } else {
+                    let hidden = total_visual - max;
+                    let mut out: Vec<String> = head_wrapped.into_iter().take(max).collect();
+                    out.push(
+                        inner_cx
+                            .theme
+                            .dim(&format!("... ({hidden} more lines, {expand_key} to expand)")),
+                    );
+                    body = out;
+                }
+                pre_collapsed = true;
+            } else {
+                body = tool_result_lines(&t.name, &args, &r.text, r.is_error, &r.ui, &inner_cx);
+            }
         }
         None => match t.state {
             ToolState::Running if !t.partial.is_empty() => {
@@ -168,11 +195,15 @@ pub(crate) fn tool_parts(t: &ToolBlock, cx: &ViewCx, inner: usize) -> ToolParts 
     }
 
     // Wrap first so the collapse counts visual lines.
-    let body: Vec<String> = body.iter().flat_map(|l| wrap_ansi(l, inner)).collect();
-    let (body, _) = if expanded {
-        (body, false)
+    let body = if pre_collapsed {
+        body
     } else {
-        collapse_lines(body, max, from_end, &expand_key, &inner_cx)
+        let wrapped: Vec<String> = body.iter().flat_map(|l| wrap_ansi(l, inner)).collect();
+        if expanded {
+            wrapped
+        } else {
+            collapse_lines(wrapped, max, from_end, &expand_key, &inner_cx).0
+        }
     };
 
     let (mut exit, mut timed_out) = (None, false);

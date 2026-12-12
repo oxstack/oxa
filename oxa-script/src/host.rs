@@ -3,8 +3,8 @@ use crate::runtime::{call_ref, state_ref};
 use crate::{InterruptHandle, Limits, Runtime};
 use oxa_proto::{codes, OxaError, Value};
 use std::cell::Cell;
-use std::sync::mpsc;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
 use std::thread::JoinHandle;
 
 /// The callback of an upcall: serves a request from the script side.
@@ -120,6 +120,14 @@ impl CallCx<'_> {
                 "this runtime is not driven through a RuntimeThread, so it cannot make upcalls",
             ));
         };
+        struct UpcallGuard<'a>(&'a AtomicUsize);
+        impl Drop for UpcallGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        link.in_upcall.fetch_add(1, Ordering::AcqRel);
+        let _guard = UpcallGuard(&link.in_upcall);
         link.to_submitter
             .send(UpMsg::Request(request))
             .map_err(|_| OxaError::new(codes::ABORTED, "the job submitter went away"))?;
@@ -149,6 +157,7 @@ impl CallCx<'_> {
 pub(crate) struct UpcallLink {
     pub(crate) to_submitter: mpsc::Sender<UpMsg>,
     pub(crate) from_submitter: mpsc::Receiver<DownMsg>,
+    pub(crate) in_upcall: Arc<AtomicUsize>,
 }
 
 pub(crate) enum UpMsg {
@@ -234,14 +243,21 @@ pub struct SlotId(pub u32);
 pub struct Slots {
     pub(crate) next: u32,
     pub(crate) runtimes: Vec<(SlotId, Runtime)>,
+    pub(crate) interrupts: Arc<Mutex<Vec<InterruptHandle>>>,
 }
 
 impl Slots {
+    fn sync_interrupts(&self) {
+        if let Ok(mut g) = self.interrupts.lock() {
+            *g = self.runtimes.iter().map(|(_, r)| r.interrupt_handle()).collect();
+        }
+    }
     pub fn create(&mut self, limits: Limits) -> Result<SlotId, OxaError> {
         let rt = Runtime::new(limits)?;
         let id = SlotId(self.next);
         self.next += 1;
         self.runtimes.push((id, rt));
+        self.sync_interrupts();
         LAST_SLOT.with(|c| c.set(Some(id)));
         Ok(id)
     }
@@ -252,10 +268,12 @@ impl Slots {
     /// Drop the runtime and everything it holds (`/reload`). Unknown ids are ignored.
     pub fn remove(&mut self, id: SlotId) {
         self.runtimes.retain(|(i, _)| *i != id);
+        self.sync_interrupts();
     }
     /// Drop every runtime.
     pub fn clear(&mut self) {
         self.runtimes.clear();
+        self.sync_interrupts();
     }
     pub fn ids(&self) -> Vec<SlotId> {
         let mut ids: Vec<SlotId> = self.runtimes.iter().map(|(i, _)| *i).collect();
@@ -272,7 +290,8 @@ type JobMsg = (Job, mpsc::Sender<UpMsg>, mpsc::Receiver<DownMsg>);
 /// in arrival order. Dropping it drops all runtimes and joins the thread.
 pub struct RuntimeThread {
     pub(crate) jobs: Mutex<Option<mpsc::Sender<JobMsg>>>,
-    pub(crate) interrupts: Mutex<Vec<crate::InterruptHandle>>,
+    pub(crate) interrupts: Arc<Mutex<Vec<crate::InterruptHandle>>>,
+    pub(crate) in_upcall: Arc<AtomicUsize>,
     pub(crate) join: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -280,17 +299,23 @@ impl RuntimeThread {
     /// Start the thread (named `oxa-script:<name>`).
     pub fn spawn(name: &str) -> Result<RuntimeThread, OxaError> {
         let (jobs_tx, jobs_rx) = mpsc::channel::<JobMsg>();
+        let interrupts = Arc::new(Mutex::new(Vec::new()));
+        let in_upcall = Arc::new(AtomicUsize::new(0));
+        let thread_interrupts = Arc::clone(&interrupts);
+        let thread_in_upcall = Arc::clone(&in_upcall);
         let join = std::thread::Builder::new()
             .name(format!("oxa-script:{name}"))
             .spawn(move || {
                 let mut slots = Slots {
                     next: 0,
                     runtimes: Vec::new(),
+                    interrupts: thread_interrupts,
                 };
                 while let Ok((job, up_tx, down_rx)) = jobs_rx.recv() {
                     let link = UpcallLink {
                         to_submitter: up_tx,
                         from_submitter: down_rx,
+                        in_upcall: Arc::clone(&thread_in_upcall),
                     };
                     let prev = CURRENT_LINK.with(|c| c.replace(&link as *const UpcallLink));
                     job(&mut slots, &link);
@@ -302,9 +327,17 @@ impl RuntimeThread {
             .map_err(|e| OxaError::io("start the script thread", &e))?;
         Ok(RuntimeThread {
             jobs: Mutex::new(Some(jobs_tx)),
-            interrupts: Mutex::new(Vec::new()),
+            interrupts,
+            in_upcall,
             join: Mutex::new(Some(join)),
         })
+    }
+
+    /// `true` while the runtime thread is blocked waiting on a submitter upcall (e.g. a UI
+    /// dialog). Callers on the UI thread check this to avoid AB-BA deadlocking by queuing a
+    /// blocking `run()` while the runtime thread is waiting on the UI thread.
+    pub fn is_waiting_on_upcall(&self) -> bool {
+        self.in_upcall.load(Ordering::Acquire) > 0
     }
 
     /// Run `job` on the runtime thread and block until it returns.

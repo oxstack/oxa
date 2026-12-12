@@ -272,6 +272,13 @@ impl Viewport {
     /// Exactly `rows` lines of exactly `width` columns: the visible slice of `content` (each
     /// line fitted to `content_width()`, blank lines below the end) plus the scrollbar column.
     pub fn render(&self, content: &[String], theme: &Theme) -> Vec<String> {
+        let pos = self.pos();
+        self.render_window(content.get(pos..).unwrap_or(&[]), theme)
+    }
+
+    /// Render directly from an already-sliced visible window starting at `self.pos()`, avoiding
+    /// O(offset) dummy prefix allocations when highlighting search matches or selections.
+    pub fn render_window(&self, visible: &[String], theme: &Theme) -> Vec<String> {
         let cols = self.content_width() as usize;
         let pos = self.pos();
         let bar = match self.scrollbar {
@@ -285,7 +292,7 @@ impl Viewport {
         };
         (0..self.rows)
             .map(|r| {
-                let body = match content.get(pos + r) {
+                let body = match visible.get(r) {
                     Some(line) => fit(line, cols),
                     None => " ".repeat(cols),
                 };
