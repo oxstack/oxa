@@ -150,6 +150,7 @@ pub fn confirm_before_start(
                         break;
                     }
                 }
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                 _ => {
                     eof = true;
                     break;

@@ -589,12 +589,14 @@ pub fn command_runner_with_stdin(
 fn read_output(
     pipe: impl Read + Send + 'static,
     limit: Option<usize>,
+    overflowed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 ) -> std::thread::JoinHandle<io::Result<Vec<u8>>> {
     std::thread::spawn(move || {
         let ceiling = limit.map_or(u64::MAX, |limit| limit.saturating_add(1) as u64);
         let mut bytes = Vec::new();
         pipe.take(ceiling).read_to_end(&mut bytes)?;
         if limit.is_some_and(|limit| bytes.len() > limit) {
+            overflowed.store(true, std::sync::atomic::Ordering::Release);
             return Err(io::Error::other("command output exceeds limit"));
         }
         Ok(bytes)
@@ -623,9 +625,20 @@ fn capture_command(
         })
         .process_group(0)
         .spawn()?;
-    let stdout = read_output(child.stdout.take().expect("piped stdout"), limit);
-    let stderr = child.stderr.take().map(|pipe| read_output(pipe, limit));
+    let overflowed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stdout = read_output(
+        child.stdout.take().expect("piped stdout"),
+        limit,
+        std::sync::Arc::clone(&overflowed),
+    );
+    let stderr = child
+        .stderr
+        .take()
+        .map(|pipe| read_output(pipe, limit, std::sync::Arc::clone(&overflowed)));
     let status = loop {
+        if overflowed.load(std::sync::atomic::Ordering::Acquire) {
+            break Err(io::Error::other("command output exceeds limit"));
+        }
         let remaining = deadline.saturating_sub(start.elapsed());
         if remaining.is_zero() {
             break Err(timeout());

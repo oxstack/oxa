@@ -382,46 +382,101 @@ fn leaf_json(st: &SessionState) -> Value {
 }
 
 /// `get_tree`: the roots of the session tree; each node is `{entry, children}` plus `label` and
-/// `labelTimestamp` when the entry has a label.
+/// `labelTimestamp` when the entry has a label. Built iteratively in O(N) with a cycle guard
+/// so long linear sessions never overflow the stack or scan O(N²).
 fn tree(st: &SessionState) -> Value {
+    let entries = st.tree.entries();
     let mut children: HashMap<&str, Vec<&Entry>> = HashMap::new();
-    for e in st.tree.entries() {
+    let mut labels: HashMap<&str, (&str, &Entry)> = HashMap::new();
+    let mut known: std::collections::HashSet<&str> = std::collections::HashSet::with_capacity(entries.len());
+    for e in entries {
+        known.insert(e.id.as_str());
         if let Some(p) = e.parent.as_deref() {
             children.entry(p).or_default().push(e);
         }
+        if let EntryBody::Label { target, label } = &e.body {
+            match label.as_deref() {
+                Some(l) => {
+                    labels.insert(target.as_str(), (l, e));
+                }
+                None => {
+                    labels.remove(target.as_str());
+                }
+            }
+        }
     }
-    let known: std::collections::HashSet<&str> = st.tree.entries().iter().map(|e| e.id.as_str()).collect();
-    let roots: Vec<Value> = st
-        .tree
-        .entries()
+    let roots: Vec<&Entry> = entries
         .iter()
         .filter(|e| e.parent.as_deref().is_none_or(|p| !known.contains(p)))
-        .map(|e| node(st, e, &children))
         .collect();
-    Value::Array(roots)
+    let mut visited: std::collections::HashSet<&str> =
+        std::collections::HashSet::with_capacity(entries.len());
+    let out: Vec<Value> = roots
+        .into_iter()
+        .map(|r| build_node_iter(r, &children, &labels, &mut visited))
+        .collect();
+    Value::Array(out)
 }
 
-fn node(st: &SessionState, e: &Entry, children: &HashMap<&str, Vec<&Entry>>) -> Value {
-    let kids: Vec<Value> = children
-        .get(e.id.as_str())
-        .map(|v| v.iter().map(|c| node(st, c, children)).collect())
-        .unwrap_or_default();
-    let mut m = Map::new();
-    m.insert("entry".to_string(), entry_to_json(e));
-    m.insert("children".to_string(), Value::Array(kids));
-    if let Some(label) = st.tree.label(&e.id) {
-        m.insert("label".to_string(), Value::from(label));
-        let stamp = st
-            .tree
-            .entries()
-            .iter()
-            .rev()
-            .find(|x| matches!(&x.body, EntryBody::Label { target, .. } if *target == e.id))
-            .map(|x| entry_to_json(x)["timestamp"].clone())
-            .unwrap_or(Value::Null);
-        m.insert("labelTimestamp".to_string(), stamp);
+fn build_node_iter<'a>(
+    root: &'a Entry,
+    children: &HashMap<&str, Vec<&'a Entry>>,
+    labels: &HashMap<&str, (&str, &Entry)>,
+    visited: &mut std::collections::HashSet<&'a str>,
+) -> Value {
+    struct Frame<'a> {
+        entry: &'a Entry,
+        kids_iter_idx: usize,
+        kids_built: Vec<Value>,
     }
-    Value::Object(m)
+    visited.insert(root.id.as_str());
+    let mut stack = vec![Frame {
+        entry: root,
+        kids_iter_idx: 0,
+        kids_built: Vec::new(),
+    }];
+    loop {
+        let next_child = {
+            let top = stack.last_mut().unwrap();
+            let list = children
+                .get(top.entry.id.as_str())
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            let mut found = None;
+            while top.kids_iter_idx < list.len() {
+                let c = list[top.kids_iter_idx];
+                top.kids_iter_idx += 1;
+                if visited.insert(c.id.as_str()) {
+                    found = Some(c);
+                    break;
+                }
+            }
+            found
+        };
+        if let Some(child) = next_child {
+            stack.push(Frame {
+                entry: child,
+                kids_iter_idx: 0,
+                kids_built: Vec::new(),
+            });
+            continue;
+        }
+        let done = stack.pop().unwrap();
+        let mut m = Map::new();
+        m.insert("entry".to_string(), entry_to_json(done.entry));
+        m.insert("children".to_string(), Value::Array(done.kids_built));
+        if let Some(&(label, label_entry)) = labels.get(done.entry.id.as_str()) {
+            m.insert("label".to_string(), Value::from(label));
+            let stamp = entry_to_json(label_entry)["timestamp"].clone();
+            m.insert("labelTimestamp".to_string(), stamp);
+        }
+        let built = Value::Object(m);
+        if let Some(parent) = stack.last_mut() {
+            parent.kids_built.push(built);
+        } else {
+            return built;
+        }
+    }
 }
 
 /// `get_last_assistant_text`: the text of the last assistant message of the active branch that

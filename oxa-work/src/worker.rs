@@ -444,7 +444,11 @@ fn record(reader: &mut impl BufRead) -> Result<Option<Line>> {
     let mut line = Vec::new();
     let mut discarded = None;
     loop {
-        let bytes = reader.fill_buf().map_err(|e| e.to_string())?;
+        let bytes = match reader.fill_buf() {
+            Ok(b) => b,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e.to_string()),
+        };
         if bytes.is_empty() {
             return Ok(discarded.or_else(|| (!line.is_empty()).then_some(Line::Complete(line))));
         }

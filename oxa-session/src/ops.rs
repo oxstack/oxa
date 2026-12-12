@@ -117,10 +117,11 @@ fn write_branch(
 ) -> Result<(), OxaError> {
     let mut out: Vec<Entry> = branch.to_vec();
     strip_lead_state(&mut out);
+    let labels = tree.labels();
     let mut taken: HashSet<String> = branch.iter().map(|e| e.id.clone()).collect();
     let mut parent = branch.last().map(|e| e.id.clone());
     for e in branch {
-        let Some(label) = tree.label(&e.id) else {
+        let Some(&label) = labels.get(e.id.as_str()) else {
             continue;
         };
         let id = new_entry_id(&|x| taken.contains(x));

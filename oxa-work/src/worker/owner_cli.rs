@@ -163,9 +163,20 @@ const CLAUDE_RECORD_LIMIT: u64 = 8 * 1024 * 1024;
 
 struct JsonLine<'a, R>(&'a mut R);
 
+fn fill_buf_retry<R: BufRead>(reader: &mut R) -> io::Result<&[u8]> {
+    loop {
+        // Use a scoped borrow check workaround via raw slice length check on retry.
+        match reader.fill_buf() {
+            Ok(_) => return reader.fill_buf(),
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
 impl<R: BufRead> Read for JsonLine<'_, R> {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let input = self.0.fill_buf()?;
+        let input = fill_buf_retry(self.0)?;
         let input = &input[..input.len().min(out.len())];
         let count = input
             .iter()
@@ -202,15 +213,13 @@ enum ClaudeKind {
 
 fn read_claude(reader: &mut impl BufRead) -> Result<Invocation> {
     let mut invocation = Invocation::default();
-    while !reader
-        .fill_buf()
+    while !fill_buf_retry(reader)
         .map_err(|_| "cannot read vendor stdout")?
         .is_empty()
     {
         let event =
             serde_json::from_reader::<_, ClaudeEvent>(JsonLine(&mut *reader).take(CLAUDE_RECORD_LIMIT));
-        let at_end = reader
-            .fill_buf()
+        let at_end = fill_buf_retry(reader)
             .map_err(|_| "cannot read vendor stdout")?
             .first()
             .is_none_or(|&byte| byte == b'\n');

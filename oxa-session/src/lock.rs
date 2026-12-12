@@ -134,8 +134,12 @@ impl SessionLock {
 
 impl Drop for SessionLock {
     fn drop(&mut self) {
-        // Unlink while still holding the lock; the fd closes (and unlocks) right after.
+        // Unlink while still holding the lock, then unlock explicitly before closing the fd so
+        // an inherited descriptor in a concurrently-forked child cannot keep the lock alive.
         let _ = fs::remove_file(&self.lock_path);
-        let _ = &self.file;
+        // SAFETY: `self.file` is still open and owned by `self`.
+        unsafe {
+            libc::flock(self.file.as_raw_fd(), libc::LOCK_UN);
+        }
     }
 }

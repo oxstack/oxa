@@ -49,9 +49,20 @@ impl<R: BufRead> SseReader<R> {
         result
     }
 
+    /// Peek the first buffered byte without failing on `EINTR`.
+    fn peek_byte(&mut self) -> io::Result<Option<u8>> {
+        loop {
+            match self.input.fill_buf() {
+                Ok(buf) => return Ok(buf.first().copied()),
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+
     /// Check both limits for one more byte, then consume it.
     fn take(&mut self) -> io::Result<Option<u8>> {
-        let Some(&byte) = self.input.fill_buf()?.first() else {
+        let Some(byte) = self.peek_byte()? else {
             return Ok(None);
         };
         if self.remaining == 0 || self.record_bytes >= self.max_record {
@@ -76,7 +87,7 @@ impl<R: BufRead> SseReader<R> {
             };
             let blank = self.framer.pending_line() == 0;
             let frame = self.push(byte)?;
-            if byte == b'\r' && self.input.fill_buf()?.first() == Some(&b'\n') {
+            if byte == b'\r' && self.peek_byte()? == Some(b'\n') {
                 // CRLF is one line break and is counted with the line it ends.
                 let lf = self.take()?.unwrap_or(b'\n');
                 self.push(lf)?;
