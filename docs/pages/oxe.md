@@ -3,10 +3,10 @@
 Start the router first. With no configured engine or in-process selection, a direct
 session probes the loopback catalog on port 8090. To select it explicitly, run
 
-```sh
-export OXA_ENGINE_URL=http://127.0.0.1:8090/v1
-oxa models
-oxa --model qwen4-35b-a3b-local
+```console
+$ export OXA_ENGINE_URL=http://127.0.0.1:8090/v1
+$ oxa models
+$ oxa --model qwen4-35b-a3b-local
 ```
 
 The ordinary OpenAI-compatible engine path remains available. Remote endpoints need
@@ -47,8 +47,8 @@ still invalidate a prefix.
 
 ## Images in the conversation
 
-```sh
-OXA_IMAGE_MODEL=flux2-klein:fast oxa --model qwen4-35b-a3b-local
+```console
+$ OXA_IMAGE_MODEL=flux2-klein:fast oxa --model qwen4-35b-a3b-local
 ```
 
 Try `/image A tiny red sailboat on a blue lake, minimalist poster`. The command
@@ -75,11 +75,11 @@ PCM16, displays transcript deltas and levels, and sends `response.cancel` when
 server VAD detects speech during an active response. Use headphones to avoid echo.
 Enter toggles capture in `--ptt` mode. Type `q` and Enter to leave.
 
-```sh
-oxa voice --ptt
-oxa voice --input-wav question.wav --output-wav answer.wav
-oxa voice --model "$TTS_MODEL" --speech "Hello" --output-wav greeting.wav
-oxa voice --model "$ASR_MODEL" --transcribe --input-wav question.wav
+```console
+$ oxa voice --ptt
+$ oxa voice --input-wav question.wav --output-wav answer.wav
+$ oxa voice --model "$TTS_MODEL" --speech "Hello" --output-wav greeting.wav
+$ oxa voice --model "$ASR_MODEL" --transcribe --input-wav question.wav
 ```
 
 The last two commands use the HTTP speech and transcription endpoints. Set the
@@ -110,13 +110,18 @@ completion minus one, turbo reused 2,388 of 2,388 tokens. The return to strict
 reused 2,404 of 2,429. Neither switch opened a new prefix epoch. The server did
 not expose a reload counter or guarantee full reuse.
 
+A repeat with the checked-in benchmark during a workspace build gave 47,051 ms
+on the first turn and 4,024, 2,285 and 4,028 ms thereafter. The two switches took
+2.00 and 2.79 ms. Prompt hit rates stayed high at 98.50%, 99.14% and 98.26%.
+Use the same machine load when comparing runs.
+
 In a separate TUI run, Qwen recorded the constant 73. The sailboat command above
 returned a 512 × 512 RGB PNG (787,072 bytes) in 35.73 seconds. Qwen then answered
 `73` in 19.50 seconds, with 2,478 of 2,570 prompt tokens cached (96.42%),
 matching all 2,478 previously reusable tokens.
 
 The live router returned 404 for `/props` and `/_local/status` and listed no voice
-model. Warming via advertised hints, image edits and realtime interruption were
+model. Warming via advertised hints, image edits, HTTP speech, transcription and realtime interruption were
 tested against local fixtures. The realtime integration test runs with
 `cargo test --locked -p oxa-cli --test voice_realtime`. Physical audio devices
 and a live Fish Audio service were not exercised.

@@ -85,3 +85,81 @@ fn wav_stream_transcript_interrupt_and_resume() {
         [7, 8]
     );
 }
+
+#[test]
+fn http_speech_round_trip_uses_the_same_configured_base() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let env = oxa_fake::TestEnv::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let input = env.work().join("reference.wav");
+    let mut wav = hound::WavWriter::create(
+        &input,
+        hound::WavSpec {
+            channels: 1,
+            sample_rate: 24000,
+            bits_per_sample: 16,
+            sample_format: hound::SampleFormat::Int,
+        },
+    )
+    .unwrap();
+    wav.write_sample(9i16).unwrap();
+    wav.finalize().unwrap();
+    let pcm = std::fs::read(&input).unwrap();
+    let server = std::thread::spawn(move || {
+        for path in ["speech", "transcriptions"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut stream = BufReader::new(&mut socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(stream.read_line(&mut headers).unwrap() > 0);
+            }
+            assert!(headers.starts_with(&format!("POST /v1/audio/{path} ")));
+            let len = headers
+                .lines()
+                .find_map(|s| s.strip_prefix("Content-Length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut body = vec![0; len];
+            stream.read_exact(&mut body).unwrap();
+            let answer: &[u8] = if path == "speech" {
+                let request: Value = serde_json::from_slice(&body).unwrap();
+                assert_eq!(request["input"], "hello");
+                assert_eq!(request["response_format"], "wav");
+                &pcm
+            } else {
+                assert!(headers.contains("multipart/form-data"));
+                assert!(body.windows(pcm.len()).any(|w| w == pcm));
+                br#"{"text":"heard you"}"#
+            };
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n",
+                answer.len()
+            )
+            .unwrap();
+            socket.write_all(answer).unwrap();
+        }
+    });
+    let run = |args: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_oxa"))
+            .env_clear()
+            .envs(env.envs(&base))
+            .current_dir(env.work())
+            .args(["voice", "--model", "test"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stderr).unwrap()
+    };
+    run(&["--speech", "hello", "--output-wav", "out.wav"]);
+    assert_eq!(
+        std::fs::read(input).unwrap(),
+        std::fs::read(env.work().join("out.wav")).unwrap()
+    );
+    assert!(run(&["--transcribe", "--input-wav", "out.wav"]).contains("heard you"));
+    server.join().unwrap();
+}

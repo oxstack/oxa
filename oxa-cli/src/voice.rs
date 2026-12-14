@@ -29,6 +29,39 @@ impl Drop for Device {
         let _ = self.0.wait();
     }
 }
+/// The device can consume slower than the server produces. Keep its blocking
+/// writes off the socket thread so that speech events can interrupt playback.
+/// Dropping the device on interruption closes the pipe and discards queued PCM.
+struct Playback {
+    device: Device,
+    pcm: mpsc::Sender<Vec<u8>>,
+    worker: std::thread::JoinHandle<io::Result<()>>,
+}
+
+impl Playback {
+    fn start() -> Result<Self> {
+        let mut device = device(false)?;
+        let mut pipe = device.0.stdin.take().ok_or("No playback pipe")?;
+        let (pcm, rx) = mpsc::channel::<Vec<u8>>();
+        let worker = std::thread::spawn(move || {
+            for samples in rx {
+                pipe.write_all(&samples)?;
+            }
+            Ok(())
+        });
+        Ok(Self { device, pcm, worker })
+    }
+
+    fn finish(mut self) -> Result<()> {
+        drop(self.pcm);
+        self.worker.join().map_err(|_| "Audio writer stopped")??;
+        if !self.device.0.wait()?.success() {
+            return Err("Audio playback failed".into());
+        }
+        Ok(())
+    }
+}
+
 fn device(record: bool) -> Result<Device> {
     let choices = if record {
         [
@@ -223,7 +256,8 @@ pub fn run(args: &[String], env: &Env, hud: &mut dyn Write) -> Result<()> {
     let (tx, rx) = mpsc::sync_channel(6);
     let (keys, commands) = mpsc::channel();
     let mut capture = None;
-    let mut player: Option<Device> = None;
+    let mut player: Option<Playback> = None;
+    let mut transcript = String::new();
     let mut sending = !ptt || file.is_some();
     let mut start = Instant::now();
     let mut active = false;
@@ -263,10 +297,10 @@ pub fn run(args: &[String], env: &Env, hud: &mut dyn Write) -> Result<()> {
                 Ok(_) if ptt => {
                     sending = !sending;
                     if sending {
+                        player = None;
                         if active {
                             send!({"type":"response.cancel"});
                             interrupted = true;
-                            player = None;
                         }
                         writeln!(hud, "● recording")?;
                     } else {
@@ -309,17 +343,20 @@ pub fn run(args: &[String], env: &Env, hud: &mut dyn Write) -> Result<()> {
         }
         let event: Value = serde_json::from_str(msg.to_text()?)?;
         match event["type"].as_str().unwrap_or_default() {
-            "input_audio_buffer.speech_started" if active && !interrupted => {
-                send!({"type":"response.cancel"});
+            "input_audio_buffer.speech_started" => {
                 player = None;
-                interrupted = true;
-                writeln!(hud, "\n↯ interrupted")?;
+                if active && !interrupted {
+                    send!({"type":"response.cancel"});
+                    interrupted = true;
+                    writeln!(hud, "\n↯ interrupted")?;
+                }
             }
             "input_audio_buffer.speech_stopped" => start = Instant::now(),
             "response.created" => {
                 active = true;
                 interrupted = false;
                 audio_len = 0;
+                transcript.clear();
             }
             "response.audio.delta" | "response.output_audio.delta" if !interrupted => {
                 active = true;
@@ -331,30 +368,40 @@ pub fn run(args: &[String], env: &Env, hud: &mut dyn Write) -> Result<()> {
                     writeln!(hud, "\n▶ TTFA {} ms", start.elapsed().as_millis())?
                 }
                 audio_len += pcm.len();
-                write!(hud, "\r▶ {}  {:.2} s  ", meter(&pcm), audio_len as f64 / 48000.)?;
+                write!(
+                    hud,
+                    "\r▶ {}  {:.2} s  {}",
+                    meter(&pcm),
+                    audio_len as f64 / 48000.,
+                    transcript
+                )?;
                 if let Some(w) = &mut writer {
                     for sample in pcm.chunks_exact(2) {
                         w.write_sample(i16::from_le_bytes([sample[0], sample[1]]))?
                     }
                 } else {
                     if player.is_none() {
-                        player = Some(device(false)?)
+                        player = Some(Playback::start()?);
                     }
-                    player
-                        .as_mut()
-                        .unwrap()
-                        .0
-                        .stdin
-                        .as_mut()
-                        .unwrap()
-                        .write_all(&pcm)?;
+                    if let Some(playback) = &player {
+                        playback.pcm.send(pcm).map_err(|_| "Speaker closed")?;
+                    }
                 }
             }
             "response.audio_transcript.delta"
             | "response.output_audio_transcript.delta"
             | "response.output_text.delta"
             | "conversation.item.input_audio_transcription.delta" => {
-                write!(hud, "{}", clean(event["delta"].as_str().unwrap_or_default()))?;
+                if !interrupted {
+                    let delta = clean(event["delta"].as_str().unwrap_or_default());
+                    write!(hud, "{delta}")?;
+                    transcript.push_str(&delta);
+                    if transcript.len() > 128 {
+                        if let Some((i, _)) = transcript.char_indices().rev().nth(63) {
+                            transcript.drain(..i);
+                        }
+                    }
+                }
             }
             "conversation.item.input_audio_transcription.completed" => writeln!(
                 hud,
@@ -398,9 +445,8 @@ pub fn run(args: &[String], env: &Env, hud: &mut dyn Write) -> Result<()> {
     if let Some(w) = writer {
         w.finalize()?
     }
-    if let Some(mut player) = player {
-        drop(player.0.stdin.take());
-        player.0.wait()?;
+    if let Some(player) = player {
+        player.finish()?;
     }
     let _ = ws.close(None);
     Ok(())
