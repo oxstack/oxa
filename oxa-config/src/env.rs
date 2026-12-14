@@ -67,6 +67,11 @@ pub const ENV_TABLE: &[EnvVar] = &[
         supported: true,
         kind: EnvKind::User,
     },
+    EnvVar {
+        name:"OXA_IMAGE_MODEL", pi_name:None,
+        description:"image generation and editing model at the selected HTTP engine",
+        supported:true,kind:EnvKind::User,
+    },
     // Shell tool session environment, set per run (never on the wire, W3).
     EnvVar {
         name: "OXA_SESSION_ID",

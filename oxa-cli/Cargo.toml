@@ -21,6 +21,9 @@ default = []
 share = ["oxc-gateway/share"]
 
 [dependencies]
+tungstenite = { version = "0.28", features = ["rustls-tls-webpki-roots"] }
+hound = "3.5"
+base64.workspace = true
 # memfd/fcntl for the sealed approved issue body (report_cmd) and the other platform calls.
 libc.workspace = true
 oxa-http.workspace = true

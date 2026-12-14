@@ -179,6 +179,10 @@ pub struct HttpResponse {
 ///
 /// `timeout_ms` is the silence limit: no byte from the engine for that long is a `timeout`.
 pub fn http_request(r: &HttpRequest) -> Result<HttpResponse, OxaError> {
+    request_with_cancel(r, &CancelToken::new())
+}
+
+pub(crate) fn request_with_cancel(r: &HttpRequest, cancel: &CancelToken) -> Result<HttpResponse, OxaError> {
     #[cfg(not(feature = "https"))]
     if r.url.tls {
         return Err(https_disabled());
@@ -199,7 +203,7 @@ pub fn http_request(r: &HttpRequest) -> Result<HttpResponse, OxaError> {
                     total: None,
                     max_body: 16 * 1024 * 1024,
                 },
-                &CancelToken::new(),
+                cancel,
             )
             .map_err(|e| tls_error(e, false))?;
         return Ok(HttpResponse {
@@ -208,9 +212,8 @@ pub fn http_request(r: &HttpRequest) -> Result<HttpResponse, OxaError> {
             body: response.body,
         });
     }
-    let never = CancelToken::new();
-    let stream = connect(r.url, r.timeout_ms, &never)?;
-    let mut conn = Conn::new(stream, &never, r.timeout_ms, codes::TIMEOUT, codes::ENGINE_HTTP)?;
+    let stream = connect(r.url, r.timeout_ms, cancel)?;
+    let mut conn = Conn::new(stream, cancel, r.timeout_ms, codes::TIMEOUT, codes::ENGINE_HTTP)?;
     let req = build_request(r.method, r.url, r.path, r.headers, r.body)?;
     conn.write_all(&req)?;
     let (head, rest) = conn.read_head()?;

@@ -318,6 +318,8 @@ pub struct StatusModel {
     pub git_branch: Option<String>,
     pub session_name: Option<String>,
     pub model: String,
+    pub speed_tiers: bool,
+    pub auto_speed: bool,
     /// Wave D D4b: where the model runs (`local` or `cloud · <provider>`), display only.
     pub model_remote: bool,
     pub model_provider: Option<&'static str>,
@@ -525,6 +527,8 @@ pub type ReopenFn =
 /// One request to the worker thread that owns the `Session`. Each maps to one
 /// `oxa_core::Session` call; the results come back as `AgentEvent`s and [`WorkerMsg`]s.
 pub enum SessionCmd {
+    AutoSpeed,
+    Image(String),
     /// Coalesced wake for editor input. The handle binds it to the original ordinary queues;
     /// a wake left behind by a session rebind must not run the replacement's input.
     QueuedInput(oxa_core::Handle),
@@ -769,6 +773,7 @@ pub enum SelectorKind {
 /// Everything that can happen as the result of user input. Produced by the slash dispatcher
 /// (D11), the selectors (D7-D9, F7) and key handling (D1); carried out by the app loop (D1).
 pub enum AppAction {
+    Voice(String),
     /// Nothing to do.
     None,
     Session(SessionCmd),

@@ -772,11 +772,12 @@ pub(crate) fn draft_prefill(
 /// O-152: the setting that turns the boot preload off (`oxa.bootPreload: false`).
 pub const SETTING_BOOT_PRELOAD: &str = "oxa.bootPreload";
 
-/// Whether [`boot_preload`] would send a request: an empty wire, a prefill-only engine and the
+/// Whether [`boot_preload`] would send a request: a new wire or resumed local snapshot, a prefill-only engine and the
 /// preload not switched off. A caller checks this before it claims the session, so a preload
 /// that has nothing to do never shows the session as busy.
 pub(crate) fn boot_preload_applies(st: &SessionState) -> bool {
-    st.transcript.wire().is_empty()
+    (st.transcript.wire().is_empty()
+        || (st.stats.requests == 0 && !st.info.caps.remote && st.info.caps.snapshot_keep > 0))
         && st.info.prefill_only
         && st.settings.string("cacheWarming").as_deref() != Some("off")
         && st.settings.bool(SETTING_BOOT_PRELOAD, true)
@@ -789,7 +790,7 @@ pub(crate) fn boot_preload_applies(st: &SessionState) -> bool {
 /// turn 1 finds the prefix in the engine's cache. Generic: no client-specific bytes, the same
 /// request an idle prefill sends over an empty wire.
 ///
-/// Sent only when the wire is empty, the engine advertises H6 (`EngineInfo::prefill_only`),
+/// Sent for an empty wire or a resumed local session with snapshots, when the engine advertises H6 (`EngineInfo::prefill_only`),
 /// `cacheWarming` is not `off` and `oxa.bootPreload` is not `false`. User input cancels it
 /// (ENG-002). Nothing is recorded: the first chat request still expects a cold start, so a
 /// lost preload is never reported as a cache miss. Errors are one warning notice. Returns

@@ -507,3 +507,40 @@ fn slash_goal_while_busy_warns_idle_needed() {
     assert_eq!(level, Level::Warning);
     assert!(text.contains("/goal") && text.contains("idle"), "{text}");
 }
+
+#[test]
+fn speed_cycles_only_listed_siblings_and_media_stays_out_of_chat() {
+    let fx = Fx::new();
+    let mut cx = fx.cx(false, None);
+    let models = [
+        "engine-model".into(),
+        "engine-model:turbo".into(),
+        "other:fast".into(),
+    ];
+    cx.models = &models;
+    for line in ["/speed", "/speed turbo", "/model engine-model:turbo"] {
+        assert!(
+            matches!(dispatch_slash(line,&cx),Some(AppAction::Session(SessionCmd::SetModel(m))) if m=="engine-model:turbo"),
+            "{line}"
+        );
+    }
+    assert!(matches!(
+        dispatch_slash("/speed fast", &cx),
+        Some(AppAction::Notify { .. })
+    ));
+    assert!(matches!(
+        dispatch_slash("/speed auto", &cx),
+        Some(AppAction::Session(SessionCmd::AutoSpeed))
+    ));
+    assert!(
+        matches!(dispatch_slash("/image red kite",&cx),Some(AppAction::Session(SessionCmd::Image(p))) if p=="red kite")
+    );
+    assert!(matches!(dispatch_slash("/voice --ptt",&cx),Some(AppAction::Voice(p)) if p=="--ptt"));
+    cx.busy = true;
+    for line in ["/speed", "/voice", "/image red kite"] {
+        assert!(matches!(
+            dispatch_slash(line, &cx),
+            Some(AppAction::Notify { .. })
+        ));
+    }
+}

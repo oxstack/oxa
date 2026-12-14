@@ -1290,7 +1290,7 @@ fn is_engine_endpoint(base_url: &str, target: &oxa_engine::Url) -> bool {
 /// A registered tool run through the full path: its access check and the policy, then the tool
 /// (through [`pumped`], so a tool that calls the host itself is served), then `shape` (W4).
 /// Active tools first, then the hook sets' non-`Direct` tools.
-fn call_tool(
+pub(crate) fn call_tool(
     st: &mut SessionState,
     name: &str,
     args: &Value,

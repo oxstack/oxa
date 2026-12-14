@@ -220,7 +220,7 @@ impl HudParts {
             let detail = format!("{}/{}", format_tokens(used), format_tokens(n));
             Some((pct, f64::from(st.context_tokens) / f64::from(st.n_ctx), detail))
         };
-        let model = clean(&st.model);
+        let model = clean(&crate::chrome::tier_label(st));
         HudParts {
             speed: st
                 .tok_per_s

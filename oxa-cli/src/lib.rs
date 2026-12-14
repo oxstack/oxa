@@ -65,6 +65,7 @@ mod themes;
 mod update;
 mod usage_cmd;
 mod usage_log;
+mod voice;
 mod wait_probe;
 mod wipe_cmd;
 mod work_board;

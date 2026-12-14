@@ -304,6 +304,9 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
                 &mut *stdout,
             ),
             Subcommand::Status(words) => crate::status::run(&words, &dirs, &cwd, env, &mut *stdout),
+            Subcommand::Voice(words) => crate::voice::run(&words, env, &mut *stderr)
+                .map(|()| 0)
+                .map_err(|err| OxaError::new(codes::INVALID, format!("Voice failed — {err}"))),
             Subcommand::Models(words) => {
                 crate::models_cmd::run(&words, &dirs, &cwd, env, &mut *stdout, &mut *stderr)
             }
@@ -371,7 +374,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             Err(e) => return report(&mut *stderr, &e),
         };
         let (engine, catalog_notices) = match crate::in_process::select_catalog(&user_settings, &dirs, || {
-            fallback_engine(&models, &endpoint)
+            fallback_engine(&models, &endpoint, env)
         }) {
             Ok(e) => e,
             Err(e) => return report(&mut *stderr, &e),
@@ -650,6 +653,7 @@ fn open_interactive_session(base: &Built, deps: Deps, how: Open) -> Result<Sessi
 /// `reopen` closure, which builds sessions for `/new`, `/resume`, fork and import.
 #[derive(Clone)]
 struct Built {
+    media: Option<(oxa_engine::media::Media, Option<String>)>,
     lead: bool,
     status: Option<Arc<crate::status::StatusWriter>>,
     result_facts: Arc<crate::result_facts::ResultFacts>,
@@ -742,6 +746,11 @@ impl Built {
             jobs.clone(),
             bash_sandbox,
         );
+        if let Some((client, model)) = &self.media {
+            if !self.supervised_child && !self.lead {
+                tools.extend(oxa_tools::image::tools(client.clone(), model.clone()));
+            }
+        }
         if !self.supervised_child {
             let (selected, _) = oxa_core::resolve_toolset(&tools, &self.selection);
             oxa_tools::add_workflow_tools_for_workspace(
@@ -1021,6 +1030,7 @@ fn prepare(
             .map(|d| (d.level, format!("{}: {}", d.source, d.message))),
     );
     let endpoint = with_api_key(default_endpoint(&models)?, a);
+    let mut media_endpoint = None;
     // E11: a subagent child sends its requests under the parent's child hint (`child.rs`).
     let child = crate::child::ChildIdentity::from_env(env, &mut notices);
     if !crate::in_process::cloud_enabled(user_settings, dirs) {
@@ -1202,8 +1212,18 @@ fn prepare(
         (!child.nested() && mode != RunMode::Rpc).then(|| cloud_diagnostics.clone()),
         shared,
         || {
-            no_model_check(&models)?;
-            engine_with_settings(&endpoint, &settings)
+            let mut endpoint = endpoint.clone();
+            if !child.nested() && discover_endpoint(&models, &mut endpoint, env) {
+                notices.push((
+                    Level::Info,
+                    format!("Discovered local model router at {}", endpoint.base_url),
+                ));
+            } else {
+                no_model_check(&models)?;
+            }
+            let engine = engine_with_settings(&endpoint, &settings)?;
+            media_endpoint = Some(endpoint);
+            Ok(engine)
         },
     )?;
     let engine = child.wrap(engine);
@@ -1480,6 +1500,22 @@ fn prepare(
             .with_usage_log(usage_log),
     );
     let built = Built {
+        media: media_endpoint.and_then(|ep| {
+            let model = env
+                .get("OXA_IMAGE_MODEL")
+                .map(str::to_owned)
+                .or_else(|| engine.image_model());
+            if model.is_none()
+                && ep.base_url.trim_end_matches('/').trim_end_matches("/v1")
+                    != oxa_engine::LOCAL_API.trim_end_matches("/v1")
+            {
+                return None;
+            }
+            Some((
+                oxa_engine::media::Media::new(&ep.base_url, ep.api_key).ok()?,
+                model,
+            ))
+        }),
         lead: a.lead,
         status,
         result_facts,
@@ -2419,9 +2455,29 @@ fn no_model_check(models: &ModelsConfig) -> Result<(), OxaError> {
 }
 
 /// The HTTP engine for the default endpoint, unless nothing is configured.
-fn fallback_engine(models: &ModelsConfig, endpoint: &Endpoint) -> Result<Arc<dyn Engine>, OxaError> {
-    no_model_check(models)?;
-    engine_for(endpoint)
+fn fallback_engine(
+    models: &ModelsConfig,
+    endpoint: &Endpoint,
+    env: &Env,
+) -> Result<Arc<dyn Engine>, OxaError> {
+    let mut ep = endpoint.clone();
+    if !discover_endpoint(models, &mut ep, env) {
+        no_model_check(models)?;
+    }
+    engine_for(&ep)
+}
+
+/// Only probe the loopback router when the owner has not selected an endpoint.
+pub(crate) fn discover_endpoint(models: &ModelsConfig, endpoint: &mut Endpoint, env: &Env) -> bool {
+    if models.unconfigured
+        && env.get("OXA_TEST_ISOLATION").is_none()
+        && endpoint.api_key.is_none()
+        && oxa_engine::discover_local()
+    {
+        endpoint.base_url = oxa_engine::LOCAL_API.to_owned();
+        return true;
+    }
+    false
 }
 
 pub(crate) fn engine_for(endpoint: &Endpoint) -> Result<Arc<dyn Engine>, OxaError> {
@@ -3320,6 +3376,7 @@ mod session_scratch_tests {
         let base: Arc<dyn Sandbox> = Arc::new(NetSandbox::new(Arc::new(bwrap), true, false));
         let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
         let built = Built {
+            media: None,
             lead: false,
             status: None,
             result_facts: Arc::new(crate::result_facts::ResultFacts::default()),
@@ -3409,6 +3466,7 @@ mod session_scratch_tests {
         let base: Arc<dyn Sandbox> = Arc::new(NoSandbox);
         let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
         let built = Built {
+            media: None,
             lead: false,
             status: None,
             result_facts: Arc::new(crate::result_facts::ResultFacts::default()),
@@ -3525,6 +3583,7 @@ mod session_scratch_tests {
             let base: Arc<dyn Sandbox> = Arc::new(NoSandbox);
             let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
             Built {
+                media: None,
                 lead: false,
                 status: None,
                 result_facts: Arc::new(crate::result_facts::ResultFacts::default()),

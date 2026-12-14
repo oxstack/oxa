@@ -216,7 +216,9 @@ pub fn facts(st: &SessionState) -> EnvFacts {
     EnvFacts {
         locale: locale_from(|k| std::env::var(k).ok()),
         kernel: kernel(),
-        model: st.model.clone(),
+        model: oxa_proto::speed_family(&st.model, &st.info.models)
+            .unwrap_or(&st.model)
+            .to_owned(),
         n_ctx: st.info.n_ctx,
         thinking: st.thinking.as_str().to_string(),
         mode: st.mode.as_str().to_string(),

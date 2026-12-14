@@ -108,7 +108,7 @@ pub struct Stats {
     pub cache_misses: u32,
     pub compactions: u32,
     pub epochs: u32,
-    /// Tokens per second of the last reply (`predicted_n / predicted_ms`).
+    /// Last reply decode speed, from engine timings or local streaming intervals.
     pub last_tok_s: f64,
     /// T2: repair messages appended for malformed tool calls on the active branch.
     pub tool_repairs: u32,
@@ -142,6 +142,7 @@ pub struct Session {
     pub(crate) st: SessionState,
     /// O-152: the boot preload ran (or was skipped) for the session entered last.
     preloaded: bool,
+    auto_speed: bool,
 }
 
 /// The CLI-level choices of [`Session::open`]. `None` in [`enter`] means a switch inside a
@@ -327,7 +328,11 @@ impl Session {
         let mut sink = VecSink::default();
         let mut ui = HeadlessUi::default();
         enter(&mut st, how, Some(&cli), &mut sink, &mut ui)?;
-        let session = Session { st, preloaded: false };
+        let session = Session {
+            st,
+            preloaded: false,
+            auto_speed: false,
+        };
         session.bind_jobs_owner();
         sync_job_wake(&session.st);
         // The hook is always installed: `wake_job` asks the live setting, which a reload updates.
@@ -406,6 +411,9 @@ impl Session {
         sink: &mut dyn EventSink,
         ui: &mut dyn Ui,
     ) -> Result<(), OxaError> {
+        if self.auto_speed {
+            self.enable_auto_speed(sink, ui)?;
+        }
         self.prompt_turn(text, parts, false, sink, ui)
     }
 
@@ -703,6 +711,7 @@ impl Session {
         enter(&mut self.st, how, None, sink, ui)?;
         self.bind_jobs_owner();
         self.preloaded = false;
+        self.auto_speed = false;
         Ok(())
     }
 
@@ -741,16 +750,67 @@ impl Session {
             .take()
     }
 
-    /// The model this session sends its requests to (the last model switch or the opened one).
+    /// Run an operator command through the same policy as a model tool call.
+
+    pub fn run_named_tool(
+        &mut self,
+        name: &str,
+        args: &serde_json::Value,
+        sink: &mut dyn EventSink,
+        ui: &mut dyn Ui,
+    ) -> Result<(), OxaError> {
+        let _guard = self.begin()?;
+        let result = crate::host::call_tool(&mut self.st, name, args, sink, ui)?;
+        let text = result["text"].as_str().unwrap_or_default().to_owned();
+        if result["isError"] == true {
+            return Err(OxaError::new(codes::INVALID, text));
+        }
+        persist(
+            &mut self.st,
+            EntryBody::CustomMessage {
+                custom_type: name.into(),
+                content: text,
+                display: true,
+                details: result,
+            },
+            sink,
+        )?;
+        Ok(())
+    }
+    pub fn auto_speed(&self) -> bool {
+        self.auto_speed
+    }
+    /// Auto is deliberately limited to explicit plan mode. Never infer intent from prompt text.
+    pub fn enable_auto_speed(&mut self, sink: &mut dyn EventSink, ui: &mut dyn Ui) -> Result<(), OxaError> {
+        self.ensure_idle()?;
+        let base = oxa_proto::speed_family(&self.st.model, &self.st.info.models)
+            .ok_or_else(|| OxaError::new(codes::INVALID, "No speed tiers listed"))?;
+        let target = if self.st.mode == Mode::Plan {
+            let turbo = format!("{base}:turbo");
+            if self.st.info.models.contains(&turbo) {
+                turbo
+            } else {
+                format!("{base}:fast")
+            }
+        } else {
+            base.to_string()
+        };
+        if target != self.st.model {
+            switch_model(&mut self.st, &target, OverCap::Refuse, sink, ui)?;
+        }
+        self.auto_speed = true;
+        Ok(())
+    }
     pub fn model(&self) -> &str {
         &self.st.model
     }
 
-    /// Model switch = a new epoch (W3), applied now when idle. Appends `ModelChange`, then
+    /// Model switch while idle. Same-family tiers retain an identical prefix. Appends `ModelChange`, then
     /// re-reads the engine's metadata for the target and recomputes the compaction policy (X3,
     /// see [`refresh_budget`]) before the epoch opens.
     pub fn set_model(&mut self, m: &str, sink: &mut dyn EventSink) -> Result<(), OxaError> {
         self.ensure_idle()?;
+        self.auto_speed = false;
         switch_model(
             &mut self.st,
             m,
@@ -770,6 +830,7 @@ impl Session {
         ui: &mut dyn Ui,
     ) -> Result<(), OxaError> {
         self.ensure_idle()?;
+        self.auto_speed = false;
         switch_model(&mut self.st, m, over, sink, ui)
     }
 
@@ -1047,7 +1108,7 @@ impl Session {
     }
 
     /// O-152: the boot preload ([`crate::boot_preload`]), at most once per entered session and
-    /// only while its wire is empty. Front ends call it from their idle tick before the first
+    /// for a new prefix or resumed local snapshot. Front ends call it from their idle tick before the first
     /// prompt; it claims the session like a run, so a busy session is skipped (`false`).
     pub fn preload_prefix(&mut self, sink: &mut dyn EventSink, ui: &mut dyn Ui) -> bool {
         self.preload_prefix_if(sink, ui, || true)
@@ -2351,6 +2412,14 @@ pub(crate) fn switch_model(
         sink,
         ui,
     );
+    if !st.info.caps.remote
+        && oxa_proto::speed_family(m, &st.info.models)
+            .is_some_and(|base| Some(base) == oxa_proto::speed_family(&previous, &st.info.models))
+    {
+        // Recheck hook sections and tuning, retaining the wire only for identical bytes.
+        crate::epoch::open_epoch(st, "model", false, sink)?;
+        return Ok(());
+    }
     crate::epoch::open_epoch_costed(
         st,
         "model",

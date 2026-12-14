@@ -182,10 +182,10 @@ pub fn request(
             }
             _ => false,
         };
+        if generated && first_output.is_none() {
+            first_output = Some(request_started.elapsed());
+        }
         if let Some(progress) = &progress {
-            if generated && first_output.is_none() {
-                first_output = started.map(|start| start.elapsed());
-            }
             if first_text.is_none() && matches!(&ev, StreamEvent::Text(text) if !text.is_empty()) {
                 first_text = started.map(|start| start.elapsed());
             }
@@ -211,6 +211,7 @@ pub fn request(
     };
     let pre_cancelled = cancel.is_cancelled();
     let turn = engine.chat(&req, &cancel, &mut on);
+    let elapsed = request_started.elapsed();
     if let Some(progress) = &progress {
         progress.notify(
             &session,
@@ -235,6 +236,14 @@ pub fn request(
             return Err(error);
         }
     };
+    // Some local streams report token counts without decode timings. Count only
+    // intervals after first output, so queue and prefill latency never enter the HUD.
+    if opts.kind == TurnKind::Chat && !st.info.caps.remote && turn.timings.is_none() {
+        st.stats.last_tok_s = first_output
+            .and_then(|first| elapsed.checked_sub(first))
+            .filter(|d| !d.is_zero() && turn.usage.completion > 1)
+            .map_or(0.0, |d| f64::from(turn.usage.completion - 1) / d.as_secs_f64());
+    }
     if scoped {
         st.shared.settle_literal_output(max_tokens, turn.usage.completion);
     }

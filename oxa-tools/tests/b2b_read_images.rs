@@ -155,3 +155,80 @@ fn private_path_image_is_still_denied() {
     );
     assert!(!out.text.contains("9x9"), "{}", out.text);
 }
+
+#[test]
+fn generate_then_edit_pinned_png_on_configured_endpoint() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+    use std::os::unix::fs::PermissionsExt;
+    let env = TestEnv::new();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client =
+        oxa_engine::media::Media::new(&format!("http://{}/v1", listener.local_addr().unwrap()), None)
+            .unwrap();
+    let server = std::thread::spawn(move || {
+        for endpoint in ["generations", "edits"] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(&mut socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert!(reader.read_line(&mut headers).unwrap() > 0);
+            }
+            assert!(headers.starts_with(&format!("POST /v1/images/{endpoint} ")));
+            let len = headers
+                .lines()
+                .find_map(|s| s.strip_prefix("Content-Length: "))
+                .unwrap()
+                .parse::<usize>()
+                .unwrap();
+            let mut body = vec![0; len];
+            reader.read_exact(&mut body).unwrap();
+            if endpoint == "edits" {
+                assert!(headers.contains("multipart/form-data"));
+                assert!(body.windows(8).any(|chunk| chunk == b"\x89PNG\r\n\x1a\n"));
+            } else {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["prompt"],
+                    "kite"
+                );
+            }
+            let response =
+                json!({"data":[{"b64_json":base64::engine::general_purpose::STANDARD.encode(png(8,8,0))}]})
+                    .to_string();
+            write!(
+                socket,
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{response}",
+                response.len()
+            )
+            .unwrap();
+        }
+    });
+    let cwd = env.work();
+    let out = cwd.join("output");
+    let pins = [(out.clone(), out.clone())];
+    let cx = ToolCtx {
+        checked: &pins,
+        cwd: &cwd,
+        spill_dir: &env.tmp(),
+        sandbox: &NoSandbox,
+        mode: Mode::Workspace,
+        cancel: &CancelToken::new(),
+        env: &[],
+        tune: ToolTune::default(),
+        hidden: None,
+    };
+    let mut args = json!({"prompt":"kite"});
+    for tool in oxa_tools::image::tools(client, Some("studio".into())) {
+        let access = tool.access(&args, &cx).unwrap();
+        assert!(matches!(&access[0],oxa_proto::Access::Write(p) if p==&out));
+        let result = tool.run(&args, &cx, &mut |_| {});
+        assert!(!result.is_error, "{}", result.text);
+        let meta: serde_json::Value = serde_json::from_str(&result.text).unwrap();
+        let path = cwd.join(meta["path"].as_str().unwrap());
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read(&path).unwrap(), png(8, 8, 0));
+        args["image"] = meta["path"].clone();
+    }
+    server.join().unwrap();
+    assert_eq!(fs::read_dir(out).unwrap().count(), 2);
+}

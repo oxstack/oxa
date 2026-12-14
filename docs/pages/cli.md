@@ -111,6 +111,7 @@ Commands take the place of the message. They do not start a session.
 | `oxa login chatgpt --experimental [--paste] [--replace]` | explicit owner-only native ChatGPT sign-in |
 | `oxa logout chatgpt` | remove the private ChatGPT token record |
 | `oxa status <session-id\|session-file> [--session-dir <dir>]` | read a saved session's progress and stall signal without contacting an engine |
+| `oxa voice [--model ID] [--ptt]` | [realtime audio, WAV input and output, speech and transcription](oxe.md#voice) |
 | `oxa models [--json] [search]` | list the local and cloud models this install can serve — where each runs, its limits and which one is the default; `--json` prints one `oxa_models` object, and a search word filters by place, provider or model name; reads no key and no ledger, runs no model |
 | `oxa send [--follow-up] <session-id> <text\|-> [--wait SECONDS]` | send one message to the session's TUI, RPC owner, headless goal run or a running `oxa work` worker (which takes it at its next turn boundary): a steer for its next tool boundary, or with `--follow-up` a follow-up for the end of its turn; `-` reads standard input. Prints one JSON line `{"id":<message-id>,"outcome":"queued"\|"delivered"\|"not_delivered"}`. With `--wait` the command waits up to that many seconds for the owner to take the file: `delivered` exits 0, `not_delivered` exits 3 |
 | `oxa send <session-id> --retry <message-id> [--wait SECONDS]` | check the same message again without publishing it a second time (same receipt line and exit codes) |
@@ -360,6 +361,7 @@ Every boolean variable takes the same eight words, in any case: `1`, `true`, `ye
 | Variable | Meaning |
 |---|---|
 | `OXA_ENGINE_URL` | engine endpoint for the default model entry, for an engine you started yourself (`oxe-server` listens on `http://127.0.0.1:8080` by default). With no `OXA_ENGINE_URL`, no `models.json` endpoint and no model configured, oxa dials nothing and says to configure a cloud key or run `oxa local add` |
+| `OXA_IMAGE_MODEL` | image generation and editing model at the selected HTTP endpoint |
 | `OXA_AGENT_DIR` | agent directory. Default `~/.oxa/agent`; `~` is expanded |
 | `OXA_LEAD_BOARD_LOG` | owner-selected absolute path to a private local board sample log; missing or refused data stays unavailable |
 | `OXA_SESSION_DIR` | session storage; `--session-dir` wins over it |

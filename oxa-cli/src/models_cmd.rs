@@ -109,7 +109,7 @@ fn catalog(dirs: &Dirs, cwd: &Path, env: &Env, err: &mut dyn Write) -> Result<Ca
             .iter()
             .map(|d| (d.level, format!("{}: {}", d.source, d.message))),
     );
-    let endpoint = default_endpoint(&models)?;
+    let mut endpoint = default_endpoint(&models)?;
     let user = Settings::load(dirs, cwd, false);
     let mut routes = BTreeMap::new();
     if let Some(local) = user.get("oxa.local.models").and_then(Value::as_object) {
@@ -126,7 +126,10 @@ fn catalog(dirs: &Dirs, cwd: &Path, env: &Env, err: &mut dyn Write) -> Result<Ca
                 .map(|provider| (id.clone(), (true, provider.to_owned())))
         }));
     }
-    let (engine, notices) = crate::in_process::select_catalog(&user, dirs, || engine_for(&endpoint))?;
+    let (engine, notices) = crate::in_process::select_catalog(&user, dirs, || {
+        crate::dispatch::discover_endpoint(&models, &mut endpoint, env);
+        engine_for(&endpoint)
+    })?;
     write_diagnostics(err, notices.into_iter().map(|text| (Level::Info, text)));
     Ok(Catalog {
         engine,

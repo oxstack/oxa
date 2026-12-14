@@ -594,6 +594,8 @@ pub struct HttpEngine {
     /// in the last [`Engine::info`] of this endpoint. Shared by the clones of this engine.
     cancel_ok: Arc<AtomicBool>,
     standard: Arc<AtomicBool>,
+    prompt_cache_key: Arc<AtomicBool>,
+    image_model: Arc<Mutex<Option<String>>>,
     compatible_model: crate::info::CompatibleModel,
     use_max_completion_tokens: bool,
     /// Reuse a discovery catalog for the next named lookup, typically startup model selection.
@@ -621,6 +623,8 @@ impl HttpEngine {
             connect_retries: 2,
             cancel_ok: Arc::new(AtomicBool::new(false)),
             standard: Arc::new(AtomicBool::new(standard)),
+            prompt_cache_key: Arc::default(),
+            image_model: Arc::default(),
             compatible_model: Default::default(),
             use_max_completion_tokens: false,
             catalog: Arc::default(),
@@ -715,6 +719,9 @@ impl HttpEngine {
 }
 
 impl Engine for HttpEngine {
+    fn image_model(&self) -> Option<String> {
+        self.image_model.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError> {
         if let Some(info) = &self.managed_model {
             self.check_managed_model(target)?;
@@ -738,7 +745,11 @@ impl Engine for HttpEngine {
             handshake,
             standard,
             catalog,
+            prompt_cache_key,
+            image_model,
         } = discovery;
+        *self.image_model.lock().unwrap_or_else(|p| p.into_inner()) = image_model;
+        self.prompt_cache_key.store(prompt_cache_key, Ordering::Relaxed);
         self.standard.store(standard, Ordering::Relaxed);
         self.cancel_ok.store(cancel, Ordering::SeqCst);
         if target.is_none() {
@@ -803,6 +814,15 @@ impl Engine for HttpEngine {
         };
         let mut body = Vec::new();
         write_body(r, dialect, self.use_max_completion_tokens, &mut body);
+        if dialect == ChatDialect::Oxe
+            && self.prompt_cache_key.load(Ordering::Relaxed)
+            && !r.hints.session.is_empty()
+        {
+            body.pop();
+            body.extend_from_slice(b",\"prompt_cache_key\":");
+            write_json_str(r.hints.session, &mut body);
+            body.push(b'}');
+        }
         let path = CHAT_PATH;
         #[cfg(feature = "managed-native-wires")]
         let (path, visible) = if let Some(native) = &self.managed_native {

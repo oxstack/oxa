@@ -60,6 +60,7 @@ pub enum Subcommand {
     /// `oxa models [--json] [search]`: the words after `models`. Known words are never
     /// prompts (#1542).
     Models(Vec<String>),
+    Voice(Vec<String>),
     /// `oxa local add <model.gguf> ..`: the words after `local`.
     Local(Vec<String>),
     /// O-152: `oxa identity [--refresh] [--offline]`.
@@ -278,6 +279,9 @@ const COMMANDS: &[(&str, &str)] = &[
     (
         "oxa share serve --model ALIAS",
         "Serve selected native local models to authenticated guest devices",
+    ),
+    (
+        "oxa voice [--model ID] [--ptt]", "Stream microphone audio or use --input-wav and --output-wav",
     ),
     (
         "oxa status <session-id|session-file>",
@@ -587,6 +591,7 @@ fn subcommand(word: &str, rest: &[String]) -> Result<Option<Subcommand>, OxaErro
         "wipe" => Subcommand::Wipe(rest.to_vec()),
         "send" => Subcommand::Send(rest.to_vec()),
         "status" => Subcommand::Status(rest.to_vec()),
+        "voice" => Subcommand::Voice(rest.to_vec()),
         "models" => Subcommand::Models(rest.to_vec()),
         "work" => Subcommand::Work(rest.to_vec()),
         "auth" => return Err(OxaError::unsupported("the auth command")),
