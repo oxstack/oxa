@@ -26,12 +26,13 @@ pub(crate) struct ModelSelection<'a> {
     pub pattern: Option<&'a str>,
     pub scope: &'a [String],
     pub endpoint: &'a str,
+    pub explicit_http: bool,
     pub owner_selected: bool,
 }
 
 enum SelectPurpose<'a> {
     Model(ModelSelection<'a>),
-    Inventory,
+    Inventory { explicit_http: bool },
 }
 
 pub(crate) fn credential_path(dirs: &Dirs) -> std::path::PathBuf {
@@ -109,6 +110,7 @@ pub(crate) fn select(
     effective: &Settings,
     dirs: &Dirs,
     requested: Option<&str>,
+    explicit_http: bool,
     http: impl FnOnce() -> Result<Arc<dyn Engine>, OxaError>,
 ) -> Result<Arc<dyn Engine>, OxaError> {
     select_observed(
@@ -119,6 +121,7 @@ pub(crate) fn select(
             pattern: requested,
             scope: &[],
             endpoint: "",
+            explicit_http,
             owner_selected: requested.is_some(),
         },
         None,
@@ -222,6 +225,7 @@ fn go_state(user: &Settings, dirs: &Dirs) -> ProviderState {
 
 pub(crate) fn select_catalog(
     user: &Settings,
+    explicit_http: bool,
     dirs: &Dirs,
     http: impl FnOnce() -> Result<Arc<dyn Engine>, OxaError>,
 ) -> Result<Selected, OxaError> {
@@ -229,7 +233,7 @@ pub(crate) fn select_catalog(
         user,
         user,
         dirs,
-        SelectPurpose::Inventory,
+        SelectPurpose::Inventory { explicit_http },
         None,
         SharedEngines::default(),
         http,
@@ -274,6 +278,15 @@ fn select_for(
     shared: SharedEngines,
     http: impl FnOnce() -> Result<Arc<dyn Engine>, OxaError>,
 ) -> Result<Selected, OxaError> {
+    // An explicit engine owns the entire session, including inventory and media.
+    // Do not read cloud credentials or launch native discovery for this transport.
+    let explicit_http = match &purpose {
+        SelectPurpose::Model(selection) => selection.explicit_http,
+        SelectPurpose::Inventory { explicit_http } => *explicit_http,
+    };
+    if explicit_http {
+        return http().map(|engine| (engine, Vec::new()));
+    }
     // A provider key or the ChatGPT sign-in is the owner's switch: see `catalog`.
     let keyed_user = catalog::with_keyed_defaults(user, dirs);
     let user = &*keyed_user;
@@ -285,7 +298,7 @@ fn select_for(
             selection.owner_selected,
             false,
         ),
-        SelectPurpose::Inventory => (None, &[][..], "", false, true),
+        SelectPurpose::Inventory { .. } => (None, &[][..], "", false, true),
     };
     let local_engine = || match shared.local {
         Some(engine) => Ok(engine as Arc<dyn Engine>),

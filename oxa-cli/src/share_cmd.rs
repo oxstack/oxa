@@ -455,6 +455,7 @@ mod tests {
                 pattern: Some("synthetic"),
                 scope: &[],
                 endpoint: "",
+                explicit_http: false,
                 owner_selected: true,
             },
             None,

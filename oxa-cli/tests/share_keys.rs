@@ -955,7 +955,7 @@ finally:
         let output = Command::new("python3")
             .args(["-I", "-c", PTY_STATUS, env!("CARGO_BIN_EXE_oxa"), mode])
             .env_clear()
-            .envs(env.envs("http://127.0.0.1:9"))
+            .envs(env.native_envs())
             .env("TERM", "xterm-256color")
             .current_dir(env.work())
             .output()

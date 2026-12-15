@@ -63,7 +63,7 @@ fn write_key(env: &TestEnv, text: &str) {
     file.write_all(text.as_bytes()).unwrap();
 }
 fn run(env: &TestEnv, args: &[&str], trace: Option<&Path>) -> Output {
-    run_to(env, "http://127.0.0.1:9", args, trace)
+    run_to(env, "", args, trace)
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn native_rpc_session_cost_is_unknown_after_priced_settlement() {
     let mut child = Command::new(env!("CARGO_BIN_EXE_oxa"))
         .current_dir(env.work())
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"))
+        .envs(env.native_envs())
         .args([
             "--mode",
             "rpc",
@@ -371,7 +371,7 @@ fn native_credentials_diagnostic_is_not_forwarded_from_supervised_children() {
         .args(["--no-session", "--no-tools", "-p", "TEST"])
         .current_dir(env.work())
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"))
+        .envs(env.native_envs())
         .env("OXA_SUBAGENT_DEPTH", "1")
         .output()
         .unwrap();
@@ -921,16 +921,13 @@ fn invalid_enabled_factory_refuses_without_http_fallback() {
         "oxa":{"engine":{"inProcessCloud":true},"cloud":{}}})
         .to_string(),
     );
-    let http = FakeServer::start(vec![ScriptTurn::text("unexpected fallback")], FakeOpts::default()).unwrap();
-    let result = run_to(
+    let result = run(
         &env,
-        &http.url(),
         &["--no-session", "--no-tools", "-p", "Synthetic prompt"],
         None,
     );
     assert!(!result.status.success());
     assert!(String::from_utf8_lossy(&result.stderr).contains("Invalid user cloud configuration"));
-    assert!(http.requests().is_empty());
 }
 
 const RECOMMENDED: &str = "anthropic/claude-haiku-5-5";
@@ -1016,16 +1013,14 @@ fn composed_factory_lists_all_configured_providers_without_credentials_or_http()
                 "subscription_limits":{"daily_requests":3,"daily_tokens":100000}}}})
         .to_string(),
     );
-    let http = FakeServer::start(vec![], FakeOpts::default()).unwrap();
-    let result = run_to(&env, &http.url(), &["--list-models"], None);
+    let result = run(&env, &["--list-models"], None);
     success(&result);
     let output = String::from_utf8_lossy(&result.stdout);
     for provider in ["anthropic", "openrouter", "openai", "chatgpt"] {
         assert!(output.contains(&format!("synthetic-{provider}")), "{output}");
         assert!(!output.contains(&format!("{provider}/")), "{output}");
     }
-    assert_eq!(http.hits("GET", "/v1/models"), 0);
-    assert!(http.requests().is_empty());
+
     assert!(!key_path(&env).exists());
     assert!(!env.home().join(".config/oxc/llm/chatgpt-auth.json").exists());
     assert!(!env.home().join(".oxa/agent/cloud-ledger").exists());

@@ -9,6 +9,23 @@ $ oxa models
 $ oxa --model qwen4-35b-a3b-local
 ```
 
+`OXA_ENGINE_URL` wins first. If unset, Oxa uses the default HTTP endpoint in
+`~/.oxa/agent/models.json` (or the first valid endpoint if no default matches).
+Either choice selects that engine for the session and model listings, even with
+cloud keys or native local models configured. To make OXE the default, use
+
+```json
+{
+  "default": "oxe",
+  "providers": {
+    "oxe": {"baseUrl": "http://127.0.0.1:8090/v1", "api": "openai-completions"}
+  }
+}
+```
+
+With neither setting, native local and cloud routing keeps priority over the
+loopback probe. A missing model on an explicit engine never triggers cloud fallback.
+
 The ordinary OpenAI-compatible engine path remains available. Remote endpoints need
 the owner's remote-engine setting and are unavailable offline. Configure credentials
 in [models.json](settings.md). Oxa separates image, realtime, audio, transcription
