@@ -184,9 +184,14 @@ fn generate_then_edit_pinned_png_on_configured_endpoint() {
             let mut body = vec![0; len];
             reader.read_exact(&mut body).unwrap();
             if endpoint == "edits" {
+                assert!(String::from_utf8_lossy(&body).contains("\r\n\r\nflux2-klein:turbo\r\n"));
                 assert!(headers.contains("multipart/form-data"));
                 assert!(body.windows(8).any(|chunk| chunk == b"\x89PNG\r\n\x1a\n"));
             } else {
+                assert_eq!(
+                    serde_json::from_slice::<serde_json::Value>(&body).unwrap()["model"],
+                    "flux2-klein"
+                );
                 assert_eq!(
                     serde_json::from_slice::<serde_json::Value>(&body).unwrap()["prompt"],
                     "kite"
@@ -218,7 +223,14 @@ fn generate_then_edit_pinned_png_on_configured_endpoint() {
         hidden: None,
     };
     let mut args = json!({"prompt":"kite"});
-    for tool in oxa_tools::image::tools(client, Some("studio".into())) {
+    for tool in oxa_tools::image::tools(
+        client,
+        Some("flux2-klein".into()),
+        vec!["ideogram-46:fast".into(), "flux2-klein:fast".into()],
+    ) {
+        assert!(tool.spec().description.ends_with(
+            "Models: flux2-klein:fast, ideogram-46:fast. Omit model for the default (flux2-klein)."
+        ));
         let access = tool.access(&args, &cx).unwrap();
         assert!(matches!(&access[0],oxa_proto::Access::Write(p) if p==&out));
         let result = tool.run(&args, &cx, &mut |_| {});
@@ -227,6 +239,7 @@ fn generate_then_edit_pinned_png_on_configured_endpoint() {
         let path = cwd.join(meta["path"].as_str().unwrap());
         assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
         assert_eq!(fs::read(&path).unwrap(), png(8, 8, 0));
+        args["model"] = json!("flux2-klein:turbo");
         args["image"] = meta["path"].clone();
     }
     server.join().unwrap();

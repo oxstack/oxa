@@ -77,8 +77,9 @@ the request phase. It cannot confirm a memory transition without server telemetr
 
 The model can also call `edit_image` with a PNG path in `image` and a `prompt`.
 Both tools accept an optional `model` and create a fresh owner-only PNG in
-`output/`. Editing sends the input PNG to the configured engine. Use
-`OXA_IMAGE_MODEL` to specify a model on endpoints without image catalog metadata.
+`output/`. Editing sends the input PNG to the configured engine. Oxa prefers advertised
+`:fast` image models and lists one choice per family in both tool descriptions.
+Set `OXA_IMAGE_MODEL` to override the default. An explicit tool `model` takes precedence.
 The endpoint must support JSON generations or multipart edits and return
 `data[0].b64_json` containing PNG bytes. URL-only responses are unsupported.
 An explicit tool allowlist must include the desired tools.

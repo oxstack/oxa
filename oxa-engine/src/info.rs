@@ -310,7 +310,7 @@ pub(crate) struct CompatibleModel {
 
 pub(crate) struct HttpDiscovery {
     pub prompt_cache_key: bool,
-    pub image_model: Option<String>,
+    pub image_models: Vec<String>,
     pub info: EngineInfo,
     pub cancel: bool,
     pub handshake: Option<String>,
@@ -379,15 +379,12 @@ pub(crate) fn fetch_info_full(
         cancel,
         handshake,
         prompt_cache_key,
-        image_model: image_model(&models),
+        image_models: crate::media::image_models(&models),
         standard: false,
         catalog: None,
     })
 }
 
-fn image_model(models: &Value) -> Option<String> {
-    crate::media::select_model(models, &["image"])
-}
 fn chat_row(row: &Value) -> bool {
     !matches!(
         row["kind"].as_str(),
@@ -442,7 +439,7 @@ fn compatible_discovery(
         handshake: None,
         standard: !local_router(url, &models),
         prompt_cache_key: false,
-        image_model: image_model(&models),
+        image_models: crate::media::image_models(&models),
         catalog: Some(models),
     })
 }

@@ -1,5 +1,6 @@
-//! Owner-invoked updates from Oxa's stable GitHub release assets.
+//! Owner-invoked updates from Oxa's GitHub release assets.
 use oxa_proto::{codes, OxaError};
+use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::fs::{self, OpenOptions};
@@ -17,7 +18,47 @@ struct Manifest {
     sha256: String,
 }
 
-pub(crate) fn run(check: bool, out: &mut dyn Write) -> Result<i32, OxaError> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Channel {
+    Stable,
+    Dev,
+}
+
+impl Channel {
+    fn installed(current: &Version) -> Self {
+        if current.pre.as_str().starts_with("dev.") {
+            Self::Dev
+        } else {
+            Self::Stable
+        }
+    }
+
+    fn accepts(self, version: &Version) -> bool {
+        match self {
+            Self::Stable => version.pre.is_empty() && version.build.is_empty(),
+            Self::Dev => version
+                .pre
+                .as_str()
+                .strip_prefix("dev.")
+                .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())),
+        }
+    }
+}
+
+fn available(existing: &Version, latest: &Version, channel: Channel) -> bool {
+    // An explicit channel switch may move backwards in SemVer order.
+    if Channel::installed(existing) != channel {
+        return true;
+    }
+    match latest.cmp_precedence(existing) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        // SHA strings have no temporal ordering. The rolling manifest identifies the published rebuild.
+        std::cmp::Ordering::Equal => channel == Channel::Dev && latest.build != existing.build,
+    }
+}
+
+pub(crate) fn run(check: bool, channel: Option<Channel>, out: &mut dyn Write) -> Result<i32, OxaError> {
     oxa_proto::check_online("checking the Oxa release channel")?;
     let platform = match (std::env::consts::OS, std::env::consts::ARCH) {
         ("linux", "x86_64") => "linux-x86_64",
@@ -32,6 +73,7 @@ pub(crate) fn run(check: bool, out: &mut dyn Write) -> Result<i32, OxaError> {
         platform,
         oxa_proto::BUILD_VERSION,
         check,
+        channel,
         download,
         out,
     )
@@ -42,6 +84,7 @@ fn update(
     platform: &str,
     current: &str,
     check: bool,
+    channel: Option<Channel>,
     mut fetch: impl FnMut(&str, usize) -> Result<Vec<u8>, OxaError>,
     out: &mut dyn Write,
 ) -> Result<i32, OxaError> {
@@ -50,13 +93,19 @@ fn update(
         return Err(invalid("the installed Oxa executable is not a regular file"));
     }
     let asset = format!("oxa-{platform}");
-    let manifest_url = format!("{RELEASES}/latest/download/{asset}.json");
+    let existing = Version::parse(current).map_err(|_| invalid("unrecognized installed Oxa version"))?;
+    let channel = channel.unwrap_or_else(|| Channel::installed(&existing));
+    let manifest_url = match channel {
+        Channel::Stable => format!("{RELEASES}/latest/download/{asset}.json"),
+        Channel::Dev => format!("{RELEASES}/download/dev/{asset}.json"),
+    };
     let manifest: Manifest = serde_json::from_slice(&fetch(&manifest_url, 4096)?)
         .map_err(|_| invalid("invalid Oxa release manifest"))?;
-    let latest = version(&manifest.version).ok_or_else(|| invalid("invalid stable release version"))?;
-    let existing = version(current.split(['-', '+']).next().unwrap_or(current))
-        .ok_or_else(|| invalid("unrecognized installed Oxa version"))?;
-    if latest <= existing {
+    let latest = Version::parse(&manifest.version)
+        .ok()
+        .filter(|v| channel.accepts(v))
+        .ok_or_else(|| invalid("invalid release version for the selected channel"))?;
+    if !available(&existing, &latest, channel) {
         writeln!(out, "Oxa {current} is up to date.").map_err(|e| OxaError::io("write output", &e))?;
         return Ok(0);
     }
@@ -69,7 +118,10 @@ fn update(
         .map_err(|e| OxaError::io("write output", &e))?;
         return Ok(0);
     }
-    let binary_url = format!("{RELEASES}/download/v{}/{asset}", manifest.version);
+    let binary_url = match channel {
+        Channel::Stable => format!("{RELEASES}/download/v{latest}/{asset}"),
+        Channel::Dev => format!("{RELEASES}/download/dev/{asset}"),
+    };
     let binary = fetch(&binary_url, MAX_BINARY_BYTES)?;
     if binary.is_empty() || format!("{:x}", Sha256::digest(&binary)) != manifest.sha256 {
         return Err(invalid(
@@ -92,17 +144,6 @@ fn update(
     writeln!(out, "Updated Oxa from {current} to {}.", manifest.version)
         .map_err(|e| OxaError::io("write output", &e))?;
     Ok(0)
-}
-
-fn version(text: &str) -> Option<[u64; 3]> {
-    let parts: Vec<u64> = text
-        .split('.')
-        .map(|part| {
-            let n: u64 = part.parse().ok()?;
-            (n.to_string() == part).then_some(n)
-        })
-        .collect::<Option<_>>()?;
-    parts.try_into().ok()
 }
 
 fn download(url: &str, limit: usize) -> Result<Vec<u8>, OxaError> {
@@ -226,6 +267,7 @@ mod tests {
                 "test-platform",
                 "1.0.0",
                 check,
+                None,
                 |url, _| {
                     calls.push(url.to_owned());
                     Ok(if url.ends_with(".json") {
@@ -239,6 +281,10 @@ mod tests {
                 &mut out,
             );
             assert_eq!(result.is_ok(), valid);
+            assert_eq!(
+                calls[0],
+                format!("{RELEASES}/latest/download/oxa-test-platform.json")
+            );
             assert_eq!(calls.len(), if check { 1 } else { 2 });
             if !check {
                 assert!(calls[1].ends_with("/download/v1.2.3/oxa-test-platform"));
@@ -253,6 +299,7 @@ mod tests {
             "test-platform",
             "1.3.0",
             false,
+            None,
             |url, _| {
                 assert!(url.ends_with(".json"));
                 Ok(serde_json::to_vec(&manifest).unwrap())
@@ -260,5 +307,92 @@ mod tests {
             &mut out
         )
         .is_ok());
+    }
+
+    #[test]
+    fn semver_and_published_dev_rebuilds() {
+        assert!(Version::parse("0.2.2-dev.176+ca2c457")
+            .unwrap()
+            .cmp_precedence(&Version::new(0, 2, 2))
+            .is_lt());
+        for (from, to, expected) in [
+            ("0.2.2-dev.176+ca2c457", "0.2.2", true),
+            ("0.2.3-dev.9", "0.2.3-dev.10", true),
+            ("0.2.3-dev.10", "0.2.3-dev.11", true),
+            ("0.2.3-dev.11+abc", "0.2.3-dev.11+abc", false),
+            ("0.2.3-dev.11+def", "0.2.3-dev.11+abc", true),
+            ("0.2.3-dev.11+abc", "0.2.3-dev.10+def", false),
+            ("0.2.3", "0.2.2", false),
+        ] {
+            let installed = Version::parse(from).unwrap();
+            let latest = Version::parse(to).unwrap();
+            assert_eq!(
+                available(&installed, &latest, Channel::installed(&latest)),
+                expected,
+                "{from} -> {to}"
+            );
+        }
+        assert!(!Channel::Dev.accepts(&Version::parse("1.2.3-dev.bad").unwrap()));
+        assert!(!Channel::Stable.accepts(&Version::parse("1.2.3-dev.1").unwrap()));
+    }
+
+    #[test]
+    fn follows_dev_and_switches_channels_even_to_lower_versions() {
+        let env = oxa_fake::TestEnv::new();
+        let path = env.write("oxa", "installed");
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();
+        let bytes = b"#!/bin/sh\nexit 0\n";
+        for (from, channel, to, manifest, binary) in [
+            (
+                "0.2.3-dev.10",
+                None,
+                "0.2.3-dev.11+abc",
+                "download/dev",
+                "download/dev",
+            ),
+            (
+                "0.2.3",
+                Some(Channel::Dev),
+                "0.2.3-dev.11+abc",
+                "download/dev",
+                "download/dev",
+            ),
+            (
+                "0.2.3-dev.10",
+                Some(Channel::Stable),
+                "0.2.2",
+                "latest/download",
+                "download/v0.2.2",
+            ),
+        ] {
+            let mut calls = Vec::new();
+            update(
+                &path,
+                "test",
+                from,
+                false,
+                channel,
+                |url, _| {
+                    calls.push(url.to_owned());
+                    Ok(if url.ends_with(".json") {
+                        serde_json::to_vec(
+                            &serde_json::json!({"version":to,"sha256":format!("{:x}",Sha256::digest(bytes))}),
+                        )
+                        .unwrap()
+                    } else {
+                        bytes.to_vec()
+                    })
+                },
+                &mut Vec::new(),
+            )
+            .unwrap();
+            assert_eq!(
+                calls,
+                [
+                    format!("{RELEASES}/{manifest}/oxa-test.json"),
+                    format!("{RELEASES}/{binary}/oxa-test")
+                ]
+            );
+        }
     }
 }

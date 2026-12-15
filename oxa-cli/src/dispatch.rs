@@ -719,15 +719,16 @@ impl Built {
             if self.supervised_child || self.lead {
                 return Vec::new();
             }
-            let model = configured.clone().or_else(|| engine.image_model());
-            if model.is_none()
+            let choices = engine.image_models();
+            if configured.is_none()
+                && choices.is_empty()
                 && ep.base_url.trim_end_matches('/').trim_end_matches("/v1")
                     != oxa_engine::LOCAL_API.trim_end_matches("/v1")
             {
                 return Vec::new();
             }
             oxa_engine::media::Media::new(&ep.base_url, ep.api_key.clone())
-                .map(|client| oxa_tools::image::tools(client, model))
+                .map(|client| oxa_tools::image::tools(client, configured.clone(), choices))
                 .unwrap_or_default()
         })
     }
@@ -3127,6 +3128,11 @@ mod model_limits_tests {
 
     #[test]
     fn unscoped_http_session_discovers_image_tools_before_first_epoch() {
+        check_image_session(None, "flux2-klein:fast");
+        check_image_session(Some("flux2-klein"), "flux2-klein");
+    }
+
+    fn check_image_session(configured: Option<&str>, expected_model: &'static str) {
         use std::io::BufRead;
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
@@ -3145,12 +3151,12 @@ mod model_limits_tests {
                     }
                 }
                 let body = if request.starts_with("GET") {
-                    r#"{"data":[{"id":"chat"},{"id":"paint","kind":"image"}]}"#
+                    r#"{"data":[{"id":"chat"},{"id":"ideogram-46:fast","kind":"image"},{"id":"flux2-klein","kind":"image"},{"id":"flux2-klein:turbo","kind":"image"},{"id":"flux2-klein:fast","kind":"image"}]}"#
                 } else {
                     let mut buf = vec![0; length];
                     reader.read_exact(&mut buf).unwrap();
                     let args: Value = serde_json::from_slice(&buf).unwrap();
-                    assert_eq!(args["model"], "paint");
+                    assert_eq!(args["model"], expected_model);
                     assert_eq!(args["prompt"], "red kite");
                     r#"{"data":[{"b64_json":"iVBORw0KGgo="}]}"#
                 };
@@ -3164,7 +3170,12 @@ mod model_limits_tests {
         });
         let test = oxa_fake::TestEnv::new();
         let url = format!("http://{addr}/v1");
-        let env = Env::from_pairs(&[("HOME", test.home().to_str().unwrap()), ("OXA_ENGINE_URL", &url)]);
+        let home = test.home();
+        let mut pairs = vec![("HOME", home.to_str().unwrap()), ("OXA_ENGINE_URL", url.as_str())];
+        if let Some(id) = configured {
+            pairs.push(("OXA_IMAGE_MODEL", id));
+        }
+        let env = Env::from_pairs(&pairs);
         let dirs = dirs_from_env(&env, None).unwrap();
         let mut args = parse_args(&[], &[]).unwrap();
         let prep = prepare(

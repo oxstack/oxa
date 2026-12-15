@@ -48,7 +48,15 @@ The terminal client can use cloud providers or an engine you configure. See [mac
 
 ## Updating and removing Oxa
 
-`oxa update` installs the latest stable standalone release over the running executable. `oxa update --check` reports the available version without installing it. Self-update requires `curl` and permission to write beside the executable. It reads the release manifest over HTTPS and checks the downloaded executable’s SHA-256 before starting the downloaded executable with `--version` and replacing the installed file. GitHub’s release access controls establish who can publish assets. The previous executable stays in place if verification or installation fails.
+`oxa update` follows the installed build’s channel. Versions containing `-dev.` follow the [rolling dev prerelease](https://github.com/oxstack/oxa/releases/tag/dev) from green pushes to `main`. Other builds follow stable releases.
+
+```console
+$ oxa update --check --channel dev
+$ oxa update --self --channel dev
+$ oxa update --self --channel stable
+```
+
+Switching channels explicitly can install a lower version. Subsequent updates follow the newly installed channel. Within dev, a higher run number or a replacement commit for the same run identifies a new build. `oxa update --check` reports the available version without installing it. Self-update requires `curl` and permission to write beside the executable. It reads the release manifest over HTTPS and checks the downloaded executable’s SHA-256 before starting the downloaded executable with `--version` and replacing the installed file. GitHub’s release access controls establish who can publish assets. The previous executable stays in place if verification or installation fails.
 
 Use `oxa update --extensions` for declared packages, `oxa update <source>` for one package, or `oxa update --all` for the executable and packages. If your install is managed by a package manager, use that package manager to update it. For a source checkout, build and install the revision you want.
 

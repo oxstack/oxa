@@ -79,6 +79,9 @@ pub fn multipart(
     (format!("multipart/form-data; boundary={boundary}"), body)
 }
 pub(crate) fn select_model(data: &Value, kinds: &[&str]) -> Option<String> {
+    if kinds == ["image"] {
+        return image_models(data).into_iter().next();
+    }
     data["data"]
         .as_array()
         .into_iter()
@@ -87,4 +90,41 @@ pub(crate) fn select_model(data: &Value, kinds: &[&str]) -> Option<String> {
         .filter_map(|r| r["id"].as_str())
         .min_by_key(|id| id.ends_with(":fast") || id.ends_with(":turbo"))
         .map(String::from)
+}
+
+/// Prefer fast over reference, keeping turbo as a fallback for turbo-only families.
+pub(crate) fn image_models(data: &Value) -> Vec<String> {
+    let mut families = std::collections::BTreeMap::new();
+    for row in data["data"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| r["kind"] == "image")
+    {
+        let Some(id) = row["id"].as_str() else { continue };
+        let (family, rank) = match id.rsplit_once(':') {
+            Some((family, "fast")) => (family, 0),
+            Some((family, "turbo")) => (family, 2),
+            _ => (id, 1),
+        };
+        let choice = families.entry(family).or_insert((rank, id));
+        *choice = (*choice).min((rank, id));
+    }
+    let mut choices: Vec<_> = families.into_values().collect();
+    choices.sort_unstable();
+    choices.into_iter().map(|(_, id)| id.to_owned()).collect()
+}
+
+#[test]
+fn image_tiers_are_independent_of_catalog_order() {
+    let mut rows = ["flux2-klein", "flux2-klein:fast", "flux2-klein:turbo"]
+        .map(|id| serde_json::json!({"kind":"image","id":id}));
+    for _ in 0..3 {
+        let data = serde_json::json!({"data": rows});
+        assert_eq!(
+            select_model(&data, &["image"]).as_deref(),
+            Some("flux2-klein:fast")
+        );
+        rows.rotate_left(1);
+    }
 }
