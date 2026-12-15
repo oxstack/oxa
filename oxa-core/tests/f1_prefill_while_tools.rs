@@ -723,6 +723,41 @@ fn abort_cancels_an_in_flight_prefill_at_once() {
 }
 
 #[test]
+fn named_tool_is_foreground_and_receives_the_interrupt() {
+    let _g = serial(SHORT);
+    let env = TestEnv::new();
+    let handle = Arc::new(std::sync::OnceLock::<oxa_core::Handle>::new());
+    let observer = handle.clone();
+    let until: Until = Arc::new(move |cx| {
+        // Like Ctrl+C/Escape, only abort if the handle reports foreground work.
+        let handle = observer.get().unwrap();
+        assert!(!cx.cancel.is_cancelled());
+        if handle.is_running() {
+            handle.abort();
+        }
+    });
+    let mut session = open(
+        &env,
+        Arc::new(ScriptedEngine::new(vec![])),
+        tools(0, until),
+        Settings::default(),
+        false,
+    );
+    let handle = handle.get_or_init(|| session.handle());
+    let error = session
+        .run_named_tool(
+            "slow",
+            &json!({}),
+            &mut VecSink::default(),
+            &mut HeadlessUi::default(),
+        )
+        .unwrap_err();
+    assert_eq!(error.message, tool_errors::ABORTED);
+    assert!(!handle.is_running());
+    assert!(!handle.is_busy());
+}
+
+#[test]
 fn wrap_up_cancels_an_in_flight_prefill_without_aborting_the_tool() {
     let _g = serial(SHORT);
     let env = TestEnv::new();

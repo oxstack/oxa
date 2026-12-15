@@ -181,9 +181,9 @@ fn open_epoch_at(
     open_epoch_inner(st, reason, force, sink, known)
 }
 
-/// [`open_epoch`] at the start of a run, before its first request (the run holds `busy`, so
-/// `ensure_idle` would refuse). Used only by the live settings refresh (L1).
-pub(crate) fn open_epoch_at_run_start(
+/// Recheck prefix bytes while the caller owns the session, including at run start
+/// and between goal requests when the run still holds `busy`.
+pub(crate) fn rebuild_owned_epoch(
     st: &mut SessionState,
     reason: &str,
     sink: &mut dyn EventSink,

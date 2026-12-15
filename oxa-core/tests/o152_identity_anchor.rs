@@ -368,3 +368,60 @@ fn cloud_models_are_one_provider_line_and_a_catalog_change_keeps_the_bytes() {
     assert!(text.contains("- Cloud models: from openrouter ("));
     assert!(!text.contains("  - cloud-model"));
 }
+
+#[test]
+fn sibling_switches_retain_session_prefix_and_wire() {
+    let env = TestEnv::new();
+    let opts = FakeOpts {
+        model: "chat".into(),
+        models: vec![
+            oxa_fake::FakeModel::moe("chat", 65536),
+            oxa_fake::FakeModel::moe("chat:turbo", 65536),
+        ],
+        ..Default::default()
+    };
+    let server = FakeServer::start(
+        vec![
+            ScriptTurn::text("one"),
+            ScriptTurn::text("two"),
+            ScriptTurn::text("three"),
+        ],
+        opts,
+    )
+    .unwrap();
+    let mut session = open_in(&env, &env.work(), http(&server), "tiers");
+    let mut ui = HeadlessUi::default();
+    let mut sink = VecSink::default();
+    for (id, prompt) in [("chat", "A"), ("chat:turbo", "B"), ("chat", "C")] {
+        if session.model() != id {
+            session.set_model(id, &mut sink).unwrap();
+        }
+        session.prompt(prompt.into(), vec![], &mut sink, &mut ui).unwrap();
+    }
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.kind == "chat")
+        .collect();
+    assert_eq!(chats.len(), 3);
+    assert_eq!(chats[1].model, "chat:turbo");
+    assert_eq!(chats[2].model, "chat");
+    assert!(!chats[0].session.is_empty());
+    for pair in chats.windows(2) {
+        let (a, b) = (&pair[0], &pair[1]);
+        assert_eq!(a.session, b.session);
+        assert_eq!(a.system, b.system);
+        assert_eq!(a.tools_json, b.tools_json);
+        assert!(b.messages.starts_with(&a.messages));
+    }
+    assert!(!sink
+        .0
+        .iter()
+        .any(|e| matches!(e,AgentEvent::PrefixEpoch{reason,..} if reason=="model")));
+    session.set_mode(oxa_proto::Mode::Plan, &mut sink);
+    session.enable_auto_speed(&mut sink, &mut ui).unwrap();
+    assert_eq!(session.model(), "chat:turbo");
+    session.set_mode(oxa_proto::Mode::Workspace, &mut sink);
+    session.enable_auto_speed(&mut sink, &mut ui).unwrap();
+    assert_eq!(session.model(), "chat");
+}

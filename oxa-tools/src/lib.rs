@@ -237,3 +237,4 @@ pub fn resolve_tool_path(cx: &oxa_proto::ToolCtx, arg: &str) -> PathBuf {
     }
     scratch.join(rest)
 }
+pub mod image;

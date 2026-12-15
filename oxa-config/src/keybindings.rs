@@ -348,6 +348,11 @@ const ACTIONS: &[ActionDef] = &[
     },
     // Models and thinking
     ActionDef {
+        id: "app.model.speed",
+        default_keys: &["alt+t"],
+        description: "Cycle speed tier",
+    },
+    ActionDef {
         id: "app.model.select",
         default_keys: &["ctrl+l"],
         description: "Open model selector",

@@ -1044,6 +1044,9 @@ impl<'a> Loop<'a> {
         // too; `dispatch_slash` handles them before any text reaches the session.
         let mut commands = commands;
         for (name, description) in [
+            ("speed", "Select strict, fast, turbo or auto"),
+            ("image", "Generate a PNG from a prompt"),
+            ("voice", "Open a realtime voice session"),
             ("theme", "Select the colour theme"),
             (
                 "yolo",
@@ -1643,6 +1646,10 @@ impl<'a> Loop<'a> {
         }
         if has("app.clipboard.pasteImage") {
             self.paste_image();
+            return;
+        }
+        if has("app.model.speed") {
+            self.slash(term, "/speed");
             return;
         }
         if has("app.model.select") {
@@ -2731,6 +2738,22 @@ impl<'a> Loop<'a> {
                     self.after_external();
                 }
             },
+            AppAction::Voice(args) => {
+                self.drop_images(term);
+                term.suspend();
+                let result = std::env::current_exe().and_then(|exe| {
+                    std::process::Command::new(exe)
+                        .args(oxa_proto::offline().then_some("--offline"))
+                        .arg("voice")
+                        .args(args)
+                        .status()
+                });
+                term.resume();
+                self.after_external();
+                if !matches!(result,Ok(s) if s.success()) {
+                    self.push_notice(Level::Error, "Voice session failed".into());
+                }
+            }
             AppAction::Suspend => {
                 self.drop_images(term);
                 suspend_process(term);

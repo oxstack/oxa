@@ -883,3 +883,58 @@ fn expired_cloud_continuation_is_reported_without_retry() {
     let received = handle.join().unwrap();
     assert!(received.starts_with(b"POST "));
 }
+
+#[test]
+fn standalone_catalog_separates_modalities_and_uses_advertised_cache_key() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v1", listener.local_addr().unwrap());
+    let server = thread::spawn(move || {
+        for (path, body) in [
+            (
+                "/v1/models",
+                r#"{"data":[{"id":"studio","kind":"image","owned_by":"local"},{"id":"voice","kind":"realtime"},{"id":"chat","owned_by":"local"},{"id":"chat:turbo","owned_by":"local"}]}"#,
+            ),
+            (
+                "/props",
+                r#"{"n_ctx":65536,"oxe_hints":{"prefill_only":true,"snapshot_keep":2,"prompt_cache_key":true}}"#,
+            ),
+            ("/_local/status", ""),
+        ] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let bytes = read_request(&mut socket);
+            assert!(bytes.starts_with(format!("GET {path} ").as_bytes()));
+            let code = if body.is_empty() {
+                "404 Not Found"
+            } else {
+                "200 OK"
+            };
+            write!(
+                socket,
+                "HTTP/1.1 {code}\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .unwrap();
+        }
+        let (mut socket, _) = listener.accept().unwrap();
+        let bytes = read_request(&mut socket);
+        socket.write_all(&sse_response(&[r#"{"choices":[{"delta":{"content":"OK"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":1}}"#,"[DONE]"])).unwrap();
+        bytes
+    });
+    let engine = HttpEngine::new(&base, None).unwrap();
+    let info = engine.info(None).unwrap();
+    assert_eq!(info.models, ["chat", "chat:turbo"]);
+    assert_eq!(engine.image_model().as_deref(), Some("studio"));
+    assert!(info.prefill_only);
+    assert_eq!(info.caps.snapshot_keep, 2);
+    let p = prefix("stable", "[]");
+    let mut req = request(&p, &[], 32, hints("my-session", KEY));
+    req.model = "chat";
+    engine.chat(&req, &CancelToken::new(), &mut |_| {}).unwrap();
+    let raw = String::from_utf8(server.join().unwrap()).unwrap();
+    let (headers, body) = raw.split_once("\r\n\r\n").unwrap();
+    assert!(headers.contains("X-Oxe-Session: my-session"));
+    assert_eq!(
+        serde_json::from_str::<Value>(body).unwrap()["prompt_cache_key"],
+        "my-session"
+    );
+}

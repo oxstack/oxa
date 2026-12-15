@@ -186,6 +186,7 @@ fn run_session_inner(
         ..StatusModel::default()
     };
     vm.status = status_from(&state, &stats, &prev);
+    vm.status.speed_tiers = oxa_proto::speed_family(&state.model, &session.inner().info.models).is_some();
 
     let (cmd_tx, cmd_rx) = mpsc::channel::<SessionCmd>();
     let cmd_tx = Arc::new(cmd_tx);
@@ -1695,6 +1696,8 @@ pub fn status_from(state: &State, stats: &Stats, prev: &StatusModel) -> StatusMo
         git_branch: prev.git_branch.clone(),
         session_name: state.session_name.clone(),
         model: state.model.clone(),
+        speed_tiers: prev.speed_tiers,
+        auto_speed: prev.auto_speed,
         model_remote: state.model_remote,
         model_provider: state.model_provider,
         thinking: Some(state.thinking),
@@ -1916,6 +1919,17 @@ fn execute(
         },
         SessionCmd::ForkAt { entry } => (s.fork(&entry).map(|_| ()), true),
         SessionCmd::CloneSession => (s.clone_session().map(|_| ()), true),
+        SessionCmd::AutoSpeed => (s.enable_auto_speed(sink, ui), false),
+        SessionCmd::Image(prompt) => {
+            sink.emit(&oxa_proto::AgentEvent::Notice {
+                level: oxa_proto::Level::Info,
+                text: "Generating image · chat may hibernate".into(),
+            });
+            (
+                s.run_named_tool("generate_image", &serde_json::json!({"prompt":prompt}), sink, ui),
+                false,
+            )
+        }
         SessionCmd::SetModel(m) => (switch_model_guarded(s, &m, sink, ui, out), false),
         SessionCmd::Shortcut(key) => (s.run_shortcut(&key, sink, ui), false),
         SessionCmd::SetThinking(l) => {
@@ -1924,7 +1938,14 @@ fn execute(
         }
         SessionCmd::SetMode(m) => {
             s.set_mode(m, sink);
-            (Ok(()), false)
+            (
+                if s.auto_speed() {
+                    s.enable_auto_speed(sink, ui)
+                } else {
+                    Ok(())
+                },
+                false,
+            )
         }
         SessionCmd::SetName(n) => {
             let set = s.set_name(&n, sink);
@@ -2108,7 +2129,9 @@ fn switch_model_guarded(
 fn fresh_status(s: &Session, last: &mut StatusModel) -> StatusModel {
     let state = s.state();
     let stats = s.stats();
-    let next = status_from(&state, &stats, last);
+    let mut next = status_from(&state, &stats, last);
+    next.auto_speed = s.auto_speed();
+    next.speed_tiers = oxa_proto::speed_family(&state.model, &s.inner().info.models).is_some();
     *last = next.clone();
     next
 }
@@ -2133,6 +2156,8 @@ pub(crate) fn refresh_status(dst: &mut StatusModel, fresh: StatusModel) {
         dst.last_prompt = None;
     }
     dst.model = fresh.model;
+    dst.speed_tiers = fresh.speed_tiers;
+    dst.auto_speed = fresh.auto_speed;
     dst.thinking = fresh.thinking;
     dst.mode = fresh.mode;
     dst.session_name = fresh.session_name;

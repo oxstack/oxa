@@ -26,6 +26,16 @@ const BASE: &[Entry] = &[
         example: "oxa help mcp add",
     },
     Entry {
+        path:&["voice"],
+        summary:"Stream realtime audio. Enter toggles push-to-talk. Type q and Enter to leave.",
+        usage:&[
+            "oxa voice [--model ID] [--ptt] [--input-wav FILE] [--output-wav FILE]",
+            "oxa voice --speech TEXT --model ID --output-wav FILE [--voice NAME]",
+            "oxa voice --transcribe --model ID --input-wav FILE",
+        ],
+        example:"oxa voice --input-wav question.wav --output-wav answer.wav",
+    },
+    Entry{
         path: &["status"],
         summary: "Read a saved session's current progress and stall signal",
         usage: &[

@@ -304,6 +304,9 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
                 &mut *stdout,
             ),
             Subcommand::Status(words) => crate::status::run(&words, &dirs, &cwd, env, &mut *stdout),
+            Subcommand::Voice(words) => crate::voice::run(&words, env, &mut *stderr)
+                .map(|()| 0)
+                .map_err(|err| OxaError::new(codes::INVALID, format!("Voice failed — {err}"))),
             Subcommand::Models(words) => {
                 crate::models_cmd::run(&words, &dirs, &cwd, env, &mut *stdout, &mut *stderr)
             }
@@ -371,7 +374,7 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             Err(e) => return report(&mut *stderr, &e),
         };
         let (engine, catalog_notices) = match crate::in_process::select_catalog(&user_settings, &dirs, || {
-            fallback_engine(&models, &endpoint)
+            fallback_engine(&models, &endpoint, env)
         }) {
             Ok(e) => e,
             Err(e) => return report(&mut *stderr, &e),
@@ -610,7 +613,7 @@ fn open_named(
     open: Open,
     name: Option<&str>,
 ) -> Result<Session, OxaError> {
-    let mut session = Session::open(built.deps(session_id), open)?;
+    let mut session = built.open(built.deps(session_id), open)?;
     // #1844 PR 2: a fork child continues its parent's prompt instead of prefilling its own. A
     // seed that cannot be used costs the child its fork, never the run: it works isolated.
     if let Some(path) = &built.fork_seed {
@@ -640,7 +643,7 @@ fn open_named(
 /// must survive a `/new`, `/resume`, or fork switch (including the recovery open after a switch
 /// fails). The interactive worker closes the old session before it invokes this function.
 fn open_interactive_session(base: &Built, deps: Deps, how: Open) -> Result<Session, OxaError> {
-    let mut session = Session::open(deps, how)?;
+    let mut session = base.open(deps, how)?;
     // No broker (a bind failure) means no confirmation is possible, matching the initial open.
     let _ = session.enable_owner_confirm(base.yolo.clone());
     Ok(session)
@@ -650,6 +653,7 @@ fn open_interactive_session(base: &Built, deps: Deps, how: Open) -> Result<Sessi
 /// `reopen` closure, which builds sessions for `/new`, `/resume`, fork and import.
 #[derive(Clone)]
 struct Built {
+    media: Option<(Endpoint, Option<String>)>,
     lead: bool,
     status: Option<Arc<crate::status::StatusWriter>>,
     result_facts: Arc<crate::result_facts::ResultFacts>,
@@ -706,6 +710,27 @@ fn session_guard(guard: oxa_perm::PathGuard, sandbox: &dyn Sandbox) -> oxa_perm:
 }
 
 impl Built {
+    fn open(&self, deps: Deps, how: Open) -> Result<Session, OxaError> {
+        Session::open_with_discovered_tools(deps, how, &|engine| {
+            let Some((ep, configured)) = &self.media else {
+                return Vec::new();
+            };
+            if self.supervised_child || self.lead {
+                return Vec::new();
+            }
+            let model = configured.clone().or_else(|| engine.image_model());
+            if model.is_none()
+                && ep.base_url.trim_end_matches('/').trim_end_matches("/v1")
+                    != oxa_engine::LOCAL_API.trim_end_matches("/v1")
+            {
+                return Vec::new();
+            }
+            oxa_engine::media::Media::new(&ep.base_url, ep.api_key.clone())
+                .map(|client| oxa_tools::image::tools(client, model))
+                .unwrap_or_default()
+        })
+    }
+
     /// #1512 S5: `policy` with the approval desk of this process, for `session_id` (bound again
     /// when the session has its id).
     fn desk_policy(&self, policy: ModePolicy, session_id: Option<String>) -> ModePolicy {
@@ -1021,6 +1046,7 @@ fn prepare(
             .map(|d| (d.level, format!("{}: {}", d.source, d.message))),
     );
     let endpoint = with_api_key(default_endpoint(&models)?, a);
+    let mut media_endpoint = None;
     // E11: a subagent child sends its requests under the parent's child hint (`child.rs`).
     let child = crate::child::ChildIdentity::from_env(env, &mut notices);
     if !crate::in_process::cloud_enabled(user_settings, dirs) {
@@ -1202,8 +1228,18 @@ fn prepare(
         (!child.nested() && mode != RunMode::Rpc).then(|| cloud_diagnostics.clone()),
         shared,
         || {
-            no_model_check(&models)?;
-            engine_with_settings(&endpoint, &settings)
+            let mut endpoint = endpoint.clone();
+            if !child.nested() && discover_endpoint(&models, &mut endpoint, env) {
+                notices.push((
+                    Level::Info,
+                    format!("Discovered local model router at {}", endpoint.base_url),
+                ));
+            } else {
+                no_model_check(&models)?;
+            }
+            let engine = engine_with_settings(&endpoint, &settings)?;
+            media_endpoint = Some(endpoint);
+            Ok(engine)
         },
     )?;
     let engine = child.wrap(engine);
@@ -1480,6 +1516,7 @@ fn prepare(
             .with_usage_log(usage_log),
     );
     let built = Built {
+        media: media_endpoint.map(|ep| (ep, env.get("OXA_IMAGE_MODEL").map(str::to_owned))),
         lead: a.lead,
         status,
         result_facts,
@@ -2415,9 +2452,29 @@ fn no_model_check(models: &ModelsConfig) -> Result<(), OxaError> {
 }
 
 /// The HTTP engine for the default endpoint, unless nothing is configured.
-fn fallback_engine(models: &ModelsConfig, endpoint: &Endpoint) -> Result<Arc<dyn Engine>, OxaError> {
-    no_model_check(models)?;
-    engine_for(endpoint)
+fn fallback_engine(
+    models: &ModelsConfig,
+    endpoint: &Endpoint,
+    env: &Env,
+) -> Result<Arc<dyn Engine>, OxaError> {
+    let mut ep = endpoint.clone();
+    if !discover_endpoint(models, &mut ep, env) {
+        no_model_check(models)?;
+    }
+    engine_for(&ep)
+}
+
+/// Only probe the loopback router when the owner has not selected an endpoint.
+pub(crate) fn discover_endpoint(models: &ModelsConfig, endpoint: &mut Endpoint, env: &Env) -> bool {
+    if models.unconfigured
+        && env.get("OXA_TEST_ISOLATION").is_none()
+        && endpoint.api_key.is_none()
+        && oxa_engine::discover_local()
+    {
+        endpoint.base_url = oxa_engine::LOCAL_API.to_owned();
+        return true;
+    }
+    false
 }
 
 pub(crate) fn engine_for(endpoint: &Endpoint) -> Result<Arc<dyn Engine>, OxaError> {
@@ -3066,6 +3123,84 @@ mod model_limits_tests {
     use super::*;
     use oxa_proto::{AssistantTurn, CancelToken, ChatRequest, EngineInfo, StreamEvent};
 
+    #[test]
+    fn unscoped_http_session_discovers_image_tools_before_first_epoch() {
+        use std::io::BufRead;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        assert_ne!(addr.port(), 8090);
+        let server = std::thread::spawn(move || {
+            for expected in ["GET /v1/models ", "POST /v1/images/generations "] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(&stream);
+                let mut lines = reader.by_ref().lines().map(Result::unwrap);
+                let request = lines.next().unwrap();
+                assert!(request.starts_with(expected), "{request}");
+                let mut length = 0;
+                for header in lines.take_while(|s| !s.is_empty()) {
+                    if let Some(n) = header.to_ascii_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let body = if request.starts_with("GET") {
+                    r#"{"data":[{"id":"chat"},{"id":"paint","kind":"image"}]}"#
+                } else {
+                    let mut buf = vec![0; length];
+                    reader.read_exact(&mut buf).unwrap();
+                    let args: Value = serde_json::from_slice(&buf).unwrap();
+                    assert_eq!(args["model"], "paint");
+                    assert_eq!(args["prompt"], "red kite");
+                    r#"{"data":[{"b64_json":"iVBORw0KGgo="}]}"#
+                };
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        let test = oxa_fake::TestEnv::new();
+        let url = format!("http://{addr}/v1");
+        let env = Env::from_pairs(&[("HOME", test.home().to_str().unwrap()), ("OXA_ENGINE_URL", &url)]);
+        let dirs = dirs_from_env(&env, None).unwrap();
+        let mut args = parse_args(&[], &[]).unwrap();
+        let prep = prepare(
+            &mut args,
+            &env,
+            &dirs,
+            &test.work(),
+            &Settings::default(),
+            RunMode::Interactive,
+            true,
+            true,
+            &mut |_, _| true,
+            Default::default(),
+            None,
+        )
+        .unwrap();
+        let mut session = open_named(&prep.built, None, Open::New, None).unwrap();
+        for name in ["generate_image", "edit_image"] {
+            assert!(session.inner().active.get(name).is_some(), "{name}");
+        }
+        // The /image command invokes this tool directly, without a chat request.
+        session
+            .run_named_tool(
+                "generate_image",
+                &serde_json::json!({"prompt":"red kite"}),
+                &mut oxa_proto::VecSink::default(),
+                &mut oxa_proto::HeadlessUi::default(),
+            )
+            .unwrap();
+        server.join().unwrap();
+        let png = std::fs::read_dir(test.work().join("output"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(png.path()).unwrap(), b"\x89PNG\r\n\x1a\n");
+    }
+
     struct CatalogEngine;
 
     impl Engine for CatalogEngine {
@@ -3316,6 +3451,7 @@ mod session_scratch_tests {
         let base: Arc<dyn Sandbox> = Arc::new(NetSandbox::new(Arc::new(bwrap), true, false));
         let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
         let built = Built {
+            media: None,
             lead: false,
             status: None,
             result_facts: Arc::new(crate::result_facts::ResultFacts::default()),
@@ -3405,6 +3541,7 @@ mod session_scratch_tests {
         let base: Arc<dyn Sandbox> = Arc::new(NoSandbox);
         let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
         let built = Built {
+            media: None,
             lead: false,
             status: None,
             result_facts: Arc::new(crate::result_facts::ResultFacts::default()),
@@ -3521,6 +3658,7 @@ mod session_scratch_tests {
             let base: Arc<dyn Sandbox> = Arc::new(NoSandbox);
             let yolo = oxa_proto::YoloSwitch::new(oxa_proto::Autonomy::Standard);
             Built {
+                media: None,
                 lead: false,
                 status: None,
                 result_facts: Arc::new(crate::result_facts::ResultFacts::default()),

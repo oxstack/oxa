@@ -63,6 +63,7 @@ pub fn parse_info_for(
         .map(|items| {
             items
                 .iter()
+                .filter(|m| chat_row(m))
                 .filter_map(|m| m.get("id").and_then(Value::as_str))
                 .map(str::to_string)
                 .collect()
@@ -106,7 +107,7 @@ pub fn parse_info_for(
         (Some(n_ctx), _) => (
             key.to_string(),
             n_ctx,
-            remote.and_then(|m| first_u32(m, &["/max_output_tokens"])),
+            remote.and_then(|m| first_u32(m, &["/max_output_tokens", "/max_output"])),
             None,
         ),
         (None, Some(r)) => (
@@ -308,6 +309,8 @@ pub(crate) struct CompatibleModel {
 }
 
 pub(crate) struct HttpDiscovery {
+    pub prompt_cache_key: bool,
+    pub image_model: Option<String>,
     pub info: EngineInfo,
     pub cancel: bool,
     pub handshake: Option<String>,
@@ -326,9 +329,15 @@ pub(crate) fn fetch_info_full(
         OxaError::new(codes::ENGINE_HTTP, "the engine has no /v1/models endpoint")
             .with_hint("the engine must serve the OpenAI-compatible /v1/models")
     })?;
-    if url.standard_chat() {
+    if url.standard_chat() && !local_router(url, &models) {
         return compatible_discovery(url, models, target, model);
     }
+    // A standalone router serves /props beside /v1, even when the configured base ends in /v1.
+    let mut origin = url.clone();
+    if origin.base_path == "/v1" {
+        origin.base_path.clear();
+    }
+    let url = &origin;
     let props = get_json(url, "/props", &headers).ok().flatten();
     // A4: a plain engine answers 404 here; asked once per endpoint and process.
     let status = if endpoint_absent(url, "/_local/status") {
@@ -360,17 +369,67 @@ pub(crate) fn fetch_info_full(
         },
     };
     let info = parse_info_for(&url_string(url), &models, &status, target)?;
+    let prompt_cache_key = status.pointer("/oxe_hints/prompt_cache_key") == Some(&Value::Bool(true))
+        || status
+            .pointer("/oxe_hints/hints")
+            .and_then(Value::as_array)
+            .is_some_and(|h| h.iter().any(|v| v == "prompt_cache_key"));
     Ok(HttpDiscovery {
         info,
         cancel,
         handshake,
+        prompt_cache_key,
+        image_model: image_model(&models),
         standard: false,
         catalog: None,
     })
 }
 
-/// OpenAI model listings may omit context and output limits. Use conservative estimates
-/// for context management in that case and let the provider report its actual limit.
+fn image_model(models: &Value) -> Option<String> {
+    crate::media::select_model(models, &["image"])
+}
+fn chat_row(row: &Value) -> bool {
+    !matches!(
+        row["kind"].as_str(),
+        Some("image" | "audio" | "realtime" | "speech" | "transcription")
+    )
+}
+
+pub const LOCAL_API: &str = "http://127.0.0.1:8090/v1";
+
+/// The standalone router lists local tiers even on builds without /props.
+fn local_router(url: &Url, models: &Value) -> bool {
+    oxa_proto::is_loopback_host(&url.host)
+        && (url.port == 8090
+            || models["data"].as_array().is_some_and(|rows| {
+                rows.iter()
+                    .any(|r| r["kind"] == "image" && r["owned_by"] == "local")
+            }))
+        && models["data"].as_array().is_some_and(|rows| {
+            rows.iter().any(|r| {
+                r["owned_by"] == "local" && r["id"].as_str().is_some_and(|id| id.ends_with(":turbo"))
+            })
+        })
+}
+
+pub fn discover_local() -> bool {
+    let Ok(url) = Url::parse(LOCAL_API) else {
+        return false;
+    };
+    let Ok(r) = crate::http_request(&crate::HttpRequest {
+        method: "GET",
+        url: &url,
+        path: "/models",
+        headers: &[],
+        body: &[],
+        timeout_ms: 350,
+    }) else {
+        return false;
+    };
+    r.status == 200 && serde_json::from_slice(&r.body).is_ok_and(|m| local_router(&url, &m))
+}
+
+/// OpenAI model listings may omit limits. Keep conservative defaults in that case.
 fn compatible_discovery(
     url: &Url,
     models: Value,
@@ -381,7 +440,9 @@ fn compatible_discovery(
         info: compatible_info(url, &models, target, model)?,
         cancel: false,
         handshake: None,
-        standard: true,
+        standard: !local_router(url, &models),
+        prompt_cache_key: false,
+        image_model: image_model(&models),
         catalog: Some(models),
     })
 }
@@ -398,6 +459,7 @@ pub(crate) fn compatible_info(
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .filter(|row| chat_row(row))
         .filter_map(|row| {
             let id = row.get("id")?.as_str()?;
             (!id.is_empty()).then_some((id, row))
@@ -418,7 +480,7 @@ pub(crate) fn compatible_info(
     let n_ctx = context.unwrap_or(DEFAULT_CONTEXT);
     let max_output = model_override
         .max_output_tokens
-        .or_else(|| first_u32(row, &["/max_output_tokens"]).filter(|n| *n > 0))
+        .or_else(|| first_u32(row, &["/max_output_tokens", "/max_output"]).filter(|n| *n > 0))
         .unwrap_or_else(|| DEFAULT_MAX_OUTPUT.min((n_ctx / 4).max(1)));
     Ok(EngineInfo {
         base_url: url_string(url),

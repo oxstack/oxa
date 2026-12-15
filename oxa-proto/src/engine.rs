@@ -200,6 +200,10 @@ pub struct Sampling {
 
 /// The engine as the core sees it. `oxa-engine` implements it over HTTP; tests script it.
 pub trait Engine: Send + Sync {
+    /// Image output advertised by the last catalog, without another request.
+    fn image_model(&self) -> Option<String> {
+        None
+    }
     /// The engine's models and the limits of `target` (X3). `target = None` (or a target the
     /// engine publishes nothing for) describes the loaded model; otherwise the limits are the
     /// target's, read before its first request even when it is not loaded
@@ -254,4 +258,17 @@ pub trait Engine: Send + Sync {
         let _ = req;
         Ok(None)
     }
+}
+
+/// A speed family exists only when the catalog lists the base and a tier.
+pub fn speed_family<'a>(model: &'a str, models: &[String]) -> Option<&'a str> {
+    let base = model
+        .strip_suffix(":fast")
+        .or_else(|| model.strip_suffix(":turbo"))
+        .unwrap_or(model);
+    (models.iter().any(|id| id == base)
+        && models
+            .iter()
+            .any(|id| matches!(id.strip_prefix(base), Some(":fast" | ":turbo"))))
+    .then_some(base)
 }

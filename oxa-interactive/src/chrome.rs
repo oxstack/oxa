@@ -83,6 +83,18 @@ fn stats_left(st: &StatusModel, theme: &Theme, compact: bool) -> String {
     parts.join(" ")
 }
 
+pub(crate) fn tier_label(st: &StatusModel) -> String {
+    if !st.speed_tiers {
+        return st.model.clone();
+    }
+    let mode = if st.auto_speed { "AUTO · " } else { "" };
+    for (suffix, label) in [(":fast", "FAST"), (":turbo", "TURBO")] {
+        if let Some(base) = st.model.strip_suffix(suffix) {
+            return format!("{base} [{mode}{label}]");
+        }
+    }
+    format!("{} [{mode}STRICT]", st.model)
+}
 /// Wave D D4b: the location segment of the status line. Local is theme green; a cloud model
 /// names its provider in the accent colour (a distinct segment, never a warning).
 fn model_location(st: &StatusModel, theme: &Theme) -> String {
@@ -108,11 +120,8 @@ fn stats_right(st: &StatusModel, theme: &Theme, max_width: Option<usize>) -> Str
         suffix.push_str(" · ");
         suffix.push_str(&sanitize_status(note));
     }
-    let model = if st.model.is_empty() {
-        "no-model"
-    } else {
-        &st.model
-    };
+    let label = tier_label(st);
+    let model = if st.model.is_empty() { "no-model" } else { &label };
     let model = match max_width {
         Some(width) => {
             let fixed = visible_width(&location) + " · ".len() + visible_width(&suffix);

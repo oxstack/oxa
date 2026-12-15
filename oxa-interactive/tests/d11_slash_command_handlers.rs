@@ -507,3 +507,84 @@ fn slash_goal_while_busy_warns_idle_needed() {
     assert_eq!(level, Level::Warning);
     assert!(text.contains("/goal") && text.contains("idle"), "{text}");
 }
+
+#[test]
+fn voice_preserves_child_arguments_and_rejects_unclosed_quotes() {
+    let fx = Fx::new();
+    let cx = fx.cx(false, None);
+    for (line, speech) in [
+        (
+            r#"/voice --model tts --speech "Hello world" --output-wav "my greeting.wav""#,
+            "Hello world",
+        ),
+        (
+            r#"/voice --model tts --speech 'Hello world' --output-wav 'my greeting.wav'"#,
+            "Hello world",
+        ),
+        (
+            r#"/voice --model tts --speech "Say \"hello\"" --output-wav my\ greeting.wav"#,
+            r#"Say "hello""#,
+        ),
+        (
+            r#"/voice --model tts --speech Hello\ world --output-wav my\ greeting.wav"#,
+            "Hello world",
+        ),
+    ] {
+        let Some(AppAction::Voice(argv)) = dispatch_slash(line, &cx) else {
+            panic!("expected voice action for {line}");
+        };
+        assert_eq!(
+            argv,
+            [
+                "--model",
+                "tts",
+                "--speech",
+                speech,
+                "--output-wav",
+                "my greeting.wav"
+            ]
+        );
+    }
+    for line in [r#"/voice --speech "Hello world"#, "/voice --speech 'Hello world"] {
+        let (level, text) = notice(expect_some(line, dispatch_slash(line, &cx)));
+        assert_eq!(level, Level::Error);
+        assert!(text.contains("unterminated quote"), "{text}");
+    }
+}
+
+#[test]
+fn speed_cycles_only_listed_siblings_and_media_stays_out_of_chat() {
+    let fx = Fx::new();
+    let mut cx = fx.cx(false, None);
+    let models = [
+        "engine-model".into(),
+        "engine-model:turbo".into(),
+        "other:fast".into(),
+    ];
+    cx.models = &models;
+    for line in ["/speed", "/speed turbo", "/model engine-model:turbo"] {
+        assert!(
+            matches!(dispatch_slash(line,&cx),Some(AppAction::Session(SessionCmd::SetModel(m))) if m=="engine-model:turbo"),
+            "{line}"
+        );
+    }
+    assert!(matches!(
+        dispatch_slash("/speed fast", &cx),
+        Some(AppAction::Notify { .. })
+    ));
+    assert!(matches!(
+        dispatch_slash("/speed auto", &cx),
+        Some(AppAction::Session(SessionCmd::AutoSpeed))
+    ));
+    assert!(
+        matches!(dispatch_slash("/image red kite",&cx),Some(AppAction::Session(SessionCmd::Image(p))) if p=="red kite")
+    );
+    assert!(matches!(dispatch_slash("/voice --ptt",&cx),Some(AppAction::Voice(p)) if p==["--ptt"]));
+    cx.busy = true;
+    for line in ["/speed", "/voice", "/image red kite"] {
+        assert!(matches!(
+            dispatch_slash(line, &cx),
+            Some(AppAction::Notify { .. })
+        ));
+    }
+}

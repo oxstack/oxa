@@ -34,7 +34,10 @@ pub use embedded::{
 pub use handshake::{handshake_warning, NEEDED_CAPABILITIES, PROTOCOL_UNDERSTOOD};
 pub use hints::{build_headers, new_idem_key};
 pub use http::{http_request, HttpRequest, HttpResponse, Url};
-pub use info::{count_tokens, fetch_info, fetch_info_for, parse_info, parse_info_for, DEFAULT_MAX_OUTPUT};
+pub use info::{
+    count_tokens, discover_local, fetch_info, fetch_info_for, parse_info, parse_info_for, DEFAULT_MAX_OUTPUT,
+    LOCAL_API,
+};
 #[cfg(feature = "managed-native-wires")]
 pub use managed_native::ManagedNative;
 pub use sse::{post_sse, post_sse_bounded, BoundedStreamOpts, Flow, SseEnd, SseEvent, SseParser, StreamOpts};
@@ -51,3 +54,4 @@ pub use oxc_gateway::{
     gateway::Gateway,
     runtime::{Options as GatewayOptions, Runtime as GatewayRuntime},
 };
+pub mod media;

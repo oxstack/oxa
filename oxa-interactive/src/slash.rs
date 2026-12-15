@@ -37,9 +37,12 @@ pub struct SlashCx<'a> {
 /// Kept in oxa: every command of slash-commands.md that plan sec. 1 keeps, plus `engine`,
 /// `mode` and `mcp`. Omitted pi commands (`login`, `logout`, `share`) are handled too: they
 /// answer the fixed `unsupported_in_oxa` notice.
-pub const INTERACTIVE_COMMANDS: [&str; 33] = [
+pub const INTERACTIVE_COMMANDS: [&str; 36] = [
     "settings",
     "model",
+    "speed",
+    "image",
+    "voice",
     "scoped-models",
     "export",
     "copy",
@@ -156,6 +159,46 @@ pub fn dispatch_slash(line: &str, cx: &SlashCx) -> Option<AppAction> {
         "quit" | "exit" => AppAction::Quit,
         "settings" => AppAction::Open(SelectorKind::Settings),
         "scoped-models" => AppAction::Open(SelectorKind::ScopedModels),
+        "voice" => idle_or(cx, name, || match shlex::split(args) {
+            Some(argv) => AppAction::Voice(argv),
+            None => notify(Level::Error, "/voice: unterminated quote or trailing backslash"),
+        }),
+        "image" => idle_or(cx, name, || {
+            if args.is_empty() {
+                usage("Usage: /image <prompt>")
+            } else {
+                AppAction::Session(SessionCmd::Image(args.to_string()))
+            }
+        }),
+        "speed" => idle_or(cx, name, || {
+            let id = &cx.vm.status.model;
+            let Some(base) = oxa_proto::speed_family(id, cx.models) else {
+                return usage("No speed tiers listed for this model");
+            };
+            let tiers = [base.to_owned(), format!("{base}:fast"), format!("{base}:turbo")];
+            let next = match args {
+                "auto" => return AppAction::Session(SessionCmd::AutoSpeed),
+                "strict" => &tiers[0],
+                "fast" => &tiers[1],
+                "turbo" => &tiers[2],
+                "" => tiers
+                    .iter()
+                    .cycle()
+                    .skip_while(|t| *t != id)
+                    .skip(1)
+                    .take(3)
+                    .find(|t| cx.models.contains(t))
+                    .unwrap_or(&tiers[0]),
+                _ => return usage("Usage: /speed [strict|fast|turbo|auto]"),
+            };
+            if !cx.models.contains(next) {
+                return usage("This endpoint does not list that tier");
+            }
+            if next == id && !cx.vm.status.auto_speed {
+                return notify(Level::Info, format!("Already using {id}"));
+            }
+            AppAction::Session(SessionCmd::SetModel(next.clone()))
+        }),
         "model" => {
             if args.is_empty() {
                 AppAction::Open(SelectorKind::Model)

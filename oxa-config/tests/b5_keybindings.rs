@@ -79,6 +79,7 @@ const DOC_TABLE: &[(&str, &[&str])] = &[
     ("app.session.rename", &["ctrl+r"]),
     ("app.session.delete", &["ctrl+d"]),
     ("app.session.deleteNoninvasive", &["ctrl+backspace"]),
+    ("app.model.speed", &["alt+t"]),
     ("app.model.select", &["ctrl+l"]),
     ("app.model.cycleForward", &["ctrl+p"]),
     ("app.model.cycleBackward", &["shift+ctrl+p"]),
