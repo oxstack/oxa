@@ -595,7 +595,7 @@ pub struct HttpEngine {
     cancel_ok: Arc<AtomicBool>,
     standard: Arc<AtomicBool>,
     prompt_cache_key: Arc<AtomicBool>,
-    image_model: Arc<Mutex<Option<String>>>,
+    image_models: Arc<Mutex<Vec<String>>>,
     compatible_model: crate::info::CompatibleModel,
     use_max_completion_tokens: bool,
     /// Reuse a discovery catalog for the next named lookup, typically startup model selection.
@@ -624,7 +624,7 @@ impl HttpEngine {
             cancel_ok: Arc::new(AtomicBool::new(false)),
             standard: Arc::new(AtomicBool::new(standard)),
             prompt_cache_key: Arc::default(),
-            image_model: Arc::default(),
+            image_models: Arc::default(),
             compatible_model: Default::default(),
             use_max_completion_tokens: false,
             catalog: Arc::default(),
@@ -719,8 +719,11 @@ impl HttpEngine {
 }
 
 impl Engine for HttpEngine {
-    fn image_model(&self) -> Option<String> {
-        self.image_model.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    fn image_models(&self) -> Vec<String> {
+        self.image_models
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
     }
     fn info(&self, target: Option<&str>) -> Result<EngineInfo, OxaError> {
         if let Some(info) = &self.managed_model {
@@ -746,9 +749,9 @@ impl Engine for HttpEngine {
             standard,
             catalog,
             prompt_cache_key,
-            image_model,
+            image_models,
         } = discovery;
-        *self.image_model.lock().unwrap_or_else(|p| p.into_inner()) = image_model;
+        *self.image_models.lock().unwrap_or_else(|p| p.into_inner()) = image_models;
         self.prompt_cache_key.store(prompt_cache_key, Ordering::Relaxed);
         self.standard.store(standard, Ordering::Relaxed);
         self.cancel_ok.store(cancel, Ordering::SeqCst);

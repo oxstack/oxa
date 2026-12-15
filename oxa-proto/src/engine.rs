@@ -202,7 +202,11 @@ pub struct Sampling {
 pub trait Engine: Send + Sync {
     /// Image output advertised by the last catalog, without another request.
     fn image_model(&self) -> Option<String> {
-        None
+        self.image_models().into_iter().next()
+    }
+    /// One advertised choice per image family, preferred default first.
+    fn image_models(&self) -> Vec<String> {
+        Vec::new()
     }
     /// The engine's models and the limits of `target` (X3). `target = None` (or a target the
     /// engine publishes nothing for) describes the loaded model; otherwise the limits are the

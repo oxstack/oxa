@@ -14,7 +14,18 @@ pub struct ImageTool {
     edit: bool,
     default: Option<String>,
 }
-pub fn tools(client: Media, default: Option<String>) -> Vec<Arc<dyn Tool>> {
+pub fn tools(client: Media, configured: Option<String>, mut choices: Vec<String>) -> Vec<Arc<dyn Tool>> {
+    let default = configured.or_else(|| choices.first().cloned());
+    let models = if choices.len() > 1 {
+        choices.sort_unstable();
+        format!(
+            " Models: {}. Omit model for the default ({}).",
+            choices.join(", "),
+            default.as_deref().unwrap()
+        )
+    } else {
+        String::new()
+    };
     [false, true]
         .into_iter()
         .map(|edit| {
@@ -29,12 +40,11 @@ pub fn tools(client: Media, default: Option<String>) -> Vec<Arc<dyn Tool>> {
             }
             let spec = ToolSpec {
                 name: if edit { "edit_image" } else { "generate_image" }.into(),
-                description: if edit {
+                description: String::from(if edit {
                     "Send an existing PNG and prompt to the image model. Save a new PNG."
                 } else {
                     "Generate a PNG from a prompt in output/."
-                }
-                .into(),
+                }) + &models,
                 class: ToolClass::Write,
                 source: Source::Builtin,
                 exposure: Exposure::Direct,
