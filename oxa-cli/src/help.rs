@@ -77,8 +77,8 @@ const BASE: &[Entry] = &[
     Entry {
         path: &["update"],
         summary: "Update Oxa or installed packages",
-        usage: &["oxa update [--check|--self|--all|--extensions|source]"],
-        example: "oxa update",
+        usage: &["oxa update [--check|--self|--all] [--channel stable|dev]", "oxa update [--extensions|source]"],
+        example: "oxa update --check --channel dev",
     },
     Entry {
         path: &["list"],

@@ -300,8 +300,12 @@ const COMMANDS: &[(&str, &str)] = &[
         "Remove a package source from settings (alias: uninstall)",
     ),
     (
-        "oxa update [--check|--self|--all|--extensions|source]",
-        "Update the standalone Oxa executable or installed packages",
+        "oxa update [--check|--self|--all] [--channel stable|dev]",
+        "Update the standalone Oxa executable on its current or selected channel",
+    ),
+    (
+        "oxa update [--extensions|source]",
+        "Update installed packages",
     ),
     ("oxa list", "List installed packages"),
     (

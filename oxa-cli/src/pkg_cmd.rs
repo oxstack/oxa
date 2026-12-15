@@ -20,14 +20,31 @@ pub fn run_pkg(
     err: &mut dyn Write,
 ) -> Result<i32, OxaError> {
     if verb == "update" {
-        match words {
-            [] => return crate::update::run(false, out),
-            [flag] if flag == "--self" => return crate::update::run(false, out),
-            [flag] if flag == "--check" => return crate::update::run(true, out),
-            [flag] if flag == "--all" => {
-                let executable = crate::update::run(false, out);
+        use crate::update::Channel;
+        let mut args = words.iter().map(String::as_str);
+        let mut channel = None;
+        let mut flags = Vec::new();
+        while let Some(arg) = args.next() {
+            if arg == "--channel" {
+                channel = Some(match (channel, args.next()) {
+                    (None, Some("stable")) => Channel::Stable,
+                    (None, Some("dev")) => Channel::Dev,
+                    _ => return Err(usage("expected one --channel stable|dev".into())),
+                });
+            } else {
+                flags.push(arg);
+            }
+        }
+        match flags.as_slice() {
+            [] | ["--self"] => return crate::update::run(false, channel, out),
+            ["--check"] => return crate::update::run(true, channel, out),
+            ["--all"] => {
+                let executable = crate::update::run(false, channel, out);
                 let packages = run_pkg(verb, &["--extensions".into()], dirs, cwd, out, err);
                 return executable.and(packages);
+            }
+            _ if channel.is_some() => {
+                return Err(usage("--channel applies only to executable updates".into()))
             }
             _ => {}
         }

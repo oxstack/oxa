@@ -13,7 +13,8 @@ permissions:
 
 concurrency:
   group: standalone-release-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  # Preserve pending main pushes while serializing rolling release changes.
+  queue: max
 
 jobs:
   build:
@@ -56,12 +57,12 @@ jobs:
           if-no-files-found: error
 
   acceptance:
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     uses: ./.github/workflows/checks.yml
 
   publish:
-    name: Publish stable release
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    name: Publish standalone release
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
     needs: [build, acceptance]
     runs-on: ubuntu-22.04
     permissions:
@@ -84,4 +85,8 @@ jobs:
           shopt -s nullglob
           assets=(dist/oxa-*)
           test "${#assets[@]}" -eq 12
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${assets[@]}"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            bash packaging/release/publish-dev.sh
+          else
+            gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --generate-notes "${assets[@]}"
+          fi

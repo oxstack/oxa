@@ -14,4 +14,7 @@ if [ -z "$version" ]; then
     echo "no workspace version in $manifest" >&2
     exit 1
 fi
+if [ "${GITHUB_EVENT_NAME-}" = push ] && [ "${GITHUB_REF-}" = refs/heads/main ]; then
+    version="$version-dev.${GITHUB_RUN_NUMBER:?}+$(printf '%.7s' "${GITHUB_SHA:?}")"
+fi
 printf 'v%s\n' "$version"
