@@ -207,7 +207,7 @@ pub(crate) fn refresh_at_run_start(st: &mut SessionState, sink: &mut dyn EventSi
             st.shared.publish_live_settings(&st.settings);
             notice(sink, level, message);
             if prompt {
-                if let Err(e) = crate::epoch::open_epoch_at_run_start(st, "settings", sink) {
+                if let Err(e) = crate::epoch::rebuild_owned_epoch(st, "settings", sink) {
                     notice(
                         sink,
                         Level::Warning,

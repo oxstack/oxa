@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 fn deps(
     env: &TestEnv,
     store: Arc<dyn SessionStore>,
-    engine: Arc<ScriptedEngine>,
+    engine: Arc<dyn oxa_proto::Engine>,
     backoff: Option<u64>,
 ) -> Deps {
     let goal = match backoff {
@@ -466,4 +466,71 @@ fn recovery_preserves_the_prompt_turn_limit() {
         .unwrap();
     assert_eq!(session.stats().outcome, RunOutcome::Failed("turn_limit"));
     assert_eq!(engine.requests().len(), 3);
+}
+
+#[test]
+fn goal_switches_siblings_during_backoff_without_rebasing() {
+    struct SwitchOnWait {
+        handle: Handle,
+        tiers: std::array::IntoIter<&'static str, 3>,
+    }
+    impl EventSink for SwitchOnWait {
+        fn emit(&mut self, event: &AgentEvent) {
+            assert!(!matches!(event, AgentEvent::PrefixEpoch { reason, .. } if reason == "model"));
+            if matches!(event, AgentEvent::Notice { text, .. } if text.starts_with("Goal waiting")) {
+                assert!(self.handle.is_busy());
+                assert!(self
+                    .handle
+                    .select_model_during_backoff(self.tiers.next().unwrap()));
+            }
+        }
+    }
+
+    let env = TestEnv::new();
+    let tiers = ["chat:fast", "chat:turbo", "chat"];
+    let server = oxa_fake::FakeServer::start(
+        vec![busy(), busy(), busy(), finish()],
+        oxa_fake::FakeOpts {
+            model: "chat".into(),
+            models: tiers
+                .iter()
+                .map(|id| oxa_fake::FakeModel::moe(id, 65536))
+                .collect(),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let engine = Arc::new(
+        oxa_engine::HttpEngine::new(&server.url(), None)
+            .unwrap()
+            .with_opts(Default::default(), 0),
+    );
+    let mut session =
+        Session::open(deps(&env, Arc::new(MemStore::new()), engine, Some(1)), Open::New).unwrap();
+    session
+        .set_goal(Some(objective(GoalBudget::default())), &mut VecSink::default())
+        .unwrap();
+    let mut sink = SwitchOnWait {
+        handle: session.handle(),
+        tiers: tiers.into_iter(),
+    };
+    session
+        .prompt("Start".into(), vec![], &mut sink, &mut HeadlessUi::default())
+        .unwrap();
+    assert_eq!(session.stats().outcome, RunOutcome::Done);
+    assert_eq!(session.goal().unwrap().status, GoalStatus::Done);
+    let chats: Vec<_> = server
+        .requests()
+        .into_iter()
+        .filter(|r| r.kind == "chat")
+        .collect();
+    assert_eq!(chats.len(), 4);
+    assert!(!chats[0].session.is_empty());
+    for (request, model) in chats.iter().zip(["chat", "chat:fast", "chat:turbo", "chat"]) {
+        assert_eq!(request.model, model);
+        assert_eq!(request.session, chats[0].session);
+        assert_eq!(request.system, chats[0].system);
+        assert_eq!(request.tools_json, chats[0].tools_json);
+        assert_eq!(request.messages, chats[0].messages);
+    }
 }

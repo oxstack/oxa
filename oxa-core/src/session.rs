@@ -2417,7 +2417,7 @@ pub(crate) fn switch_model(
             .is_some_and(|base| Some(base) == oxa_proto::speed_family(&previous, &st.info.models))
     {
         // Recheck hook sections and tuning, retaining the wire only for identical bytes.
-        crate::epoch::open_epoch(st, "model", false, sink)?;
+        crate::epoch::rebuild_owned_epoch(st, "model", sink)?;
         return Ok(());
     }
     crate::epoch::open_epoch_costed(
