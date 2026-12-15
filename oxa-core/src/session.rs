@@ -215,10 +215,19 @@ impl Session {
     /// the branch's entries; a missing cwd is `not_found` with code hint `missing_cwd` (the
     /// caller offers Continue/Fork/Cancel). Engine down = `engine_down`.
     pub fn open(d: Deps, how: Open) -> Result<Session, OxaError> {
+        Self::open_with_discovered_tools(d, how, &|_| Vec::new())
+    }
+
+    /// Add capability-dependent built-ins after engine discovery and before tool selection.
+    pub fn open_with_discovered_tools(
+        d: Deps,
+        how: Open,
+        discover: &dyn Fn(&dyn Engine) -> Vec<Arc<dyn Tool>>,
+    ) -> Result<Session, OxaError> {
         let Deps {
             engine,
             store,
-            tools,
+            mut tools,
             hooks,
             policy,
             sandbox,
@@ -256,6 +265,7 @@ impl Session {
                 info.limits_for
             )));
         }
+        tools.extend(discover(engine.as_ref()));
         // H: the startup thinking level (pi sdk.ts): the CLI choice, else the setting for this
         // model (`modelThinkingLevels`), else `defaultThinkingLevel` (default `medium`). A
         // resumed session restores its own recorded level (`restore_settings`).
