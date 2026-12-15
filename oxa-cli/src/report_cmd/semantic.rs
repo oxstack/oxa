@@ -416,9 +416,14 @@ pub(crate) fn judge(input: &str, dirs: &Dirs, settings: &Settings, env: &Env) ->
     let requested = settings
         .string("defaultModel")
         .filter(|model| !model.trim().is_empty());
-    let engine = crate::in_process::select(settings, settings, dirs, requested.as_deref(), || {
-        crate::dispatch::engine_for(&endpoint)
-    })
+    let engine = crate::in_process::select(
+        settings,
+        settings,
+        dirs,
+        requested.as_deref(),
+        models.explicit_http,
+        || crate::dispatch::engine_for(&endpoint),
+    )
     .ok()?;
     let info = engine.info(None).ok()?;
     let model = match requested {

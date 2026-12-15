@@ -360,7 +360,7 @@ Every boolean variable takes the same eight words, in any case: `1`, `true`, `ye
 
 | Variable | Meaning |
 |---|---|
-| `OXA_ENGINE_URL` | engine endpoint for the default model entry, for an engine you started yourself (`oxe-server` listens on `http://127.0.0.1:8080` by default). With no `OXA_ENGINE_URL`, no `models.json` endpoint and no model configured, oxa dials nothing and says to configure a cloud key or run `oxa local add` |
+| `OXA_ENGINE_URL` | HTTP engine URL, taking precedence over `models.json` and native local or cloud routing. Without a configured engine or native selection, direct sessions probe [local OXE](oxe.md) on port 8090 |
 | `OXA_IMAGE_MODEL` | image generation and editing model at the selected HTTP endpoint |
 | `OXA_AGENT_DIR` | agent directory. Default `~/.oxa/agent`; `~` is expanded |
 | `OXA_LEAD_BOARD_LOG` | owner-selected absolute path to a private local board sample log; missing or refused data stays unavailable |

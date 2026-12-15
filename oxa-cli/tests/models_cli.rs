@@ -51,7 +51,7 @@ fn go(env: &TestEnv, words: &[&str]) -> (i32, String, String) {
     let path = empty_path(env);
     let path = path.to_string_lossy().into_owned();
     let owned: Vec<(String, String)> = env
-        .envs("http://127.0.0.1:9")
+        .native_envs()
         .into_iter()
         .map(|(name, value)| {
             if name == "PATH" {

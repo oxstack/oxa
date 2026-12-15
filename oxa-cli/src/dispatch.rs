@@ -373,12 +373,13 @@ pub fn run(argv: &[String], env: &Env, io: Stdio) -> i32 {
             Ok(ep) => with_api_key(ep, &a),
             Err(e) => return report(&mut *stderr, &e),
         };
-        let (engine, catalog_notices) = match crate::in_process::select_catalog(&user_settings, &dirs, || {
-            fallback_engine(&models, &endpoint, env)
-        }) {
-            Ok(e) => e,
-            Err(e) => return report(&mut *stderr, &e),
-        };
+        let (engine, catalog_notices) =
+            match crate::in_process::select_catalog(&user_settings, models.explicit_http, &dirs, || {
+                fallback_engine(&models, &endpoint, env)
+            }) {
+                Ok(e) => e,
+                Err(e) => return report(&mut *stderr, &e),
+            };
         write_diagnostics(
             &mut *stderr,
             catalog_notices.into_iter().map(|text| (Level::Info, text)),
@@ -1049,7 +1050,7 @@ fn prepare(
     let mut media_endpoint = None;
     // E11: a subagent child sends its requests under the parent's child hint (`child.rs`).
     let child = crate::child::ChildIdentity::from_env(env, &mut notices);
-    if !crate::in_process::cloud_enabled(user_settings, dirs) {
+    if models.explicit_http || !crate::in_process::cloud_enabled(user_settings, dirs) {
         notices.extend(crate::netguard::endpoint_notice(&endpoint.base_url));
     }
 
@@ -1206,6 +1207,7 @@ fn prepare(
             pattern: requested_model.as_deref(),
             scope: &owner_scope,
             endpoint: &endpoint.name,
+            explicit_http: models.explicit_http,
             // An actual `--model` argument is the owner's choice of that model, also when a
             // launcher (`oxa work`, a supervised child) passed it: the protected user key is
             // what authorizes the Go transport. A coding-agent tool process is not the owner

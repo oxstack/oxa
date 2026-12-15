@@ -64,6 +64,14 @@ impl TestEnv {
     }
     /// The complete environment for a child `oxa` process: nothing is inherited except `PATH`.
     pub fn envs(&self, engine_url: &str) -> Vec<(String, String)> {
+        let mut vars = self.native_envs();
+        if !engine_url.is_empty() {
+            vars.push(("OXA_ENGINE_URL".to_string(), engine_url.to_string()));
+        }
+        vars
+    }
+    /// Isolated child environment without an explicit HTTP transport.
+    pub fn native_envs(&self) -> Vec<(String, String)> {
         vec![
             ("PATH".to_string(), std::env::var("PATH").unwrap_or_default()),
             ("HOME".to_string(), self.home().to_string_lossy().into_owned()),
@@ -84,7 +92,6 @@ impl TestEnv {
                 self.home().join(".local/share").to_string_lossy().into_owned(),
             ),
             ("TMPDIR".to_string(), self.tmp().to_string_lossy().into_owned()),
-            ("OXA_ENGINE_URL".to_string(), engine_url.to_string()),
             // O-152: no system skills directory (the real Omarchy one is outside the test).
             ("OXA_SYSTEM_SKILLS_DIR".to_string(), String::new()),
             // O-170: the web_search provider refuses the real Brave host and a key file under

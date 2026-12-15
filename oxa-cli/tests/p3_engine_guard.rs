@@ -53,12 +53,12 @@ fn a_remote_engine_url_is_refused_at_startup_with_the_fix() {
     assert_eq!(err.lines().next().unwrap(), REFUSAL.trim_end());
     let record: serde_json::Value = serde_json::from_str(err.lines().last().unwrap()).unwrap();
     assert_eq!(record["error_class"], "remote_engine");
-    // The same for a models.json endpoint (the engine URL of the environment is loopback).
+    // The same for a models.json endpoint without an environment override.
     env.write(
         "home/.oxa/agent/models.json",
         r#"{"default":"lan","providers":{"lan":{"baseUrl":"http://10.255.0.2:8092","api":"openai-completions"}}}"#,
     );
-    let (code, _, err) = go(&env, "http://127.0.0.1:9", &[], &["-p", "--no-session", "x"]);
+    let (code, _, err) = go(&env, "", &[], &["-p", "--no-session", "x"]);
     assert_ne!(code, 0);
     assert_eq!(err.lines().next().unwrap(), REFUSAL.trim_end());
 }
