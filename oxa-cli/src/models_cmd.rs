@@ -126,7 +126,7 @@ fn catalog(dirs: &Dirs, cwd: &Path, env: &Env, err: &mut dyn Write) -> Result<Ca
                 .map(|provider| (id.clone(), (true, provider.to_owned())))
         }));
     }
-    let (engine, notices) = crate::in_process::select_catalog(&user, dirs, || {
+    let (engine, notices) = crate::in_process::select_catalog(&user, models.explicit_http, dirs, || {
         crate::dispatch::discover_endpoint(&models, &mut endpoint, env);
         engine_for(&endpoint)
     })?;

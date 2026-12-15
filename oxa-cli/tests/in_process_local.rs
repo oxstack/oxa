@@ -24,20 +24,18 @@ fn native_local_discovery_is_user_only_non_launching_and_allowed_offline() {
             &json!({"defaultProjectTrust":"always","oxa":{"engine":{"inProcessLocal":true},"local":local()}})
                 .to_string(),
         );
-        let http = FakeServer::start(vec![], FakeOpts::default()).unwrap();
         let args = if offline {
             vec!["--offline", "--list-models"]
         } else {
             vec!["--list-models"]
         };
-        let output = run(&env, &http.url(), &args);
+        let output = run(&env, "", &args);
         assert!(
             output.status.success(),
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
         assert!(String::from_utf8_lossy(&output.stdout).contains("synthetic"));
-        assert_eq!(http.hits("GET", "/v1/models"), 0);
         assert!(!env.home().join(".oxa/agent/local-engine").exists());
     }
 }
@@ -78,9 +76,85 @@ fn invalid_enabled_local_configuration_never_falls_back_to_http() {
         "home/.oxa/agent/settings.json",
         &json!({"oxa":{"engine":{"inProcessLocal":true},"local":{}}}).to_string(),
     );
-    let http = FakeServer::start(vec![], FakeOpts::default()).unwrap();
-    let output = run(&env, &http.url(), &["--list-models"]);
+    let output = run(&env, "", &["--list-models"]);
     assert!(!output.status.success());
     assert!(String::from_utf8_lossy(&output.stderr).contains("Invalid user local configuration"));
-    assert_eq!(http.hits("GET", "/v1/models"), 0);
+}
+
+#[test]
+fn explicit_http_catalog_and_chat_win_over_keyed_cloud_and_native_local() {
+    use std::os::unix::fs::PermissionsExt;
+    const MODEL: &str = "qwen4-35b-a3b-local";
+    for source in ["env", "file", "both"] {
+        let env = TestEnv::new();
+        let key = env.write(
+            "home/.config/oxc/llm/cloud-secrets.json",
+            r#"{"openai":"synthetic-key"}"#,
+        );
+        std::fs::set_permissions(key, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let cloud = FakeServer::start(vec![], FakeOpts::default()).unwrap();
+        env.write(
+            "home/.oxa/agent/settings.json",
+            &json!({
+                "defaultProjectTrust":"always","retry":{"enabled":false},
+                "oxa":{"engine":{"inProcessLocal":true},"local":local(),
+                       "cloud":{"discovery":{"openai":{"base_url":format!("{}/v1",cloud.url())}}}}
+            })
+            .to_string(),
+        );
+        let http = FakeServer::start(
+            vec![ScriptTurn::text("from router")],
+            FakeOpts {
+                model: MODEL.into(),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let url = format!("{}/v1", http.url());
+        if source != "env" {
+            let base = if source == "file" {
+                &url
+            } else {
+                "http://127.0.0.1:9/v1"
+            };
+            env.write(
+                "home/.oxa/agent/models.json",
+                &json!({
+                    "default":"oxe","providers":{"oxe":{"baseUrl":base,"api":"openai-completions"}}
+                })
+                .to_string(),
+            );
+        }
+        let selected = if source == "file" { "" } else { &url };
+        for args in [
+            &["--no-session", "--no-tools", "--model", MODEL, "-p", "Hello"][..],
+            &["models"],
+            &["--list-models"],
+        ] {
+            let output = run(&env, selected, args);
+            assert!(
+                output.status.success(),
+                "{source} {args:?}: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let out = String::from_utf8_lossy(&output.stdout);
+            assert!(
+                out.contains(if args.contains(&"-p") {
+                    "from router"
+                } else {
+                    MODEL
+                }),
+                "{source}: {out}"
+            );
+            assert!(!out.contains("synthetic"));
+        }
+        // A native alias missing from this catalog cannot redirect a prompt.
+        let missing = run(&env, selected, &["--model", "synthetic", "-p", "Hello"]);
+        assert!(!missing.status.success());
+        assert!(String::from_utf8_lossy(&missing.stderr).contains("not found"));
+        assert_eq!(http.requests().len(), 1);
+        assert_eq!(http.requests()[0].model, MODEL);
+        assert_eq!(cloud.hits("GET", "/v1/models"), 0);
+        assert!(!env.agent_dir().join("cloud-ledger").exists());
+    }
 }

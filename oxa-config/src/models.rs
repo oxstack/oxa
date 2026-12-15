@@ -130,6 +130,8 @@ pub struct ModelsConfig {
     /// endpoint and no models.json cloud provider. The default endpoint is then only a
     /// placeholder and callers say "no model is configured" instead of dialing it.
     pub unconfigured: bool,
+    /// An owner-selected HTTP engine, excluding the fallback and cloud-only files.
+    pub explicit_http: bool,
 }
 
 impl ModelsConfig {
@@ -181,8 +183,15 @@ impl ModelsConfig {
             )),
         }
 
-        let unconfigured =
-            endpoints.is_empty() && cloud_providers.is_empty() && env.get(ENGINE_URL).is_none();
+        let explicit_http = !endpoints.is_empty() || env.get(ENGINE_URL).is_some();
+        let unconfigured = !explicit_http && cloud_providers.is_empty();
+        // A URL override must never transfer another endpoint's key or capabilities.
+        if env.get(ENGINE_URL).is_some() {
+            endpoints.retain(|ep| ep.base_url == engine_url);
+            if !endpoints.iter().any(|ep| Some(&ep.name) == default.as_ref()) {
+                default = None;
+            }
+        }
         if endpoints.is_empty() {
             endpoints.push(Endpoint {
                 name: ENGINE_ENDPOINT.to_string(),
@@ -215,6 +224,7 @@ impl ModelsConfig {
                 default,
                 cloud_providers,
                 unconfigured,
+                explicit_http,
             },
             diags,
         )

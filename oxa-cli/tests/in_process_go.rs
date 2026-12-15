@@ -59,9 +59,7 @@ fn run(env: &TestEnv, args: &[&str]) -> Output {
 }
 fn run_with(env: &TestEnv, args: &[&str], extra: &[(&str, &str)]) -> Output {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxa"));
-    cmd.current_dir(env.work())
-        .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"));
+    cmd.current_dir(env.work()).env_clear().envs(env.native_envs());
     for (name, value) in extra {
         cmd.env(name, value);
     }
@@ -238,7 +236,7 @@ fn no_key_means_no_go() {
     let output = Command::new(env!("CARGO_BIN_EXE_oxa"))
         .current_dir(env.work())
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"))
+        .envs(env.native_envs())
         .env("OXA_SUBAGENT_DEPTH", "1")
         .args(["--model", MODEL, "--no-tools", "-p", "Synthetic child task"])
         .stdin(Stdio::null())
@@ -301,7 +299,7 @@ fn run_go_work_taskfile(env: &TestEnv, mock: &MockOpenAi, explicit: Option<bool>
     let output = Command::new(env!("CARGO_BIN_EXE_oxa"))
         .current_dir(env.work().join("project"))
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"))
+        .envs(env.native_envs())
         .args(["work", "../tasks.json"])
         .stdin(Stdio::null())
         .output()
@@ -329,7 +327,7 @@ fn supervised_child_model_argument_uses_keyed_go() {
     let output = Command::new(env!("CARGO_BIN_EXE_oxa"))
         .current_dir(env.work())
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"))
+        .envs(env.native_envs())
         .env("OXA_SUBAGENT_DEPTH", "1")
         .args(["--model", MODEL, "--no-tools", "-p", "Synthetic child task"])
         .stdin(Stdio::null())
@@ -975,7 +973,7 @@ fn native_go_processes_forward_concurrently_without_local_usd_holds() {
     let first = Command::new(env!("CARGO_BIN_EXE_oxa"))
         .current_dir(env.work())
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"))
+        .envs(env.native_envs())
         .args(["--no-session", "--no-tools", "-p", "Synthetic first request"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2391,9 +2389,7 @@ fn go_private_discovery_diagnostic_is_absent_for_rpc_and_supervised_children() {
         let mock = MockOpenAi::start(vec![Reply::error(401, "authentication_error", CREDENTIAL)]);
         setup(&env, &format!("http://{}", mock.address()));
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxa"));
-        cmd.current_dir(env.work())
-            .env_clear()
-            .envs(env.envs("http://127.0.0.1:9"));
+        cmd.current_dir(env.work()).env_clear().envs(env.native_envs());
         if child {
             cmd.env("OXA_SUBAGENT_DEPTH", "1")
                 .args(["-p", "Synthetic request"]);

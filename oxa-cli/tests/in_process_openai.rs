@@ -57,7 +57,7 @@ fn run(env: &TestEnv, args: &[&str], trace: Option<&Path>) -> Output {
     };
     command
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:9"))
+        .envs(env.native_envs())
         .current_dir(env.work())
         .args(args)
         .output()

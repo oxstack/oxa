@@ -50,7 +50,7 @@ fn engine_dir(env: &TestEnv, report: &Value) -> PathBuf {
 fn command(env: &TestEnv, args: &[&str]) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_oxa"));
     cmd.args(args).current_dir(env.work()).env_clear();
-    for (key, value) in env.envs("http://127.0.0.1:9") {
+    for (key, value) in env.native_envs() {
         cmd.env(key, value);
     }
     cmd

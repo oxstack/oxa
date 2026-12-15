@@ -327,6 +327,42 @@ fn models_json_endpoints_keys_and_default() {
 }
 
 #[test]
+fn engine_url_keeps_only_matching_endpoint_credentials_and_limits() {
+    let t = TestEnv::new();
+    let dirs = Dirs::under(t.root());
+    t.write(
+        "home/.oxa/agent/models.json",
+        r#"{"default":"oxe","providers":{
+        "oxe":{"baseUrl":"http://127.0.0.1:8080/v1","apiKey":"file-key","contextWindow":32768}
+    }}"#,
+    );
+    let load = |url| ModelsConfig::load(&dirs, &Env::from_pairs(&[("OXA_ENGINE_URL", url)])).0;
+    let same = load("http://127.0.0.1:8080/v1/");
+    assert_eq!(same.endpoints[0].api_key.as_deref(), Some("file-key"));
+    assert_eq!(same.endpoints[0].context_window, Some(32768));
+    let other = load("http://127.0.0.1:8090/v1");
+    assert_eq!(other.endpoints[0].base_url, "http://127.0.0.1:8090/v1");
+    assert_eq!(other.endpoints[0].api_key, None);
+    assert_eq!(other.endpoints[0].context_window, None);
+}
+
+#[test]
+fn cloud_only_file_does_not_select_the_placeholder_http_engine() {
+    let t = TestEnv::new();
+    let dirs = Dirs::under(t.root());
+    t.write(
+        "home/.oxa/agent/models.json",
+        r#"{"providers":{
+        "chatbox":{"api":"openai-chat","baseUrl":"https://chat.example.invalid/v1",
+                   "key":"chat-key-ref","pool":"api-monthly"}
+    }}"#,
+    );
+    let (cfg, _) = ModelsConfig::load(&dirs, &Env::from_pairs(&[]));
+    assert_eq!(cfg.cloud_providers.len(), 1);
+    assert!(!cfg.explicit_http);
+}
+
+#[test]
 fn models_json_accepts_https_cloud_protocols_alongside_the_engine() {
     let t = TestEnv::new();
     let dirs = Dirs::under(t.root());

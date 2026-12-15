@@ -112,7 +112,6 @@ fn print_uses_native_gateway_without_python_or_controller() {
     let mock = MockAnthropic::start(vec![Reply::text("native-gateway-proof", 11, 7, 3, 5)]);
     let controller = TcpListener::bind("127.0.0.1:0").expect("owned controller trap");
     controller.set_nonblocking(true).unwrap();
-    let controller_url = format!("http://{}", controller.local_addr().unwrap());
     let bin = python_shims(&env);
     let marker = env.tmp().join("python-invoked");
 
@@ -166,7 +165,7 @@ fn print_uses_native_gateway_without_python_or_controller() {
         ])
         .current_dir(env.work())
         .env_clear()
-        .envs(env.envs(&controller_url))
+        .envs(env.native_envs())
         // No ambient PATH: neither another interpreter nor a controller wrapper is inherited.
         .env("PATH", &bin)
         .env("OXA_TEST_PYTHON_MARKER", &marker)
@@ -195,7 +194,7 @@ fn print_uses_native_gateway_without_python_or_controller() {
         trace.contains(&format!("_port=htons({})", mock.address().port())),
         "the trace must include the actual upstream connection"
     );
-    for port in [8092, controller.local_addr().unwrap().port()] {
+    for port in [8080, 8090, 8092, controller.local_addr().unwrap().port()] {
         assert!(
             !trace.contains(&format!("_port=htons({port})")),
             "connected to controller port {port}"

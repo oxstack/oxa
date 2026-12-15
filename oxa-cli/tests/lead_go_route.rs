@@ -92,7 +92,7 @@ fn run(env: &TestEnv, args: &[&str]) -> Output {
     cmd.args(args)
         .current_dir(env.work())
         .env_clear()
-        .envs(env.envs("http://127.0.0.1:1"))
+        .envs(env.native_envs())
         .stdin(Stdio::null())
         .output()
         .unwrap()

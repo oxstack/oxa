@@ -155,11 +155,7 @@ fn models_native_discovery_reads_neither_credentials_nor_ledger() {
         })
         .to_string(),
     );
-    let captured = go_with(
-        &env_of(&env, "http://127.0.0.1:9"),
-        &env.work(),
-        &["models", "--json"],
-    );
+    let captured = go_with(&env_of(&env, ""), &env.work(), &["models", "--json"]);
     assert_eq!(captured.code, 0, "stderr: {}", captured.err);
     assert!(!captured.err.contains("credential"), "stderr: {}", captured.err);
     let value: Value = serde_json::from_str(captured.out.trim()).expect("catalog JSON");
@@ -197,11 +193,7 @@ fn models_ignores_explicitly_broken_go_like_list_models() {
         })
         .to_string(),
     );
-    let captured = go_with(
-        &env_of(&env, "http://127.0.0.1:9"),
-        &env.work(),
-        &["models", "--json"],
-    );
+    let captured = go_with(&env_of(&env, ""), &env.work(), &["models", "--json"]);
     assert_eq!(captured.code, 0, "stderr: {}", captured.err);
     let value: Value = serde_json::from_str(captured.out.trim()).expect("catalog JSON");
     assert_eq!(value["models"][0]["id"], "configured-cloud");
