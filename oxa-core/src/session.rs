@@ -761,7 +761,6 @@ impl Session {
     }
 
     /// Run an operator command through the same policy as a model tool call.
-
     pub fn run_named_tool(
         &mut self,
         name: &str,
@@ -769,7 +768,7 @@ impl Session {
         sink: &mut dyn EventSink,
         ui: &mut dyn Ui,
     ) -> Result<(), OxaError> {
-        let _guard = self.begin()?;
+        let _guard = self.begin_foreground()?;
         let result = crate::host::call_tool(&mut self.st, name, args, sink, ui)?;
         let text = result["text"].as_str().unwrap_or_default().to_owned();
         if result["isError"] == true {

@@ -55,6 +55,7 @@ oxa-fake = { path = "oxa-fake" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+shlex = "2"
 regex = "1"
 globset = "0.4"
 ignore = "0.4"

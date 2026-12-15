@@ -773,7 +773,7 @@ pub enum SelectorKind {
 /// Everything that can happen as the result of user input. Produced by the slash dispatcher
 /// (D11), the selectors (D7-D9, F7) and key handling (D1); carried out by the app loop (D1).
 pub enum AppAction {
-    Voice(String),
+    Voice(Vec<String>),
     /// Nothing to do.
     None,
     Session(SessionCmd),

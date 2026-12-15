@@ -159,7 +159,10 @@ pub fn dispatch_slash(line: &str, cx: &SlashCx) -> Option<AppAction> {
         "quit" | "exit" => AppAction::Quit,
         "settings" => AppAction::Open(SelectorKind::Settings),
         "scoped-models" => AppAction::Open(SelectorKind::ScopedModels),
-        "voice" => idle_or(cx, name, || AppAction::Voice(args.to_string())),
+        "voice" => idle_or(cx, name, || match shlex::split(args) {
+            Some(argv) => AppAction::Voice(argv),
+            None => notify(Level::Error, "/voice: unterminated quote or trailing backslash"),
+        }),
         "image" => idle_or(cx, name, || {
             if args.is_empty() {
                 usage("Usage: /image <prompt>")

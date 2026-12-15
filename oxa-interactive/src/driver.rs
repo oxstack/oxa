@@ -2745,7 +2745,7 @@ impl<'a> Loop<'a> {
                     std::process::Command::new(exe)
                         .args(oxa_proto::offline().then_some("--offline"))
                         .arg("voice")
-                        .args(args.split_whitespace())
+                        .args(args)
                         .status()
                 });
                 term.resume();
